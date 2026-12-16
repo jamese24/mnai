@@ -1,0 +1,15 @@
+/mnai
+/mnai.exe
+/mnai-v*
+*.o
+*.obj
+*.pdb
+*.dSYM/
+.mnai-stage/
+.mnai-tmp-*
+store.bin
+__pycache__/
+*.pyc
+.env
+.env.*
+.DS_Store

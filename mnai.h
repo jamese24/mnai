@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#ifndef MNAI_H
+#define MNAI_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#define MNAI_VERSION "0.1.0-dev"
+#define MNAI_SOFT_CALL_LIMIT 16U
+#define MNAI_HARD_CALL_LIMIT 20U
+#define MNAI_MAX_PATH_LEN 255U
+#define MNAI_MAX_FRAME_LEN 4094U
+#define MNAI_MAX_READ_BYTES 65536U
+#define MNAI_MAX_SEARCH_BYTES (16U * 1024U * 1024U)
+#define MNAI_MAX_SEARCH_HITS 64U
+#define MNAI_MAX_LIST_ENTRIES 128U
+void mnai_sha256(const uint8_t *data, size_t len, uint8_t out32[32]);
+void mnai_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]);
+bool mnai_eval_tool_gate(bool a, bool b, bool c, bool d, bool e, bool f);
+bool mnai_is_allowed_mcp_tool(const char *name);
+bool mnai_is_path_denied(const char *path);
+bool mnai_has_secret_prefix(const char *text, size_t len);
+unsigned int mnai_budget_zone(uint64_t calls, uint64_t soft_limit, uint64_t max_limit);
+int mnai_selftest(void);
+#endif
