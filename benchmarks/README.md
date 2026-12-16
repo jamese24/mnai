@@ -50,4 +50,15 @@ Reference JSON files under `benchmarks/results/` were produced directly against 
 - `benchmarks/results/darwin-arm64.json` — macOS Apple Silicon (`mnai-v0.2.0-darwin-arm64`)
 - `benchmarks/results/linux-x86_64.json` — Debian 12 Linux `x86_64` (`mnai-v0.2.0-linux-x86_64`)
 
-See the [Benchmarks Wiki page](https://github.com/jamese24/mnai/wiki/Benchmarks) for formatted tables and methodology notes.
+---
+
+## Tier 2 Paired Live-Agent A/B Benchmarks (`benchmarks/live/`)
+
+In addition to the offline Tier 1 deterministic suite above, `benchmarks/live/` contains the frozen paired live-agent A/B harness comparing standard shell/file coding CLIs against zero-shell standalone `mnai v0.2.0` MCP (`S1`–`S4` + `NC` confounder control, `N=10`, `300` interleaved trials):
+
+- `benchmarks/live/README.md` — Suite design, pooling/token disclosure policy, and reproduction commands
+- `benchmarks/live/run_tier2.py` — Interleaved paired A/B runner (Python 3 stdlib only)
+- `benchmarks/live/frozen_manifest.json` — Pre-run SHA-256 manifest of runner, prompts, fixtures, and pinned `mnai v0.2.0` binary
+- `benchmarks/live/summary_n10.json` — Per-suite, per-provider `N=10` summary JSON (`300` trials)
+
+See the [Benchmarks Wiki page](https://github.com/jamese24/mnai/wiki/Benchmarks) for formatted Tier 1 + Tier 2 tables and methodology notes.
