@@ -1,27 +1,39 @@
 # Machine-Native AI Toolkit (mnai)
 
-Development preview. Interfaces can change. The CLI builds with a C17 compiler and has no runtime dependencies. Code is licensed under Apache-2.0.
+Deterministic, zero-dependency ISO C17 workspace toolkit and stdio MCP server for AI agents. Licensed under Apache-2.0.
 
-## Try it
+## Build and verify
 
-Run `make` and `./mnai selftest` in a disposable directory. Use workspace-relative paths. The optional reference decoder uses Python 3 and its standard library.
+Run `make` and `./mnai selftest` in a disposable directory. All paths are workspace-relative. The optional `reference_decoder.py` uses Python 3 and its standard library only.
 
-- `./mnai code-slice example.c 3 8` writes lines 3 through 8 exactly. `transcript-slice` has the same syntax. Both require UTF-8 text without NUL bytes. Lines end in LF or CRLF and the last newline is optional. Inputs over 16 MiB, outputs over 64 KiB and incomplete ranges fail without a partial excerpt.
-- `./mnai fold example.c sample.bin` writes a checksummed container. `./mnai unfold sample.bin` restores the content. See FORMAT_SPEC.md.
-- `./mnai ctx-meter 16` evaluates a call count. It does not measure provider tokens.
+- `./mnai read FILE [--start-line N --end-line M]` reads UTF-8 files (or slices files up to 16 MiB within a 64 KiB output cap) with automatic secret redaction, `secret_kinds`/`redacted_lines` metadata, and SHA-256 verification.
+- `./mnai search PATTERN [PATH] [--compact] [--count-only] [--context N] [--pattern P2 ...] [--cursor VALUE]` streams UTF-8 files up to 16 MiB with explicit coverage/omission counters, multi-literal matching, and revision-bound pagination cursors.
+- `./mnai list [PATH] [--cursor VALUE]` returns sorted paths, byte sizes, line counts, UTF-8 status, and SHA-256 digests.
+- `./mnai query FILE [--format auto|csv|tsv|dsv|json|jsonl] [--delimiter C] [--no-header] [--headers A,B] [--array-path P] [--filter F:OP:V] [--group-by F] [--select A,B] [--count-only] [--schema-only] [--limit N] [--offset N]` deterministically queries structured UTF-8 files up to 4 MiB under a 64 KiB output cap with secret redaction and SHA-256 provenance.
+- `./mnai stage [--dry-run] PATH CONTENT` or `./mnai stage [--dry-run] PATH --from-file FILE` stages proposed edits up to 1 MiB under `.mnai-stage/` without modifying live files (over MCP stdio, inline `content` is bounded by the 64 KiB JSON-RPC request frame; use CLI `stage --from-file` for proposals up to 1 MiB).
+- `./mnai diff PATH [--max-bytes N] [--compact]` or `./mnai diff --compare BASE TARGET [--max-bytes N]` produces multi-hunk unified diffs (splitting hunks separated by more than 6 unchanged lines) or SHA-256-verified compact edit reviews up to 1 MiB.
+- `./mnai diagnostics [FILE|--stdin] [--expand --sha256 HEX [--raw]]` losslessly deduplicates compiler JSONL diagnostics (`diagnostic-lines-v1`) with raw SHA-256 verification.
+- `./mnai sanitizer [FILE|--stdin]` reduces AddressSanitizer/UBSan/TSan/LSan crash traces to error kind, fault operation, and compact stack frames with absolute host paths stripped.
+- `./mnai guard [--json] PATH` checks secret filenames and inline secret prefixes with SHA-256 and `secret_kinds` reporting.
+- `./mnai checkpoint --workspace [--scope DIR] [--exclude NAME] [--ignore-symlinks]` records a two-scan verified SHA-256 manifest of workspace files and staged proposals.
+- `./mnai code-slice FILE FIRST LAST` / `transcript-slice FILE FIRST LAST` writes exact 1-based inclusive line slices; `./mnai fold` and `./mnai unfold` pack/verify Format 1B checksummed containers (see `FORMAT_SPEC.md`); `./mnai ctx-meter N` evaluates a call count.
 
-## Limits
+## Stdio MCP server (`mcp-serve`)
 
-The plan, stepback, session and compact-hook commands are reserved and exit 2. The experimental stdio bridge does not establish protocol conformance or process isolation. Use test data. Do not rely on path checks as a sandbox.
+Start `./mnai mcp-serve [--workspace DIR] [--read-only | --allow-stage] [--max-calls N] [--raw-parity]`:
 
-## Origin and review
+- Implements MCP `2025-11-25` JSON-RPC 2.0 over stdio (`initialize` with concise `instructions`, `notifications/*`, `ping`, `tools/list`, `tools/call`) with a 64 KiB bounded request frame.
+- Read-only mode (`--read-only`) exposes 8 read-only tools (`workspace_read` with batched `reads[]`, `workspace_search` with `compact: true` default + `patterns[]` + `count_only` + `context_lines`, `workspace_list`, `workspace_query` with batched `queries[]`, `workspace_diff`, `workspace_guard_scan`, `workspace_diagnostics`, `workspace_sanitizer`).
+- Default mode adds `workspace_stage_edit` (dry-run only unless `--allow-stage` is passed) and `workspace_checkpoint`.
+- Sessions run without an abrupt call cliff by default; pass `--max-calls N` to enforce a strict per-process call limit.
 
-These files are generated deterministically with a template-based emitter that validates a machine-native specification. The compiler and specification will be published under Apache-2.0. This project uses AI assistance. Release policy requires human review for anything that cannot be tested.
+## Security boundaries and limits
 
-## Workspace operations
+- Canonical secret-filename denylist blocks `.env*`, `*.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.npmrc`, `.netrc`, `.git-credentials`, `.pypirc`, `.docker/config.json`, `.kube/config`, `.ssh`, `.aws`, `.gnupg`, `id_rsa`, `id_ed25519`, `id_ecdsa`, and `id_dsa` (case-insensitive) across all CLI and MCP operations.
+- Inline secret detection redacts `sk-*`, `AIzaSy*`, `AKIA*`, 16+ char `ASIA*` AWS keys, `ghp_*`/`gho_*`/`ghs_*`/`ghu_*`/`ghr_*`/`github_pat_*`, and PEM private-key blocks (`-----BEGIN ...-----` through `-----END ...-----`) to `[REDACTED]` with non-sensitive `secret_kinds` metadata.
+- Path traversal, absolute paths, drive letters, NTFS alternate data streams, Windows reserved device names, trailing dots/spaces, and symlinks/reparse points are refused.
+- Reserved commands (`plan`, `stepback`, `session`, `compact-hook`) exit `2`. `mnai` enforces workspace path checks and secret redaction, not OS process sandboxing.
 
-Use a disposable workspace with a single writer. File outputs of fold, unfold, text checkpoint and resume require fresh destinations. Use checkpoint --workspace for a workspace digest. It compares two scans and refuses an incomplete or changing manifest. This covers regular files and raw staged proposals. It excludes Git directories, dotenv files and internal metadata. It cannot provide an atomic filesystem snapshot.
+## Origin and license
 
-Use stage --dry-run PATH CONTENT to preview and stage PATH CONTENT to propose. Bridge stage calls require a Boolean dry_run. Start mcp-serve with --allow-stage to permit proposals. This authorizes that process, so the caller must obtain any per-edit consent externally. The workspace checkpoint tool can write its internal receipt even without this flag. Start mcp-serve with --read-only to restrict the bridge to zero-write tools. Pass --workspace DIR to mcp-serve to set the workspace root directory when the host launches the bridge from another directory. By default mcp-serve emits MCP 2025-11-25 CallToolResult frames (content plus structuredContent) with readOnlyHint annotations and _meta tolerance; pass --raw-parity for raw CLI JSON results. Optional 1-based start_line/end_line on read and workspace_read slice UTF-8 files up to 16 MiB within the 64 KiB output cap. The bridge accepts up to 4094 bytes per frame including JSON metadata. Use forward slashes in relative paths. Proposals are limited to 64 KiB of UTF-8 text. The original file can contain up to 1 MiB. Diff compares bytes before redaction. It shows one hunk with three context lines at each end where possible. Only byte-identical outer lines can be omitted. The printed lines normalize line endings. Check eol_changed and the revision hashes before approval. The base revision is fixed per path and proposal, so repeating the same edit against changed content can return a stale revision error. Legacy proposals without revision evidence require a fresh review. Keep revision metadata private.
-
-Search returns up to 64 matching lines per page in redacted UTF-8 text. Pass the returned next_cursor using search PATTERN [DIR] --cursor VALUE or the cursor field on the bridge. Reuse the same query and directory. The cursor is bound to the scanned revisions. Follow has_more and check complete on the last page. Limits are 16 directory levels, 4096 files and 16 MiB per file (stream-scanned line by line, supporting directory or single-file path targets). Use list [DIR] [--cursor VALUE] or workspace_list for sorted paths, byte sizes, line counts, and SHA-256 digests. Omissions are counted separately. Missing hits outside that scope establish nothing. Use guard --json PATH to include the digest of scanned bytes.
+These files are generated deterministically from a source specification in a machine-native language. The toolkit and specification are licensed under Apache-2.0 (`FORMAT_SPEC.md` is dedicated under CC0-1.0).

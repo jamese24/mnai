@@ -4,15 +4,20 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#define MNAI_VERSION "0.1.0-dev"
+#define MNAI_VERSION "0.2.0"
 #define MNAI_SOFT_CALL_LIMIT 16U
 #define MNAI_HARD_CALL_LIMIT 20U
 #define MNAI_MAX_PATH_LEN 255U
-#define MNAI_MAX_FRAME_LEN 4094U
+#define MNAI_MAX_FRAME_LEN 65536U
 #define MNAI_MAX_READ_BYTES 65536U
+#define MNAI_MAX_REVIEW_BYTES (1024U * 1024U)
+#define MNAI_MAX_DIAG_BYTES (4U * 1024U * 1024U)
+#define MNAI_MAX_DIAG_LINES 65536U
 #define MNAI_MAX_SEARCH_BYTES (16U * 1024U * 1024U)
 #define MNAI_MAX_SEARCH_HITS 64U
 #define MNAI_MAX_LIST_ENTRIES 128U
+#define MNAI_MAX_BATCH_ITEMS 16U
+#define MNAI_MAX_CONTEXT_LINES 20U
 void mnai_sha256(const uint8_t *data, size_t len, uint8_t out32[32]);
 void mnai_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]);
 bool mnai_eval_tool_gate(bool a, bool b, bool c, bool d, bool e, bool f);
