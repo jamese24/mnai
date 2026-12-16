@@ -1,0 +1,53 @@
+# `mnai` Benchmarks
+
+This directory contains the reproducible **Tier 1 deterministic benchmark suite** (`run_bench.py`) and recorded reference JSON results for `mnai v0.2.0`.
+
+## Quick Reproduction (Zero Dependencies, Offline)
+
+`run_bench.py` uses **Python 3 standard library modules only**, makes **zero network calls**, and runs inside a disposable temporary directory that is deleted on exit.
+
+```sh
+# 1. Build mnai from the repository root (or use a verified release binary)
+make
+
+# 2. Run all 7 benchmark groups (B1-B7), 50 timed iterations per group
+python3 benchmarks/run_bench.py \
+  --bin ./mnai \
+  --iterations 50 \
+  --warmup 3 \
+  --out benchmarks/results/local.json
+```
+
+### CLI Options
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `--bin PATH` | *(required)* | Path to the compiled `mnai` binary to measure (SHA-256 and byte size are recorded automatically). |
+| `--iterations N` | `50` | Timed iterations per benchmark group (capped at 30 for multi-file checkpoint, Format 1B 4 MiB, and slower shell baselines). |
+| `--warmup N` | `3` | Untimed warm-up runs before recording timings. |
+| `--out FILE` | *(stdout)* | Optional path to write structured JSON results (`schema: "mnai.bench.tier1.v1"`). |
+
+---
+
+## Benchmark Groups (`B1`–`B7`)
+
+| Group | Focus | What It Measures |
+| :--- | :--- | :--- |
+| **`B1`** | **Footprint & Cold Startup** | Binary byte size, dynamic library dependencies, peak RSS (`KiB`), and cold spawn `p50`/`p95` for `mnai --version`, `mnai selftest`, and `mnai mcp-serve` (`initialize` + `ping` + EOF) vs. `python3` and `node` no-op startup. |
+| **`B2`** | **Persistent MCP & Batching** | Single persistent `mnai mcp-serve --read-only` pipe: `workspace_read(reads[16])` vs. 16 sequential calls (`16 -> 1`), `workspace_query(queries[8])` vs. 8 sequential calls (`8 -> 1`), and a **100-call sustained session** verifying zero call-cliff failures. |
+| **`B3`** | **Streaming `search` & `list`** | Deterministic ~13.25 MiB UTF-8 multi-file workspace (29 non-secret files + secret fixtures + `.env`): `list`, `search --compact`, `--count-only`, 8-literal `--pattern` single pass, `--context 3`, snapshot-bound cursor pagination, and `grep`/`rg` reference timings (noting `mnai` enforces UTF-8 validation, pre-match secret redaction, secret-filename exclusion, and SHA-256 cursors). |
+| **`B4`** | **Structured `query`** | CSV (1,500 rows), headerless `;`-delimited DSV (24,000 rows, ~1.7 MiB), nested JSON (750 objects), and JSONL (11,500 lines, ~2.0 MiB): latency and output byte reduction % vs. raw files, `python3`, and `jq`. |
+| **`B5`** | **Lossless `diagnostics` & `sanitizer`** | ~498 KiB compiler JSONL (`diagnostic-lines-v1`): raw-to-reduced byte shrinkage %, `p50`/`p95` ms, and 100% byte-exact `--expand --raw --sha256` round-trip verification; plus multi-frame ASan crash log reduction verifying `0` host-path segments remain. |
+| **`B6`** | **Multi-Hunk `diff`, `stage`, `checkpoint`, Format 1B** | ~532 KiB C source with 8 scattered edits (`diff --compare`, `stage --from-file`, `diff` replay verification vs. raw file and `diff -u`), 500-file double-scan `checkpoint --workspace`, and 4 MiB Format 1B `fold`/`unfold` throughput (`MiB/s`) with SHA-256 round-trip check. |
+| **`B7`** | **Security & Fail-Closed Scorecard** | Deterministic pass/fail verification: 20/20 canonical secret filenames blocked on `read` and excluded from `list`, inline PEM/token redaction (`0` leaked bytes), escaped Unicode `\u0067hp_` MCP probe blocked (`-32001`), closed-oracle `query --count-only` probe (`0` matches on redacted column), path traversal, symlink escape, stale search cursor, and stale stage revision. |
+
+---
+
+## Recorded Reference Results
+
+Reference JSON files under `benchmarks/results/` were produced directly against the exact published `v0.2.0` release binaries (matching `SHA256SUMS.txt`):
+
+- `benchmarks/results/darwin-arm64.json` — macOS Apple Silicon (`mnai-v0.2.0-darwin-arm64`)
+- `benchmarks/results/linux-x86_64.json` — Debian 12 Linux `x86_64` (`mnai-v0.2.0-linux-x86_64`)
+
+See the [Benchmarks Wiki page](https://github.com/jamese24/mnai/wiki/Benchmarks) for formatted tables and methodology notes.

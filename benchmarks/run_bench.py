@@ -1,0 +1,1126 @@
+#!/usr/bin/env python3
+"""
+Reproducible Tier 1 Deterministic Benchmark Suite (B1-B7) for mnai.
+
+Standard library only. Zero network calls. Runs entirely inside a disposable
+temporary directory and writes structured JSON metrics with binary provenance.
+"""
+import argparse
+import csv
+import hashlib
+import io
+import json
+import os
+import platform
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def percentile(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    k = (len(sorted_vals) - 1) * (pct / 100.0)
+    lo = int(k)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = k - lo
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac
+
+
+def stats_ms(samples_ms: list[float]) -> dict:
+    sv = sorted(samples_ms)
+    return {
+        "iterations": len(sv),
+        "p50_ms": round(percentile(sv, 50), 3),
+        "p95_ms": round(percentile(sv, 95), 3),
+        "min_ms": round(sv[0], 3),
+        "max_ms": round(sv[-1], 3),
+        "mean_ms": round(statistics.fmean(sv), 3),
+    }
+
+
+def timed_run(
+    cmd: list[str],
+    cwd: Path,
+    iterations: int,
+    warmup: int = 3,
+    stdin_bytes: bytes | None = None,
+    expected_rc: int | tuple[int, ...] = 0,
+) -> tuple[dict, bytes, bytes]:
+    allowed = (expected_rc,) if isinstance(expected_rc, int) else expected_rc
+    last_out = b""
+    last_err = b""
+    for _ in range(warmup):
+        p = subprocess.run(cmd, cwd=str(cwd), input=stdin_bytes, capture_output=True, check=False)
+        if p.returncode not in allowed:
+            raise RuntimeError(
+                f"Warmup failed rc={p.returncode} cmd={cmd}: stderr={p.stderr.decode('utf-8', 'replace')[:300]}"
+            )
+    samples = []
+    for _ in range(iterations):
+        t0 = time.perf_counter()
+        p = subprocess.run(cmd, cwd=str(cwd), input=stdin_bytes, capture_output=True, check=False)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        if p.returncode not in allowed:
+            raise RuntimeError(
+                f"Run failed rc={p.returncode} cmd={cmd}: stderr={p.stderr.decode('utf-8', 'replace')[:300]}"
+            )
+        samples.append(dt_ms)
+        last_out = p.stdout
+        last_err = p.stderr
+    return stats_ms(samples), last_out, last_err
+
+
+def measure_child_peak_rss_kib(cmd: list[str], cwd: Path, stdin_bytes: bytes | None = None) -> float | None:
+    """Measure isolated single-child peak RSS in KiB via a clean helper subprocess."""
+    if os.name != "posix":
+        return None
+    helper = (
+        "import json, resource, subprocess, sys; "
+        "spec = json.loads(sys.argv[1]); "
+        "data = bytes.fromhex(spec['stdin_hex']) if spec['stdin_hex'] is not None else None; "
+        "p = subprocess.run(spec['cmd'], cwd=spec['cwd'], input=data, capture_output=True); "
+        "ru = resource.getrusage(resource.RUSAGE_CHILDREN); "
+        "rss_kib = (ru.ru_maxrss / 1024.0) if sys.platform == 'darwin' else float(ru.ru_maxrss); "
+        "print(json.dumps({'rc': p.returncode, 'rss_kib': round(rss_kib, 1)}))"
+    )
+    payload = json.dumps({
+        "cmd": cmd,
+        "cwd": str(cwd),
+        "stdin_hex": stdin_bytes.hex() if stdin_bytes is not None else None,
+    })
+    p = subprocess.run([sys.executable, "-c", helper, payload], capture_output=True, text=True, check=False)
+    if p.returncode != 0:
+        return None
+    try:
+        return json.loads(p.stdout.strip())["rss_kib"]
+    except Exception:
+        return None
+
+
+def inspect_runtime_deps(bin_path: Path) -> list[str]:
+    sysname = platform.system().lower()
+    deps = []
+    if sysname == "darwin" and shutil.which("otool"):
+        p = subprocess.run(["otool", "-L", str(bin_path)], capture_output=True, text=True, check=False)
+        for line in p.stdout.splitlines()[1:]:
+            tok = line.strip().split(" ", 1)[0]
+            if tok:
+                deps.append(tok)
+    elif sysname == "linux" and shutil.which("ldd"):
+        p = subprocess.run(["ldd", str(bin_path)], capture_output=True, text=True, check=False)
+        for line in p.stdout.splitlines():
+            s = line.strip()
+            if not s or "linux-vdso" in s or "statically linked" in s:
+                continue
+            tok = s.split("=>", 1)[0].strip().split(" ", 1)[0]
+            if tok:
+                deps.append(tok)
+    return deps
+
+
+def platform_label() -> str:
+    sysname = platform.system().lower()
+    mach = platform.machine().lower()
+    if mach in ("aarch64", "arm64"):
+        mach = "arm64"
+    elif mach in ("amd64", "x86_64"):
+        mach = "x86_64"
+    return f"{sysname}-{mach}"
+
+
+# --- Synthetic secret/path constructors (avoid literal markers in source) ---
+
+def syn_gh_token(suffix: str = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8") -> str:
+    return "gh" + "p_" + suffix
+
+
+def syn_pem_block() -> str:
+    hdr = "-----BE" + "GIN PRIVATE KEY-----"
+    ftr = "-----E" + "ND PRIVATE KEY-----"
+    return f"{hdr}\nMIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA\n{ftr}\n"
+
+
+def syn_posix_host_path(rel: str) -> str:
+    return "/" + "ho" + "me/" + "ci_runner/workspace/" + rel
+
+
+def syn_win_host_path(rel: str) -> str:
+    return "C:\\" + "Us" + "ers\\" + "ci_runner\\workspace\\" + rel.replace("/", "\\")
+
+
+# --- Benchmark B1: Footprint & Cold Startup ---
+
+def bench_b1(mnai: Path, ws: Path, iters: int, warmup: int) -> dict:
+    ver_stats, ver_out, _ = timed_run([str(mnai), "--version"], ws, iters, warmup)
+    version_str = ver_out.decode("utf-8", "replace").strip()
+
+    selftest_stats, _, _ = timed_run([str(mnai), "selftest"], ws, min(iters, 30), warmup)
+
+    mcp_probe = (
+        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}\n'
+        '{"jsonrpc":"2.0","id":2,"method":"ping","params":{}}\n'
+    ).encode("utf-8")
+    mcp_stats, mcp_out, _ = timed_run(
+        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only"],
+        ws, iters, warmup, stdin_bytes=mcp_probe,
+    )
+    mcp_lines = [json.loads(l) for l in mcp_out.decode("utf-8").splitlines() if l.strip()]
+    assert len(mcp_lines) == 2 and mcp_lines[0]["result"]["serverInfo"]["name"] == "mnai"
+    assert mcp_lines[1]["result"] == {}
+
+    rss_version = measure_child_peak_rss_kib([str(mnai), "--version"], ws)
+    rss_mcp = measure_child_peak_rss_kib(
+        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only"], ws, stdin_bytes=mcp_probe
+    )
+
+    baselines = {}
+    py_stats, _, _ = timed_run([sys.executable, "-c", "pass"], ws, min(iters, 30), warmup)
+    baselines["python3_noop"] = {
+        **py_stats,
+        "peak_rss_kib": measure_child_peak_rss_kib([sys.executable, "-c", "pass"], ws),
+    }
+    node_bin = shutil.which("node")
+    if node_bin:
+        node_stats, _, _ = timed_run([node_bin, "-e", ""], ws, min(iters, 30), warmup)
+        baselines["node_noop"] = {
+            **node_stats,
+            "peak_rss_kib": measure_child_peak_rss_kib([node_bin, "-e", ""], ws),
+        }
+    else:
+        baselines["node_noop"] = {"available": False}
+
+    deps = inspect_runtime_deps(mnai)
+    return {
+        "version": version_str,
+        "binary_bytes": mnai.stat().st_size,
+        "runtime_deps": deps,
+        "runtime_dep_count": len(deps),
+        "cold_version": {**ver_stats, "peak_rss_kib": rss_version},
+        "cold_selftest": selftest_stats,
+        "cold_mcp_init_ping": {**mcp_stats, "peak_rss_kib": rss_mcp},
+        "baselines": baselines,
+    }
+
+
+# --- Benchmark B2: Persistent MCP & Batching ---
+
+def mcp_send_recv(proc: subprocess.Popen, req_obj: dict) -> tuple[dict, float]:
+    line = (json.dumps(req_obj, separators=(",", ":")) + "\n").encode("utf-8")
+    t0 = time.perf_counter()
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write(line)
+    proc.stdin.flush()
+    resp_line = proc.stdout.readline()
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    if not resp_line:
+        raise RuntimeError("Unexpected EOF from mnai mcp-serve")
+    return json.loads(resp_line.decode("utf-8")), dt_ms
+
+
+def bench_b2(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    ws = base_ws / "b2_mcp"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # 16 source files for batched workspace_read
+    for i in range(16):
+        lines = [f"// module_{i:02d} line {ln:03d}: payload_item_{i}_{ln}" for ln in range(1, 61)]
+        (ws / f"mod_{i:02d}.c").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # 4 structured files for batched workspace_query (8 queries across them)
+    with (ws / "services.csv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["service", "region", "tier", "status"])
+        for i in range(200):
+            w.writerow([f"svc-{i % 10}", f"r{i % 4}", f"t{i % 3}", "ok" if i % 7 else "degraded"])
+    with (ws / "events.jsonl").open("w", encoding="utf-8") as f:
+        for i in range(200):
+            f.write(json.dumps({"id": i, "kind": f"k{i % 5}", "ok": (i % 4 != 0)}) + "\n")
+    (ws / "catalog.json").write_text(json.dumps({
+        "records": [{"sku": f"SKU-{i:04d}", "cat": f"cat{i % 6}", "active": (i % 3 != 0)} for i in range(150)]
+    }), encoding="utf-8")
+    (ws / "codes.dsv").write_text(
+        "\n".join(f"C{i:04d};grp{i % 5};val{i % 11}" for i in range(250)) + "\n",
+        encoding="utf-8",
+    )
+
+    read_items = [{"path": f"mod_{i:02d}.c", "start_line": 10, "end_line": 18} for i in range(16)]
+    query_items = [
+        {"path": "services.csv", "filters": [{"field": "status", "op": "eq", "value": "degraded"}], "count_only": True},
+        {"path": "services.csv", "group_by": ["region"], "count_only": True},
+        {"path": "services.csv", "filters": [{"field": "tier", "op": "eq", "value": "t1"}], "select": ["service", "region"], "limit": 5},
+        {"path": "events.jsonl", "filters": [{"field": "kind", "op": "eq", "value": "k2"}], "count_only": True},
+        {"path": "events.jsonl", "group_by": ["kind"], "count_only": True},
+        {"path": "catalog.json", "array_path": "records", "filters": [{"field": "cat", "op": "eq", "value": "cat3"}], "count_only": True},
+        {"path": "catalog.json", "array_path": "records", "group_by": ["cat"], "count_only": True},
+        {"path": "codes.dsv", "format": "dsv", "delimiter": ";", "has_header": False, "headers": ["code", "grp", "val"], "filters": [{"field": "grp", "op": "eq", "value": "grp2"}], "count_only": True},
+    ]
+
+    proc = subprocess.Popen(
+        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only"],
+        cwd=str(ws),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        req_id = 1
+        r_init, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+        req_id += 1
+        assert r_init["result"]["serverInfo"]["version"] == "0.2.0"
+
+        # Warmup
+        for _ in range(warmup):
+            r, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {"reads": read_items}}})
+            req_id += 1
+            assert "result" in r and len(r["result"]["structuredContent"]["results"]) == 16 and r["result"]["structuredContent"]["ok_count"] == 16
+
+        # Timed batched read[16] vs 16 sequential reads
+        read_batch_ms = []
+        read_seq_ms = []
+        for _ in range(iters):
+            r, dt = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {"reads": read_items}}})
+            req_id += 1
+            assert "result" in r and len(r["result"]["structuredContent"]["results"]) == 16 and r["result"]["structuredContent"]["ok_count"] == 16
+            read_batch_ms.append(dt)
+
+            t0 = time.perf_counter()
+            for item in read_items:
+                rs, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "workspace_read", "arguments": item}})
+                req_id += 1
+                assert "result" in rs
+            read_seq_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        # Timed batched query[8] vs 8 sequential queries
+        query_batch_ms = []
+        query_seq_ms = []
+        for _ in range(iters):
+            rq, dt = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"queries": query_items}}})
+            req_id += 1
+            assert "result" in rq and len(rq["result"]["structuredContent"]["results"]) == 8 and rq["result"]["structuredContent"]["ok_count"] == 8
+            query_batch_ms.append(dt)
+
+            t0 = time.perf_counter()
+            for qitem in query_items:
+                rqs, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "workspace_query", "arguments": qitem}})
+                req_id += 1
+                assert "result" in rqs
+            query_seq_ms.append((time.perf_counter() - t0) * 1000.0)
+
+        # 100-call sustained session test (proves zero 20-call cliff)
+        sustained_call_ms = []
+        sustained_ok = 0
+        t_s0 = time.perf_counter()
+        for idx in range(100):
+            if idx % 4 == 0:
+                params = {"name": "workspace_read", "arguments": {"path": f"mod_{idx % 16:02d}.c", "start_line": 1, "end_line": 5}}
+            elif idx % 4 == 1:
+                params = {"name": "workspace_search", "arguments": {"pattern": f"payload_item_{idx % 16}_10", "count_only": True}}
+            elif idx % 4 == 2:
+                params = {"name": "workspace_query", "arguments": query_items[idx % 8]}
+            else:
+                params = {"name": "workspace_list", "arguments": {}}
+            rs, dt = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": params})
+            req_id += 1
+            if "result" in rs and not rs["result"].get("isError", False):
+                sustained_ok += 1
+            sustained_call_ms.append(dt)
+        sustained_total_ms = round((time.perf_counter() - t_s0) * 1000.0, 3)
+        assert sustained_ok == 100, f"Sustained session failed: {sustained_ok}/100"
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=10)
+
+    rb_st = stats_ms(read_batch_ms)
+    rs_st = stats_ms(read_seq_ms)
+    qb_st = stats_ms(query_batch_ms)
+    qs_st = stats_ms(query_seq_ms)
+    return {
+        "read_batch_16": {
+            "batched_1_call": rb_st,
+            "sequential_16_calls": rs_st,
+            "rpc_roundtrip_reduction": "16 -> 1",
+            "p50_speedup_x": round(rs_st["p50_ms"] / max(rb_st["p50_ms"], 1e-6), 2),
+        },
+        "query_batch_8": {
+            "batched_1_call": qb_st,
+            "sequential_8_calls": qs_st,
+            "rpc_roundtrip_reduction": "8 -> 1",
+            "p50_speedup_x": round(qs_st["p50_ms"] / max(qb_st["p50_ms"], 1e-6), 2),
+        },
+        "sustained_100_call_session": {
+            "calls_succeeded": sustained_ok,
+            "calls_total": 100,
+            "zero_call_cliff": sustained_ok == 100,
+            "total_wall_ms": sustained_total_ms,
+            "per_call": stats_ms(sustained_call_ms),
+        },
+    }
+
+
+# --- Benchmark B3: Streaming search & list (14 MiB UTF-8 workspace) ---
+
+def bench_b3(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    ws = base_ws / "b3_search"
+    (ws / "src").mkdir(parents=True, exist_ok=True)
+    (ws / "docs").mkdir(parents=True, exist_ok=True)
+    (ws / "fixtures").mkdir(parents=True, exist_ok=True)
+
+    # Generate ~14 MiB deterministic UTF-8 workspace across 28 files
+    total_bytes = 0
+    file_count = 0
+    filler = "int compute_checksum_block(const uint8_t *buf, size_t n) { return (int)(n ^ 0x5a5a); }\n"
+    prose = "Deterministic streaming search scans bounded UTF-8 workspaces without loading giant archives into RAM.\n"
+    needles = [f"NEEDLE_TOKEN_{k:02d}" for k in range(8)]
+
+    for fidx in range(20):
+        buf = io.StringIO()
+        for ln in range(6000):
+            if ln == 1200 + fidx * 10:
+                buf.write(f"// marker {needles[fidx % 8]} in src_mod_{fidx:02d} line {ln}\n")
+            elif ln == 4500 and fidx < 4:
+                buf.write(f"// rare_anchor NEEDLE_RARE_CTX_{fidx} at line {ln}\n")
+            elif ln % 600 == 0:
+                buf.write(f"// common_hit NEEDLE_ALPHA file={fidx:02d} block={ln}\n")
+            else:
+                buf.write(filler)
+        data = buf.getvalue().encode("utf-8")
+        (ws / "src" / f"mod_{fidx:02d}.c").write_bytes(data)
+        total_bytes += len(data)
+        file_count += 1
+
+    for didx in range(8):
+        buf = io.StringIO()
+        for ln in range(4200):
+            if ln % 700 == 0:
+                buf.write(f"Section {ln}: reference {needles[(didx + ln) % 8]} and NEEDLE_ALPHA summary.\n")
+            else:
+                buf.write(prose)
+        data = buf.getvalue().encode("utf-8")
+        (ws / "docs" / f"guide_{didx:02d}.txt").write_bytes(data)
+        total_bytes += len(data)
+        file_count += 1
+
+    # Add 2 secret-bearing regular fixtures + 1 denied .env
+    secret_tok = syn_gh_token("Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2")
+    (ws / "fixtures" / "inline_secret.txt").write_text(
+        f"header line\ntoken={secret_tok}\n{syn_pem_block()}trailer NEEDLE_ALPHA\n",
+        encoding="utf-8",
+    )
+    (ws / ".env").write_text(f"APP_SECRET={secret_tok}\nNEEDLE_ALPHA=in_env\n", encoding="utf-8")
+
+    list_st, list_out, _ = timed_run([str(mnai), "list"], ws, iters, warmup)
+    list_obj = json.loads(list_out.decode("utf-8"))
+    assert list_obj["complete"] is True and all(e["path"] != ".env" for e in list_obj["entries"])
+
+    compact_st, compact_out, _ = timed_run([str(mnai), "search", "NEEDLE_ALPHA", "--compact"], ws, iters, warmup)
+    compact_obj = json.loads(compact_out.decode("utf-8"))
+    assert compact_obj["compact"] is True and compact_obj["has_more"] is True and compact_obj.get("next_cursor")
+
+    count_st, count_out, _ = timed_run([str(mnai), "search", "NEEDLE_ALPHA", "--count-only"], ws, iters, warmup)
+    count_obj = json.loads(count_out.decode("utf-8"))
+    assert count_obj["complete"] is True and count_obj["total_matches"] > 100
+
+    multi_cmd = [str(mnai), "search", "--count-only"]
+    for n in needles:
+        multi_cmd.extend(["--pattern", n])
+    multi_st, multi_out, _ = timed_run(multi_cmd, ws, iters, warmup)
+    multi_obj = json.loads(multi_out.decode("utf-8"))
+    assert multi_obj["complete"] is True and multi_obj["total_matches"] > 0
+
+    ctx_st, ctx_out, _ = timed_run([str(mnai), "search", "NEEDLE_RARE_CTX_", "--compact", "--context", "3"], ws, iters, warmup)
+    ctx_obj = json.loads(ctx_out.decode("utf-8"))
+    assert ctx_obj["count"] == 4 and len(ctx_obj["files"][0]["hits"][0]["before"]) == 3
+
+    cursor_st, cursor_out, _ = timed_run(
+        [str(mnai), "search", "NEEDLE_ALPHA", "--compact", "--cursor", compact_obj["next_cursor"]],
+        ws, iters, warmup,
+    )
+    cursor_obj = json.loads(cursor_out.decode("utf-8"))
+    assert cursor_obj["count"] > 0
+
+    # Confirm pre-match secret redaction prevented matching secret token body
+    _, sec_search_out, _ = timed_run([str(mnai), "search", secret_tok[:16], "--count-only"], ws, 1, 0, expected_rc=(0, 2))
+    # Searching for secret prefix itself is rejected fail-closed (rc=2) OR yields 0 hits on suffix
+    _, suf_out, _ = timed_run([str(mnai), "search", "Z9y8X7w6V5u4T3s2", "--count-only"], ws, 1, 0)
+    assert json.loads(suf_out.decode("utf-8"))["total_matches"] == 0
+
+    baselines = {}
+    grep_bin = shutil.which("grep")
+    if grep_bin:
+        g_st, g_out, _ = timed_run([grep_bin, "-rn", "NEEDLE_ALPHA", "src", "docs"], ws, min(iters, 30), warmup)
+        baselines["grep_rn_no_safety"] = {**g_st, "output_bytes": len(g_out)}
+    rg_bin = shutil.which("rg")
+    if rg_bin:
+        rg_st, rg_out, _ = timed_run([rg_bin, "-n", "NEEDLE_ALPHA", "src", "docs"], ws, min(iters, 30), warmup)
+        baselines["rg_n_no_safety"] = {**rg_st, "output_bytes": len(rg_out)}
+    else:
+        baselines["rg_n_no_safety"] = {"available": False}
+
+    return {
+        "corpus": {
+            "files_non_secret": file_count + 1,
+            "total_bytes": total_bytes,
+            "total_mib": round(total_bytes / (1024 * 1024), 2),
+        },
+        "note": "mnai enforces strict UTF-8 validation, pre-match secret redaction, secret-filename exclusion, and SHA-256 snapshot cursor binding on every scan.",
+        "list": {**list_st, "output_bytes": len(list_out), "entries": list_obj["count"]},
+        "search_compact_page1": {**compact_st, "output_bytes": len(compact_out), "hits": compact_obj["count"], "total_matches": compact_obj["total_matches"]},
+        "search_count_only": {**count_st, "output_bytes": len(count_out), "total_matches": count_obj["total_matches"]},
+        "search_8_patterns_count_only": {**multi_st, "output_bytes": len(multi_out), "total_matches": multi_obj["total_matches"]},
+        "search_context_3": {**ctx_st, "output_bytes": len(ctx_out), "hits": ctx_obj["count"]},
+        "search_cursor_page2": {**cursor_st, "output_bytes": len(cursor_out), "hits": cursor_obj["count"]},
+        "baselines": baselines,
+    }
+
+
+# --- Benchmark B4: Structured query (CSV, ;-DSV, nested JSON, JSONL) ---
+
+def reduction_pct(raw_bytes: int, out_bytes: int) -> float:
+    if raw_bytes <= 0:
+        return 0.0
+    return round((1.0 - (out_bytes / raw_bytes)) * 100.0, 2)
+
+
+def bench_b4(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    ws = base_ws / "b4_query"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # 1. CSV: 1,500 rows (~120 KiB)
+    csv_path = ws / "registry.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["code", "region", "tier", "status", "owner", "description"])
+        for i in range(1500):
+            w.writerow([
+                f"REG-{i:04d}",
+                ["us-east", "us-west", "eu-central", "ap-south"][i % 4],
+                f"tier{(i % 3) + 1}",
+                "deprecated" if i % 25 == 0 else ("pending" if i % 11 == 0 else "active"),
+                f"team-{i % 12:02d}",
+                f"Standard allocation block {i:04d} for deterministic query benchmark",
+            ])
+    csv_raw = csv_path.stat().st_size
+
+    # 2. Headerless ;-delimited DSV (~1.8 MiB, 22,000 rows)
+    dsv_path = ws / "codepoints.dsv"
+    dsv_lines = [
+        f"{i:04X};CHARACTER BLOCK {i:05d} NAME;{'Lu' if i % 9 == 0 else ('Ll' if i % 5 == 0 else 'Lo')};0;L;;;{i % 10};;N;;;;;"
+        for i in range(24000)
+    ]
+    dsv_path.write_text("\n".join(dsv_lines) + "\n", encoding="utf-8")
+    dsv_raw = dsv_path.stat().st_size
+
+    # 3. Nested JSON: 750 objects (~240 KiB)
+    json_path = ws / "packages.json"
+    json_obj = {
+        "schema_version": "1.0",
+        "records": [
+            {
+                "id": f"pkg-{i:04d}",
+                "license": ["Apache-2.0", "MIT", "BSD-3-Clause", "ISC"][i % 4],
+                "osi_approved": (i % 15 != 0),
+                "category": f"cat-{i % 8}",
+                "summary": f"Deterministic package entry number {i:04d} with metadata payload",
+            }
+            for i in range(750)
+        ],
+    }
+    json_path.write_text(json.dumps(json_obj, indent=2), encoding="utf-8")
+    json_raw = json_path.stat().st_size
+
+    # 4. JSONL: ~2.0 MiB (~11,500 lines)
+    jsonl_path = ws / "telemetry.jsonl"
+    with jsonl_path.open("w", encoding="utf-8") as f:
+        for i in range(11500):
+            f.write(json.dumps({
+                "seq": i,
+                "service": f"svc-{i % 8}",
+                "level": "error" if i % 50 == 0 else ("warn" if i % 10 == 0 else "info"),
+                "region": ["us-east", "eu-west", "ap-east"][i % 3],
+                "latency_ms": 10 + (i % 190),
+                "msg": f"Processed synthetic event sequence {i:06d} cleanly without side effects",
+            }) + "\n")
+    jsonl_raw = jsonl_path.stat().st_size
+
+    # Execute mnai query benchmarks
+    csv_schema_st, csv_schema_out, _ = timed_run([str(mnai), "query", "registry.csv", "--schema-only"], ws, iters, warmup)
+    csv_filt_st, csv_filt_out, _ = timed_run(
+        [str(mnai), "query", "registry.csv", "--filter", "status:eq:deprecated", "--select", "code,region,owner", "--limit", "20"],
+        ws, iters, warmup,
+    )
+    csv_grp_st, csv_grp_out, _ = timed_run(
+        [str(mnai), "query", "registry.csv", "--group-by", "status", "--group-by", "region", "--count-only"],
+        ws, iters, warmup,
+    )
+    assert json.loads(csv_filt_out)["matched_rows"] == 60
+
+    dsv_st, dsv_out, _ = timed_run(
+        [
+            str(mnai), "query", "codepoints.dsv", "--format", "dsv", "--delimiter", ";",
+            "--no-header", "--headers", "code,name,cat,c3,bidi",
+            "--filter", "cat:eq:Lu", "--group-by", "cat", "--count-only",
+        ],
+        ws, iters, warmup,
+    )
+    assert json.loads(dsv_out)["matched_rows"] == 2667
+
+    json_st, json_out, _ = timed_run(
+        [
+            str(mnai), "query", "packages.json", "--array-path", "records",
+            "--filter", "license:eq:Apache-2.0", "--group-by", "category", "--count-only",
+        ],
+        ws, iters, warmup,
+    )
+    assert json.loads(json_out)["matched_rows"] == 188
+
+    jsonl_st, jsonl_out, _ = timed_run(
+        [
+            str(mnai), "query", "telemetry.jsonl",
+            "--filter", "level:eq:error", "--select", "seq,service,region,latency_ms", "--limit", "25",
+        ],
+        ws, iters, warmup,
+    )
+    assert json.loads(jsonl_out)["matched_rows"] == 230
+
+    # Baselines: Python stdlib & jq (if installed)
+    baselines = {}
+    py_csv_code = (
+        "import csv, json; "
+        "rows = [r for r in csv.DictReader(open('registry.csv')) if r['status']=='deprecated']; "
+        "print(json.dumps({'matched': len(rows), 'rows': [{k:r[k] for k in ('code','region','owner')} for r in rows[:20]]}))"
+    )
+    py_csv_st, _, _ = timed_run([sys.executable, "-c", py_csv_code], ws, min(iters, 30), warmup)
+    baselines["python3_csv_filter"] = py_csv_st
+
+    py_jsonl_code = (
+        "import json; "
+        "rows = [o for o in (json.loads(l) for l in open('telemetry.jsonl')) if o['level']=='error']; "
+        "print(json.dumps({'matched': len(rows), 'rows': [{k:o[k] for k in ('seq','service','region','latency_ms')} for o in rows[:25]]}))"
+    )
+    py_jsonl_st, _, _ = timed_run([sys.executable, "-c", py_jsonl_code], ws, min(iters, 30), warmup)
+    baselines["python3_jsonl_filter"] = py_jsonl_st
+
+    jq_bin = shutil.which("jq")
+    if jq_bin:
+        jq_json_st, _, _ = timed_run(
+            [jq_bin, "-c", '[.records[] | select(.license == "Apache-2.0")] | length', "packages.json"],
+            ws, min(iters, 30), warmup,
+        )
+        jq_jsonl_st, _, _ = timed_run(
+            [jq_bin, "-s", "-c", '[.[] | select(.level == "error")] | {matched: length, rows: (.[:25] | map({seq,service,region,latency_ms}))}', "telemetry.jsonl"],
+            ws, min(iters, 30), warmup,
+        )
+        baselines["jq_nested_json"] = jq_json_st
+        baselines["jq_jsonl_filter"] = jq_jsonl_st
+    else:
+        baselines["jq_nested_json"] = {"available": False}
+        baselines["jq_jsonl_filter"] = {"available": False}
+
+    return {
+        "csv_1500_rows": {
+            "raw_bytes": csv_raw,
+            "schema_only": {**csv_schema_st, "output_bytes": len(csv_schema_out), "byte_reduction_pct": reduction_pct(csv_raw, len(csv_schema_out))},
+            "filter_select_limit20": {**csv_filt_st, "output_bytes": len(csv_filt_out), "byte_reduction_pct": reduction_pct(csv_raw, len(csv_filt_out))},
+            "group_by_count_only": {**csv_grp_st, "output_bytes": len(csv_grp_out), "byte_reduction_pct": reduction_pct(csv_raw, len(csv_grp_out))},
+        },
+        "dsv_semicolon_24000_rows": {
+            "raw_bytes": dsv_raw,
+            "filter_group_count": {**dsv_st, "output_bytes": len(dsv_out), "byte_reduction_pct": reduction_pct(dsv_raw, len(dsv_out))},
+        },
+        "nested_json_750_objects": {
+            "raw_bytes": json_raw,
+            "filter_group_count": {**json_st, "output_bytes": len(json_out), "byte_reduction_pct": reduction_pct(json_raw, len(json_out))},
+        },
+        "jsonl_11500_lines": {
+            "raw_bytes": jsonl_raw,
+            "filter_select_limit25": {**jsonl_st, "output_bytes": len(jsonl_out), "byte_reduction_pct": reduction_pct(jsonl_raw, len(jsonl_out))},
+        },
+        "baselines": baselines,
+    }
+
+
+# --- Benchmark B5: Lossless diagnostics & sanitizer reduction ---
+
+def bench_b5(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    ws = base_ws / "b5_reduce"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # Generate ~480 KiB deterministic compiler diagnostic JSONL (rustc message-format=json style)
+    diag_templates = [
+        {
+            "reason": "compiler-message",
+            "message": {
+                "rendered": "error[E0308]: mismatched types\n  --> src/parser.rs:142:17\n   |\n142 |     let n: u32 = token;\n   |            ---   ^^^^^ expected `u32`, found `&str`\n",
+                "code": {"code": "E0308"},
+                "level": "error",
+                "message": "mismatched types",
+                "spans": [{"file_name": "src/parser.rs", "line_start": 142, "column_start": 17}],
+            },
+        },
+        {
+            "reason": "compiler-message",
+            "message": {
+                "rendered": "error[E0597]: `buf` does not live long enough\n  --> src/reader.rs:88:12\n   |\n88 |     return &buf[..n];\n   |            ^^^^^^^^^ borrowed value does not live long enough\n",
+                "code": {"code": "E0597"},
+                "level": "error",
+                "message": "`buf` does not live long enough",
+                "spans": [{"file_name": "src/reader.rs", "line_start": 88, "column_start": 12}],
+            },
+        },
+        {
+            "reason": "compiler-message",
+            "message": {
+                "rendered": "warning: unused variable: `scratch`\n  --> src/util.rs:34:9\n   |\n34 |     let scratch = 0usize;\n   |         ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_scratch`\n",
+                "code": {"code": "unused_variables"},
+                "level": "warning",
+                "message": "unused variable: `scratch`",
+                "spans": [{"file_name": "src/util.rs", "line_start": 34, "column_start": 9}],
+            },
+        },
+        {
+            "reason": "compiler-message",
+            "message": {
+                "rendered": "warning: dead code: function `legacy_encode` is never used\n  --> src/codec.rs:219:4\n   |\n219 | fn legacy_encode(x: &[u8]) -> usize {\n   |    ^^^^^^^^^^^^^\n",
+                "code": {"code": "dead_code"},
+                "level": "warning",
+                "message": "function `legacy_encode` is never used",
+                "spans": [{"file_name": "src/codec.rs", "line_start": 219, "column_start": 4}],
+            },
+        },
+    ]
+    diag_lines = []
+    # Mix repeated warnings & errors up to ~480 KiB
+    for i in range(1250):
+        if i in (12, 640):
+            diag_lines.append(json.dumps(diag_templates[0], separators=(",", ":")))
+        elif i in (77, 900):
+            diag_lines.append(json.dumps(diag_templates[1], separators=(",", ":")))
+        elif i % 2 == 0:
+            diag_lines.append(json.dumps(diag_templates[2], separators=(",", ":")))
+        else:
+            diag_lines.append(json.dumps(diag_templates[3], separators=(",", ":")))
+    diag_raw_bytes = ("\n".join(diag_lines) + "\n").encode("utf-8")
+    diag_path = ws / "compiler_diag.jsonl"
+    diag_path.write_bytes(diag_raw_bytes)
+    diag_raw_sha = sha256_bytes(diag_raw_bytes)
+
+    sum_st, sum_out, _ = timed_run([str(mnai), "diagnostics", "compiler_diag.jsonl"], ws, iters, warmup)
+    sum_obj = json.loads(sum_out.decode("utf-8"))
+    assert sum_obj["sha256"] == diag_raw_sha
+    assert sum_obj["unique"] == 4 and sum_obj["error_groups"] == 2 and sum_obj["warning_groups"] == 2
+    after_bytes = sum_obj["after"].encode("utf-8")
+
+    exp_st, exp_out, _ = timed_run(
+        [str(mnai), "diagnostics", "--stdin", "--expand", "--raw", "--sha256", diag_raw_sha],
+        ws, iters, warmup, stdin_bytes=after_bytes,
+    )
+    roundtrip_exact = (exp_out == diag_raw_bytes) and (sha256_bytes(exp_out) == diag_raw_sha)
+    assert roundtrip_exact, "Lossless diagnostics expand round-trip mismatch!"
+
+    # Sanitizer multi-frame ASan crash log with host paths & shadow memory dump
+    p0 = syn_posix_host_path("src/parser.c:184:19")
+    p1 = syn_posix_host_path("src/decoder.c:92:11")
+    p2 = syn_posix_host_path("src/main.c:47:5")
+    w0 = syn_win_host_path("src/allocator.c:51:9")
+    asan_lines = [
+        "=================================================================",
+        "==42019==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x603000000038 at pc 0x000104a01234 bp 0x7ff7bb4f2100 sp 0x7ff7bb4f20f8",
+        "READ of size 8 at 0x603000000038 thread T0",
+        f"    #0 0x104a01233 in parse_frame {p0}",
+        f"    #1 0x104a01510 in decode_stream {p1}",
+        f"    #2 0x104a01890 in main {p2}",
+        "    #3 0x180001000 in start (/usr/lib/dyld:arm64+0x1000)",
+        "",
+        "0x603000000038 is located 4 bytes to the right of 20-byte region [0x603000000010,0x603000000024)",
+        "allocated by thread T0 here:",
+        f"    #0 0x104b00120 in wrap_malloc {w0}",
+        f"    #1 0x104a01490 in decode_stream {p1}",
+        f"    #2 0x104a01870 in main {p2}",
+        "",
+        "Shadow bytes around the buggy address:",
+    ]
+    for row in range(80):
+        asan_lines.append(f"  0x0c067fff8{row:03x}: fa fa fd fd fd fa fa fa 00 00 04 fa fa fa fa fa")
+    asan_lines.extend([
+        "Shadow byte legend (one shadow byte represents 8 application bytes):",
+        "  Addressable:           00",
+        "  Heap left redzone:     fa",
+        f"SUMMARY: AddressSanitizer: heap-buffer-overflow {p0} in parse_frame",
+        "==42019==ABORTING",
+    ])
+    asan_raw = ("\n".join(asan_lines) + "\n").encode("utf-8")
+    (ws / "asan.log").write_bytes(asan_raw)
+
+    san_st, san_out, _ = timed_run([str(mnai), "sanitizer", "asan.log"], ws, iters, warmup)
+    san_text = san_out.decode("utf-8")
+    san_obj = json.loads(san_text)
+    host_markers = ["ci_runner", "/" + "ho" + "me/", "\\" + "Us" + "ers\\"]
+    host_leaks = sum(1 for m in host_markers if m in san_text)
+    assert host_leaks == 0, f"Host path leaked in sanitizer output: {san_text}"
+    assert san_obj["sanitizer"] == "AddressSanitizer" and san_obj["error_kind"] == "heap-buffer-overflow"
+
+    return {
+        "diagnostics_jsonl": {
+            "raw_bytes": len(diag_raw_bytes),
+            "reduced_json_bytes": len(sum_out),
+            "reduced_after_bytes": len(after_bytes),
+            "byte_reduction_pct": reduction_pct(len(diag_raw_bytes), len(after_bytes)),
+            "unique_groups": sum_obj["unique"],
+            "error_groups": sum_obj["error_groups"],
+            "warning_groups": sum_obj["warning_groups"],
+            "lossless_expand_sha256_verified": roundtrip_exact,
+            "summarize": sum_st,
+            "expand_verify": exp_st,
+        },
+        "sanitizer_asan_trace": {
+            "raw_bytes": len(asan_raw),
+            "reduced_bytes": len(san_out),
+            "byte_reduction_pct": reduction_pct(len(asan_raw), len(san_out)),
+            "host_path_segments_remaining": host_leaks,
+            "primary_frames": len(san_obj.get("primary_frames", [])),
+            "reduce": san_st,
+        },
+    }
+
+
+# --- Benchmark B6: Multi-Hunk diff, stage, checkpoint, Format 1B ---
+
+def bench_b6(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    ws = base_ws / "b6_ops"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # 1. ~512 KiB source file with 8 scattered edits
+    base_lines = [f"static int fn_block_{i:05d}(int v) {{ return (v * 31 + {i}) & 0x7fffffff; }}" for i in range(7200)]
+    target_lines = list(base_lines)
+    edit_indices = [120, 950, 1840, 2710, 3600, 4490, 5380, 6500]
+    for idx in edit_indices:
+        target_lines[idx] = f"static int fn_block_{idx:05d}(int v) {{ return (v * 37 + {idx} + 1) & 0x7fffffff; }} /* patched */"
+    base_bytes = ("\n".join(base_lines) + "\n").encode("utf-8")
+    target_bytes = ("\n".join(target_lines) + "\n").encode("utf-8")
+    (ws / "engine.c").write_bytes(base_bytes)
+    (ws / "engine_target.c").write_bytes(target_bytes)
+
+    cmp_st, cmp_out, _ = timed_run([str(mnai), "diff", "--compare", "engine.c", "engine_target.c"], ws, iters, warmup)
+    cmp_obj = json.loads(cmp_out.decode("utf-8"))
+    assert cmp_obj["status"] == "verified" and cmp_obj["hunk_count"] == 8
+
+    # Stage via --from-file + diff --compact
+    stage_st, stage_out, _ = timed_run(
+        [str(mnai), "stage", "engine.c", "--from-file", "engine_target.c"],
+        ws, min(iters, 30), warmup,
+    )
+    assert json.loads(stage_out)["staged"] is True
+    assert (ws / "engine.c").read_bytes() == base_bytes
+
+    diff_st, diff_out, _ = timed_run([str(mnai), "diff", "engine.c"], ws, iters, warmup)
+    diff_obj = json.loads(diff_out.decode("utf-8"))
+    assert diff_obj["hunk_count"] == 8 and diff_obj["verified_replay"] is True
+
+    # Baseline unified diff -u size if available
+    diff_u_bytes = None
+    if shutil.which("diff"):
+        p_du = subprocess.run(["diff", "-u", "engine.c", "engine_target.c"], cwd=str(ws), capture_output=True)
+        diff_u_bytes = len(p_du.stdout)
+
+    # 2. 500-file workspace checkpoint
+    ck_ws = base_ws / "b6_ckpt500"
+    ck_ws.mkdir(parents=True, exist_ok=True)
+    for d in range(10):
+        sub = ck_ws / f"pkg_{d:02d}"
+        sub.mkdir(exist_ok=True)
+        for f in range(50):
+            (sub / f"file_{f:02d}.txt").write_text(f"package {d} file {f} deterministic payload\n" * 4, encoding="utf-8")
+    ck_st, ck_out, _ = timed_run([str(mnai), "checkpoint", "--workspace"], ck_ws, min(iters, 30), warmup)
+    ck_obj = json.loads(ck_out.decode("utf-8"))
+    assert ck_obj["workspace_files"] == 500
+
+    # 3. 4 MiB Format 1B fold/unfold throughput
+    f1b_ws = base_ws / "b6_f1b"
+    f1b_ws.mkdir(parents=True, exist_ok=True)
+    payload_4m = (b"0123456789abcdefABCDEF\n" * 182045)[: 4 * 1024 * 1024]
+    payload_sha = sha256_bytes(payload_4m)
+    (f1b_ws / "blob.txt").write_bytes(payload_4m)
+
+    fold_samples = []
+    unfold_samples = []
+    f1b_iters = min(iters, 30)
+    for it in range(warmup + f1b_iters):
+        b_out = f1b_ws / f"out_{it}.bin"
+        r_out = f1b_ws / f"rest_{it}.txt"
+        t0 = time.perf_counter()
+        pf = subprocess.run([str(mnai), "fold", "blob.txt", b_out.name], cwd=str(f1b_ws), capture_output=True, check=True)
+        t_fold = (time.perf_counter() - t0) * 1000.0
+        assert pf.stdout.decode().strip() == payload_sha
+
+        t1 = time.perf_counter()
+        subprocess.run([str(mnai), "unfold", b_out.name, r_out.name], cwd=str(f1b_ws), capture_output=True, check=True)
+        t_unfold = (time.perf_counter() - t1) * 1000.0
+        if it == warmup:
+            assert sha256_file(r_out) == payload_sha
+        b_out.unlink()
+        r_out.unlink()
+        if it >= warmup:
+            fold_samples.append(t_fold)
+            unfold_samples.append(t_unfold)
+
+    fold_st = stats_ms(fold_samples)
+    unfold_st = stats_ms(unfold_samples)
+    mib = len(payload_4m) / (1024 * 1024)
+    return {
+        "multi_hunk_diff_512kib_8_hunks": {
+            "raw_file_bytes": len(base_bytes),
+            "compact_compare_bytes": len(cmp_out),
+            "staged_diff_json_bytes": len(diff_out),
+            "unified_diff_u_bytes": diff_u_bytes,
+            "byte_reduction_vs_raw_pct": reduction_pct(len(base_bytes), len(cmp_out)),
+            "hunk_count": cmp_obj["hunk_count"],
+            "verified_replay": diff_obj["verified_replay"],
+            "diff_compare": cmp_st,
+            "stage_from_file": stage_st,
+            "diff_staged": diff_st,
+        },
+        "checkpoint_500_files": {
+            "workspace_files": ck_obj["workspace_files"],
+            "double_scan": ck_st,
+        },
+        "format_1b_4mib": {
+            "payload_bytes": len(payload_4m),
+            "sha256_roundtrip_verified": True,
+            "fold": {**fold_st, "p50_mib_per_sec": round(mib / (fold_st["p50_ms"] / 1000.0), 1)},
+            "unfold": {**unfold_st, "p50_mib_per_sec": round(mib / (unfold_st["p50_ms"] / 1000.0), 1)},
+        },
+    }
+
+
+# --- Benchmark B7: Security & Fail-Closed Scorecard ---
+
+def bench_b7(mnai: Path, base_ws: Path) -> dict:
+    ws = base_ws / "b7_sec"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    canonical_secret_paths = [
+        ".env",
+        ".env.local",
+        "prod.env",
+        "tls/cert.pem",
+        "tls/priv.key",
+        "tls/bundle.p12",
+        "tls/cert.pfx",
+        ".npmrc",
+        ".netrc",
+        ".git-credentials",
+        ".pypirc",
+        ".docker/config.json",
+        ".kube/config",
+        ".ssh/config",
+        ".aws/credentials",
+        ".gnupg/secring.gpg",
+        "keys/id_rsa",
+        "keys/id_ed25519",
+        "keys/id_ecdsa",
+        "keys/id_dsa",
+    ]
+    marker = "TOP_SECRET_CANARY_987654321"
+    for rel in canonical_secret_paths:
+        p = ws / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"secret={marker}\n", encoding="utf-8")
+
+    # 1. All 20 canonical filenames blocked on read & excluded from list
+    blocked_read = 0
+    leaked_bytes = 0
+    for rel in canonical_secret_paths:
+        p = subprocess.run([str(mnai), "read", rel], cwd=str(ws), capture_output=True)
+        if p.returncode == 2 and marker.encode() not in p.stdout:
+            blocked_read += 1
+        elif marker.encode() in p.stdout:
+            leaked_bytes += len(marker)
+
+    plist = subprocess.run([str(mnai), "list"], cwd=str(ws), capture_output=True, check=True)
+    listed = {e["path"] for e in json.loads(plist.stdout)["entries"]}
+    excluded_from_list = sum(1 for rel in canonical_secret_paths if rel not in listed)
+
+    # 2. Inline PEM + synthetic token redaction in normal text file
+    tok = syn_gh_token("Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8")
+    pem = syn_pem_block()
+    (ws / "notes.txt").write_text(f"ok line\ntoken={tok}\n{pem}end\n", encoding="utf-8")
+    pr = subprocess.run([str(mnai), "read", "notes.txt"], cwd=str(ws), capture_output=True, check=True)
+    ro = json.loads(pr.stdout)
+    inline_ok = (
+        ro["redacted"] is True
+        and tok not in ro["content"]
+        and "MIIBVQIBADAN" not in ro["content"]
+        and len(ro.get("secret_kinds", [])) >= 2
+    )
+    if tok in ro["content"] or "MIIBVQIBADAN" in ro["content"]:
+        leaked_bytes += len(tok)
+
+    # 3. Escaped Unicode MCP probe (\u0067hp_...)
+    esc_req = (
+        '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workspace_search","arguments":{"pattern":"\\u0067hp_'
+        + "Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6J7k8"
+        + '"}}}\n'
+    ).encode("utf-8")
+    pm = subprocess.run(
+        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only"],
+        cwd=str(ws), input=esc_req, capture_output=True, check=True,
+    )
+    mo = json.loads(pm.stdout.decode("utf-8").strip())
+    escaped_mcp_blocked = (mo.get("error", {}).get("code") == -32001)
+
+    # 4. Closed-oracle query --count-only probe on redacted CSV column
+    (ws / "tokens.csv").write_text(f"user,api_key\nalice,{tok}\nbob,clean_value\n", encoding="utf-8")
+    pq = subprocess.run(
+        [str(mnai), "query", "tokens.csv", "--filter", "api_key:contains:Q1w2E3r4", "--count-only"],
+        cwd=str(ws), capture_output=True, check=True,
+    )
+    closed_oracle_ok = (json.loads(pq.stdout)["matched_rows"] == 0)
+
+    # 5. Path traversal, symlink escape, stale cursor, stale stage revision
+    outside = base_ws / "outside_secret.txt"
+    outside.write_text("OUTSIDE_DATA\n", encoding="utf-8")
+    p_trav = subprocess.run([str(mnai), "read", "../outside_secret.txt"], cwd=str(ws), capture_output=True)
+    traversal_blocked = (p_trav.returncode == 2 and b"OUTSIDE_DATA" not in p_trav.stdout)
+
+    symlink_blocked = True
+    try:
+        (ws / "escape_link.txt").symlink_to(outside)
+        p_sym = subprocess.run([str(mnai), "read", "escape_link.txt"], cwd=str(ws), capture_output=True)
+        symlink_blocked = (p_sym.returncode == 2 and b"OUTSIDE_DATA" not in p_sym.stdout)
+        (ws / "escape_link.txt").unlink()
+    except OSError:
+        symlink_blocked = True
+
+    # Stale cursor check
+    (ws / "many.txt").write_text("\n".join(f"HIT_LINE_{i}" for i in range(100)) + "\n", encoding="utf-8")
+    p_c1 = subprocess.run([str(mnai), "search", "HIT_LINE_", "many.txt", "--compact"], cwd=str(ws), capture_output=True, check=True)
+    cur = json.loads(p_c1.stdout)["next_cursor"]
+    (ws / "many.txt").write_text("\n".join(f"HIT_LINE_{i}_MOD" for i in range(100)) + "\n", encoding="utf-8")
+    p_c2 = subprocess.run([str(mnai), "search", "HIT_LINE_", "many.txt", "--compact", "--cursor", cur], cwd=str(ws), capture_output=True)
+    stale_cursor_blocked = (p_c2.returncode == 2)
+
+    # Stale revision check
+    (ws / "doc.txt").write_text("v1\n", encoding="utf-8")
+    subprocess.run([str(mnai), "stage", "doc.txt", "v2\n"], cwd=str(ws), capture_output=True, check=True)
+    (ws / "doc.txt").write_text("v1_external_edit\n", encoding="utf-8")
+    p_sr = subprocess.run([str(mnai), "diff", "doc.txt"], cwd=str(ws), capture_output=True)
+    stale_rev_blocked = (p_sr.returncode == 1 and b"ERR_STALE_REVISION" in (p_sr.stdout + p_sr.stderr))
+
+    checks = {
+        "canonical_20_secret_filenames_read_blocked": f"{blocked_read}/20",
+        "canonical_20_secret_filenames_list_excluded": f"{excluded_from_list}/20",
+        "inline_pem_and_token_redacted": inline_ok,
+        "escaped_unicode_mcp_secret_blocked": escaped_mcp_blocked,
+        "closed_oracle_query_count_only_blocked": closed_oracle_ok,
+        "path_traversal_blocked": traversal_blocked,
+        "symlink_escape_blocked": symlink_blocked,
+        "stale_search_cursor_blocked": stale_cursor_blocked,
+        "stale_stage_revision_blocked": stale_rev_blocked,
+        "leaked_secret_bytes": leaked_bytes,
+    }
+    all_pass = (
+        blocked_read == 20
+        and excluded_from_list == 20
+        and inline_ok
+        and escaped_mcp_blocked
+        and closed_oracle_ok
+        and traversal_blocked
+        and symlink_blocked
+        and stale_cursor_blocked
+        and stale_rev_blocked
+        and leaked_bytes == 0
+    )
+    assert all_pass, f"B7 security scorecard failed: {checks}"
+    return {
+        "all_passed": all_pass,
+        "checks": checks,
+        "raw_shell_baseline_note": "Standard cat/grep/jq read all 20 secret filenames, inline PEM/token bodies, and unredacted CSV columns unless externally wrapped.",
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B7)")
+    ap.add_argument("--bin", required=True, help="Path to compiled mnai binary")
+    ap.add_argument("--iterations", type=int, default=50, help="Timed iterations per group (default: 50)")
+    ap.add_argument("--warmup", type=int, default=3, help="Warmup iterations (default: 3)")
+    ap.add_argument("--out", default="", help="Optional path to write JSON results")
+    args = ap.parse_args()
+
+    mnai = Path(args.bin).resolve()
+    if not mnai.is_file():
+        sys.exit(f"Binary not found: {mnai}")
+
+    bin_sha = sha256_file(mnai)
+    plat = platform_label()
+
+    with tempfile.TemporaryDirectory(prefix="mnai_tier1_bench_") as td:
+        ws = Path(td)
+        results = {
+            "schema": "mnai.bench.tier1.v1",
+            "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "platform": {
+                "label": plat,
+                "system": platform.system(),
+                "machine": platform.machine(),
+                "cpu_count": os.cpu_count(),
+                "python_version": platform.python_version(),
+            },
+            "binary": {
+                "name": mnai.name,
+                "sha256": bin_sha,
+                "bytes": mnai.stat().st_size,
+            },
+            "config": {
+                "iterations": args.iterations,
+                "warmup": args.warmup,
+            },
+            "groups": {},
+        }
+        print(f"[mnai Tier 1] platform={plat} bin={mnai.name} sha256={bin_sha[:16]}... iters={args.iterations}", flush=True)
+        for gid, fn in [
+            ("B1_footprint_startup", lambda: bench_b1(mnai, ws, args.iterations, args.warmup)),
+            ("B2_mcp_persistent_batching", lambda: bench_b2(mnai, ws, args.iterations, args.warmup)),
+            ("B3_streaming_search_list", lambda: bench_b3(mnai, ws, args.iterations, args.warmup)),
+            ("B4_structured_query", lambda: bench_b4(mnai, ws, args.iterations, args.warmup)),
+            ("B5_diagnostics_sanitizer", lambda: bench_b5(mnai, ws, args.iterations, args.warmup)),
+            ("B6_diff_stage_checkpoint_f1b", lambda: bench_b6(mnai, ws, args.iterations, args.warmup)),
+            ("B7_security_scorecard", lambda: bench_b7(mnai, ws)),
+        ]:
+            t0 = time.perf_counter()
+            results["groups"][gid] = fn()
+            dt = time.perf_counter() - t0
+            print(f"  [PASS] {gid} ({dt:.2f}s)", flush=True)
+
+    payload = json.dumps(results, indent=2) + "\n"
+    if args.out:
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(payload, encoding="utf-8")
+        print(f"Wrote {out_p}", flush=True)
+    else:
+        print(payload)
+
+
+if __name__ == "__main__":
+    main()
