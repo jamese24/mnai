@@ -54,14 +54,16 @@ Reference JSON files under `benchmarks/results/` were produced directly against 
 
 ## Tier 2 Paired Live-Agent A/B Benchmarks (`benchmarks/live/`)
 
-In addition to the offline Tier 1 deterministic suite above, `benchmarks/live/` contains the frozen paired live-agent A/B harness comparing standard shell/file coding CLIs against zero-shell standalone `mnai v0.3.0` MCP (`S1`–`S4` + `NC` confounder control, `N=10`, `300` interleaved trials using the exact frozen `v0.2.0` prompts and runner) plus a complementary neutral-prompt `S4-atomic` (`N=5`, `30` trials) sub-experiment:
+In addition to the offline Tier 1 deterministic suite above, `benchmarks/live/` contains the frozen paired live-agent A/B harness comparing standard shell/file coding CLIs against zero-shell standalone `mnai v0.3.0` MCP (`S1`–`S4` + `NC` confounder control, `N=10`, `300` interleaved trials using the exact frozen `v0.2.0` prompts and runner as of tag `v0.3.0`) plus a complementary neutral-prompt `S4-atomic` (`N=5`, `30` trials) sub-experiment:
 
-- `benchmarks/live/README.md` — Suite design, pooling/token disclosure policy, provenance notes, and reproduction commands
-- `benchmarks/live/run_tier2.py` — Interleaved paired A/B runner (Python 3 stdlib only, unchanged from `v0.2.0`)
-- `benchmarks/live/run_s4_atomic.py` — Neutral-prompt `S4-atomic` wrapper (leaves Arm A and the grader untouched)
+- `benchmarks/live/README.md` — Suite design, permission modes, billing/token disclosure policy, provenance notes, harness errata, and reproduction commands (including `--preflight` and the read-only `S1,S2,S3,NC` subset for `claude,codex`)
+- `benchmarks/live/run_tier2.py` — Interleaved paired A/B runner (Python 3 stdlib only; preserves exact frozen prompts/fixtures from `v0.3.0` with post-`v0.3.0` portability, fail-closed sandboxing, `stream-json` tool-call/secret-context telemetry, and `--preflight` updates on `main`)
+- `benchmarks/live/run_s4_atomic.py` — Neutral-prompt `S4-atomic` wrapper (leaves Arm A and the grader untouched relative to the `run_tier2.py` it imports — tag `v0.3.0` for the published `N=5` run)
 - `benchmarks/live/frozen_manifest.json` — Pre-run SHA-256 manifest for the `N=10` (`300`-trial) run
 - `benchmarks/live/summary_n10.json` — Per-suite, per-provider `N=10` summary JSON (`300` trials)
 - `benchmarks/live/frozen_manifest_s4_atomic.json` — Pre-run SHA-256 manifest for `S4-atomic` (`N=5`)
 - `benchmarks/live/summary_s4_atomic_n5.json` — Per-provider `S4-atomic` `N=5` summary JSON (`30` trials)
+- `benchmarks/live/receipts_v0.3.0_n10.jsonl` & `benchmarks/live/receipts_v0.3.0_s4_atomic_n5.jsonl` — Sanitized per-trial receipts from the frozen `v0.3.0` passes
+- `benchmarks/live/verify_v030_receipts.py` & `benchmarks/live/test_run_tier2.py` — Zero-dependency receipt verifier and offline parser/boundary unit test suite
 
 See the [Benchmarks Wiki page](https://github.com/jamese24/mnai/wiki/Benchmarks) for formatted Tier 1 + Tier 2 tables and methodology notes.
