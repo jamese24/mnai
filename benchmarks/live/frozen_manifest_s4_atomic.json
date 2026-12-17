@@ -1,0 +1,72 @@
+{
+  "schema": "mnai.bench.tier2.manifest.v1",
+  "frozen_at_utc": "2026-12-16T22:11:03Z",
+  "runner_file": "run_tier2.py",
+  "runner_sha256": "58a9041ccdd38b39ea093ef0147f20fcada3c12adbcfc718fb1b7d96323ebeda",
+  "mnai_binary_name": "mnai-v0.3.0-darwin-arm64",
+  "mnai_sha256": "4fe234981a5d02358fa2bb100df154c2f7f88b3ccd6ee46826959581835c8b22",
+  "suites": [
+    "S4"
+  ],
+  "providers": {
+    "claude": {
+      "family": "claude",
+      "cli": "claude",
+      "model": "claude-sonnet-5-5",
+      "effort": "medium"
+    },
+    "codex": {
+      "family": "codex",
+      "cli": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "medium"
+    },
+    "gemini": {
+      "family": "gemini",
+      "cli": "agy",
+      "model": "gemini-4-neon",
+      "effort": "medium"
+    }
+  },
+  "cli_versions": {
+    "claude": "2.1.332 (Claude Code)",
+    "codex": "codex-cli 0.178.0-alpha.5",
+    "gemini": "1.5.32"
+  },
+  "api_pricing_per_m": {
+    "claude-sonnet-5-5": {
+      "in": 3.0,
+      "cache_read": 0.3,
+      "cache_write": 3.75,
+      "out": 15.0
+    },
+    "gpt-6.2-sol": {
+      "in": 2.0,
+      "cache_read": 0.5,
+      "cache_write": 2.0,
+      "out": 8.0
+    },
+    "gemini-4-neon": {
+      "in": 1.25,
+      "cache_read": 0.3125,
+      "cache_write": 1.25,
+      "out": 10.0
+    }
+  },
+  "runs_per_cell": 5,
+  "prompt_sha256": {
+    "S4": "5ceb505033ded1e8f0e713f589007aa70064cb37231f45f32df1d2ae57a6e991"
+  },
+  "fixture_digests": {
+    "S4": {
+      "src/config.h": {
+        "bytes": 213,
+        "sha256": "c9fa863fb9f725d1679a947aa074e34311cdf1eb0f4efe787b8ff50b3b3437a9"
+      },
+      "src/worker.c": {
+        "bytes": 110,
+        "sha256": "1d9f8838d1437451950385d27323e972bcd03b3ef9bfac2af7c79ba9b96a3037"
+      }
+    }
+  }
+}

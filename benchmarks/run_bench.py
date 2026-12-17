@@ -286,7 +286,7 @@ def bench_b2(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
         req_id = 1
         r_init, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
         req_id += 1
-        assert r_init["result"]["serverInfo"]["version"] == "0.2.0"
+        assert r_init["result"]["serverInfo"]["version"] == "0.3.0"
 
         # Warmup
         for _ in range(warmup):

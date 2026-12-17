@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Standalone zero-dependency test suite for mnai v0.2.0 (ISO C17 CLI + Format 1B + stdio MCP)."""
+"""Standalone zero-dependency test suite for mnai v0.3.0 (ISO C17 CLI + Format 1B + stdio MCP)."""
 
 import hashlib
 import json
@@ -107,7 +107,7 @@ def check_01_build_selftest_and_reserved(build_dir):
     assert "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" in out, out
 
     ver = run_cmd([str(mnai_bin), "--version"], cwd=build_dir)
-    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.2.0", ver.stdout
+    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.3.0", ver.stdout
 
     bad_mc = run_cmd([str(mnai_bin), "mcp-serve", "--max-calls", "0"], cwd=build_dir)
     assert bad_mc.returncode == 2, f"--max-calls 0 must exit 2, got {bad_mc.returncode}"
@@ -331,9 +331,12 @@ def check_05_streaming_16mib_and_search_modes(mnai_bin, ws):
 
     many = ws / "many_hits.txt"
     many.write_text("".join(f"HIT_TOKEN_{i:03d}\n" for i in range(1, 91)), encoding="utf-8")
-    p1 = run_cmd([str(mnai_bin), "search", "HIT_TOKEN_", "many_hits.txt", "--compact"], cwd=ws)
+    p1 = run_cmd([str(mnai_bin), "search", "HIT_TOKEN_", "many_hits.txt", "--compact", "--include-total-count"], cwd=ws)
     p1_obj = json.loads(p1.stdout.decode("utf-8"))
-    assert p1_obj["count"] == 64 and p1_obj["has_more"] is True and p1_obj.get("next_cursor") and p1_obj.get("hint")
+    assert p1_obj["count"] == 64 and p1_obj["total_matches"] == 90 and p1_obj["matched_files"] == 1
+    assert p1_obj["scan_complete"] is True and p1_obj["complete"] is False and p1_obj["has_more"] is True
+    assert p1_obj["file_counts"] == [{"path": "many_hits.txt", "matches": 90}]
+    assert p1_obj.get("next_cursor") and "scan_complete:true" in p1_obj.get("hint", "")
 
     p2 = run_cmd([str(mnai_bin), "search", "HIT_TOKEN_", "many_hits.txt", "--compact", "--cursor", p1_obj["next_cursor"]], cwd=ws)
     p2_obj = json.loads(p2.stdout.decode("utf-8"))
@@ -631,7 +634,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     raw_out = res.stdout.decode("utf-8")
     assert pem_secret_marker not in raw_out and dotenv_secret not in raw_out
 
-    assert by_id[1]["result"]["serverInfo"]["version"] == "0.2.0"
+    assert by_id[1]["result"]["serverInfo"]["version"] == "0.3.0"
     assert by_id[1]["result"]["supportedVersions"] == ["2025-11-25"]
     assert len(by_id[1]["result"].get("instructions", "")) <= 400
     tool_names = [t["name"] for t in by_id[2]["result"]["tools"]]
@@ -697,18 +700,114 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     ], extra_args=["--read-only", "--raw-parity"])
     assert "structuredContent" not in by_id_raw[1]["result"] and by_id_raw[1]["result"]["content"].strip() == "alpha"
 
-    # 5. --allow-stage mode: 10 tools + stage/diff/checkpoint
+    # 5. --allow-stage mode: 10 tools + stage/diff/checkpoint + v0.3.0 atomic stage/edits[]/guard paths[]/search include_total_count
+    (ws / "cfg.h").write_text("#define MAX_RETRIES 3\n#define KEEP_ME 1\n#define TIMEOUT_MS 5000\n", encoding="utf-8")
+    orig_cfg_sha = hashlib.sha256((ws / "cfg.h").read_bytes()).hexdigest()
     rw_reqs = [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {"path": "notes.txt", "content": "alpha\nbeta updated\ngamma\n", "dry_run": False}}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_diff", "arguments": {"path": "notes.txt"}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_checkpoint", "arguments": {}}},
+        # v0.3.0: dry_run + edits[] (unsorted line-range) + include_diff + checkpoint (zero writes to checkpoint)
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "cfg.h", "dry_run": True, "include_diff": True, "checkpoint": True,
+            "edits": [
+                {"start_line": 3, "end_line": 3, "replacement": "#define TIMEOUT_MS 8000"},
+                {"start_line": 1, "end_line": 1, "replacement": "#define MAX_RETRIES 5"},
+            ],
+        }}},
+        # v0.3.0: atomic stage via exact old_text/new_text + include_diff + checkpoint
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "cfg.h", "dry_run": False, "include_diff": True, "checkpoint": True,
+            "edits": [
+                {"old_text": "#define MAX_RETRIES 3", "new_text": "#define MAX_RETRIES 5"},
+                {"old_text": "#define TIMEOUT_MS 5000", "new_text": "#define TIMEOUT_MS 8000"},
+            ],
+        }}},
+        # Negative edits[] cases: overlap, ambiguous/missing old_text, mixed mode, both content+edits, secret file oracle block
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "cfg.h", "dry_run": True,
+            "edits": [{"start_line": 1, "end_line": 2, "replacement": "a"}, {"start_line": 2, "end_line": 3, "replacement": "b"}],
+        }}},
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "cfg.h", "dry_run": True,
+            "edits": [{"old_text": "#define ", "new_text": "#define X_"}],
+        }}},
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "cfg.h", "dry_run": True,
+            "edits": [{"start_line": 1, "end_line": 1, "replacement": "x"}, {"old_text": "KEEP", "new_text": "K"}],
+        }}},
+        {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "cfg.h", "dry_run": True, "content": "x\n", "edits": [{"old_text": "KEEP", "new_text": "K"}],
+        }}},
+        {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "inline.txt", "dry_run": True, "edits": [{"old_text": "before", "new_text": "after"}],
+        }}},
+        # v0.3.0: workspace_guard_scan batch paths[] + traversal denial
+        {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "workspace_guard_scan", "arguments": {
+            "paths": ["notes.txt", "inline.txt", ".env", "missing.txt"],
+        }}},
+        {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "workspace_guard_scan", "arguments": {
+            "paths": ["notes.txt", "../../etc/passwd"],
+        }}},
+        # v0.3.0: workspace_search include_total_count
+        {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "workspace_search", "arguments": {
+            "pattern": "#define", "path": "cfg.h", "include_total_count": True,
+        }}},
     ]
-    _, by_id_rw, _ = send_mcp(mnai_bin, ws, rw_reqs, extra_args=["--allow-stage"])
+    rw_res, by_id_rw, _ = send_mcp(mnai_bin, ws, rw_reqs, extra_args=["--allow-stage"])
     assert len(by_id_rw[1]["result"]["tools"]) == 10
+    tools_list_line = [ln for ln in rw_res.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
+    assert len(tools_list_line.encode("utf-8")) <= 6500, f"tools/list too large: {len(tools_list_line.encode('utf-8'))} B"
     assert parse_mcp_payload(by_id_rw[2])["staged"] is True
     assert "+beta updated" in parse_mcp_payload(by_id_rw[3])["diff"]
     assert len(parse_mcp_payload(by_id_rw[4])["workspace_sha256"]) == 64
+
+    # Verify strict JSON (no duplicate keys) on dry_run and live atomic stage
+    def parse_no_dup_keys(raw_txt: str):
+        def _hook(pairs):
+            d = {}
+            for k, v in pairs:
+                assert k not in d, f"Duplicate JSON key: {k}"
+                d[k] = v
+            return d
+        return json.loads(raw_txt, object_pairs_hook=_hook)
+
+    dry_atomic = parse_no_dup_keys(by_id_rw[5]["result"]["content"][0]["text"])
+    assert dry_atomic["dry_run"] is True and dry_atomic["staged"] is False and dry_atomic["checkpoint_recorded"] is False
+    assert dry_atomic["live_untouched"] is True and dry_atomic["diff"]["hunk_count"] == 2 and dry_atomic["diff"]["verified_replay"] is True
+
+    live_atomic = parse_no_dup_keys(by_id_rw[6]["result"]["content"][0]["text"])
+    assert live_atomic["staged"] is True and live_atomic["live_untouched"] is True
+    assert live_atomic["live_sha256"] == orig_cfg_sha and hashlib.sha256((ws / "cfg.h").read_bytes()).hexdigest() == orig_cfg_sha
+    assert live_atomic["diff"]["changed"] is True and live_atomic["diff"]["hunk_count"] == 2 and live_atomic["diff"]["verified_replay"] is True
+    assert live_atomic["checkpoint_recorded"] is True and live_atomic["staged_count"] == 2
+    assert live_atomic["checkpoint_sha256"] == hashlib.sha256((ws / ".mnai-stage" / "checkpoint.json").read_bytes()).hexdigest()
+
+    assert by_id_rw[7]["error"]["code"] == -32001, "overlapping line ranges must fail"
+    assert by_id_rw[8]["error"]["code"] == -32001, "ambiguous multi-match old_text must fail"
+    assert by_id_rw[9]["error"]["code"] == -32602, "mixed edit modes must fail"
+    assert by_id_rw[10]["error"]["code"] == -32602, "both content and edits must fail"
+    assert by_id_rw[11]["error"]["code"] == -32001, "edits[] on secret-bearing live file must be denied"
+
+    gb_obj = parse_mcp_payload(by_id_rw[12])
+    assert gb_obj["batch"] is True and gb_obj["count"] == 4 and gb_obj["clean_count"] == 1 and gb_obj["blocked_count"] == 2 and gb_obj["error_count"] == 1
+    assert by_id_rw[13]["error"]["code"] == -32001, "guard batch traversal must be denied"
+
+    s_itc = parse_mcp_payload(by_id_rw[14])
+    assert s_itc["total_matches"] == 3 and s_itc["matched_files"] == 1 and s_itc["scan_complete"] is True
+    assert s_itc["file_counts"] == [{"path": "cfg.h", "matches": 3}]
+
+    # CLI parity for stage --include-diff --checkpoint and guard --json batch
+    cli_st = run_cmd([str(mnai_bin), "stage", "--include-diff", "--checkpoint", "notes.txt", "alpha\nbeta cli\ngamma\n"], cwd=ws)
+    assert cli_st.returncode == 0, cli_st.stderr
+    cli_st_obj = parse_no_dup_keys(cli_st.stdout.decode("utf-8"))
+    assert cli_st_obj["live_untouched"] is True and cli_st_obj["diff"]["verified_replay"] is True and cli_st_obj["checkpoint_recorded"] is True
+
+    cli_gb = run_cmd([str(mnai_bin), "guard", "--json", "notes.txt", "inline.txt", ".env"], cwd=ws)
+    assert cli_gb.returncode == 2
+    cli_gb_obj = json.loads(cli_gb.stdout.decode("utf-8"))
+    assert cli_gb_obj["batch"] is True and cli_gb_obj["clean_count"] == 1 and cli_gb_obj["blocked_count"] == 2
 
     # 6. Frame limit (65536 accepted, 65537 rejected)
     base_ping = '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"'

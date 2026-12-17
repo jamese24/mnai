@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#define MNAI_VERSION "0.2.0"
+#define MNAI_VERSION "0.3.0"
 #define MNAI_SOFT_CALL_LIMIT 16U
 #define MNAI_HARD_CALL_LIMIT 20U
 #define MNAI_MAX_PATH_LEN 255U
@@ -17,6 +17,7 @@
 #define MNAI_MAX_SEARCH_HITS 64U
 #define MNAI_MAX_LIST_ENTRIES 128U
 #define MNAI_MAX_BATCH_ITEMS 16U
+#define MNAI_MAX_EDIT_ITEMS 64U
 #define MNAI_MAX_CONTEXT_LINES 20U
 void mnai_sha256(const uint8_t *data, size_t len, uint8_t out32[32]);
 void mnai_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]);

@@ -1,6 +1,6 @@
 # `mnai` Benchmarks
 
-This directory contains the reproducible **Tier 1 deterministic benchmark suite** (`run_bench.py`) and recorded reference JSON results for `mnai v0.2.0`.
+This directory contains the reproducible **Tier 1 deterministic benchmark suite** (`run_bench.py`) and recorded reference JSON results for `mnai v0.3.0`.
 
 ## Quick Reproduction (Zero Dependencies, Offline)
 
@@ -43,22 +43,25 @@ python3 benchmarks/run_bench.py \
 
 ---
 
-## Recorded Reference Results
+## Recorded Reference Results (`v0.3.0`)
 
-Reference JSON files under `benchmarks/results/` were produced directly against the exact published `v0.2.0` release binaries (matching `SHA256SUMS.txt`):
+Reference JSON files under `benchmarks/results/` were produced directly against the exact published `v0.3.0` release binaries (matching `SHA256SUMS.txt`):
 
-- `benchmarks/results/darwin-arm64.json` — macOS Apple Silicon (`mnai-v0.2.0-darwin-arm64`)
-- `benchmarks/results/linux-x86_64.json` — Debian 12 Linux `x86_64` (`mnai-v0.2.0-linux-x86_64`)
+- `benchmarks/results/darwin-arm64.json` — macOS Apple Silicon (`mnai-v0.3.0-darwin-arm64`, SHA-256 `3c0973acd9f5ef40...`)
+- `benchmarks/results/linux-x86_64.json` — Debian 12 Linux `x86_64` (`mnai-v0.3.0-linux-x86_64`, SHA-256 `35ec845fe920f3b3...`)
 
 ---
 
 ## Tier 2 Paired Live-Agent A/B Benchmarks (`benchmarks/live/`)
 
-In addition to the offline Tier 1 deterministic suite above, `benchmarks/live/` contains the frozen paired live-agent A/B harness comparing standard shell/file coding CLIs against zero-shell standalone `mnai v0.2.0` MCP (`S1`–`S4` + `NC` confounder control, `N=10`, `300` interleaved trials):
+In addition to the offline Tier 1 deterministic suite above, `benchmarks/live/` contains the frozen paired live-agent A/B harness comparing standard shell/file coding CLIs against zero-shell standalone `mnai v0.3.0` MCP (`S1`–`S4` + `NC` confounder control, `N=10`, `300` interleaved trials using the exact frozen `v0.2.0` prompts and runner) plus a complementary neutral-prompt `S4-atomic` (`N=5`, `30` trials) sub-experiment:
 
-- `benchmarks/live/README.md` — Suite design, pooling/token disclosure policy, and reproduction commands
-- `benchmarks/live/run_tier2.py` — Interleaved paired A/B runner (Python 3 stdlib only)
-- `benchmarks/live/frozen_manifest.json` — Pre-run SHA-256 manifest of runner, prompts, fixtures, and pinned `mnai v0.2.0` binary
+- `benchmarks/live/README.md` — Suite design, pooling/token disclosure policy, provenance notes, and reproduction commands
+- `benchmarks/live/run_tier2.py` — Interleaved paired A/B runner (Python 3 stdlib only, unchanged from `v0.2.0`)
+- `benchmarks/live/run_s4_atomic.py` — Neutral-prompt `S4-atomic` wrapper (leaves Arm A and the grader untouched)
+- `benchmarks/live/frozen_manifest.json` — Pre-run SHA-256 manifest for the `N=10` (`300`-trial) run
 - `benchmarks/live/summary_n10.json` — Per-suite, per-provider `N=10` summary JSON (`300` trials)
+- `benchmarks/live/frozen_manifest_s4_atomic.json` — Pre-run SHA-256 manifest for `S4-atomic` (`N=5`)
+- `benchmarks/live/summary_s4_atomic_n5.json` — Per-provider `S4-atomic` `N=5` summary JSON (`30` trials)
 
 See the [Benchmarks Wiki page](https://github.com/jamese24/mnai/wiki/Benchmarks) for formatted Tier 1 + Tier 2 tables and methodology notes.

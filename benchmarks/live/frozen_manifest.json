@@ -1,10 +1,10 @@
 {
   "schema": "mnai.bench.tier2.manifest.v1",
-  "frozen_at_utc": "2026-12-16T20:17:52Z",
+  "frozen_at_utc": "2026-12-16T21:32:30Z",
   "runner_file": "run_tier2.py",
   "runner_sha256": "58a9041ccdd38b39ea093ef0147f20fcada3c12adbcfc718fb1b7d96323ebeda",
-  "mnai_binary_name": "mnai-v0.2.0-darwin-arm64",
-  "mnai_sha256": "963fbb6c39efc2bacc9d600bba421afee4790de64b2304df5b67a4c078190117",
+  "mnai_binary_name": "mnai-v0.3.0-darwin-arm64",
+  "mnai_sha256": "4fe234981a5d02358fa2bb100df154c2f7f88b3ccd6ee46826959581835c8b22",
   "suites": [
     "S1",
     "S2",
