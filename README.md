@@ -10,7 +10,7 @@ Run `make` and `./mnai selftest` in a disposable directory. All paths are worksp
 - `./mnai search PATTERN [PATH] [--compact] [--count-only] [--include-total-count] [--context N] [--pattern P2 ...] [--cursor VALUE]` streams UTF-8 files up to 16 MiB with exact `total_matches`/`scan_complete` reporting, explicit omission counters, multi-literal matching, and revision-bound pagination cursors.
 - `./mnai list [PATH] [--cursor VALUE]` returns sorted paths, byte sizes, line counts, UTF-8 status, and SHA-256 digests.
 - `./mnai query FILE [--format auto|csv|tsv|dsv|json|jsonl] [--delimiter C] [--no-header] [--headers A,B] [--array-path P] [--filter F:OP:V] [--group-by F] [--select A,B] [--count-only] [--schema-only] [--limit N] [--offset N]` deterministically queries structured UTF-8 files up to 4 MiB under a 64 KiB output cap with secret redaction and SHA-256 provenance.
-- `./mnai stage [--dry-run] [--include-diff] [--checkpoint] PATH CONTENT` or `./mnai stage [--dry-run] [--include-diff] [--checkpoint] PATH --from-file FILE` stages proposed edits up to 1 MiB under `.mnai-stage/` without modifying live files (optionally returning a replay-verified diff + post-stage `live_untouched` check and atomically recording `.mnai-stage/checkpoint.json`; over MCP stdio, `workspace_stage_edit` also accepts compact `edits[]` line-range or exact `old_text`/`new_text` patches within the 64 KiB request frame).
+- `./mnai stage [--dry-run] [--include-diff] [--checkpoint] [--expected-base-sha256 HEX|absent] PATH CONTENT` or `./mnai stage [--dry-run] [--include-diff] [--checkpoint] [--expected-base-sha256 HEX|absent] PATH --from-file FILE` stages proposed edits up to 1 MiB under `.mnai-stage/` without modifying live files, rejecting pre-stage drift (`ERR_STALE_REVISION`) when `--expected-base-sha256` does not match the live file (or `absent` for create-only staging), optionally returning a replay-verified diff + post-stage `live_untouched` check and atomically recording `.mnai-stage/checkpoint.json`; over MCP stdio, `workspace_stage_edit` also accepts `expected_base_sha256` and compact `edits[]` line-range or exact `old_text`/`new_text` patches within the 64 KiB request frame.
 - `./mnai diff PATH [--max-bytes N] [--compact]` or `./mnai diff --compare BASE TARGET [--max-bytes N]` produces multi-hunk unified diffs (splitting hunks separated by more than 6 unchanged lines) or SHA-256-verified compact edit reviews up to 1 MiB.
 - `./mnai diagnostics [FILE|--stdin] [--expand --sha256 HEX [--raw]]` losslessly deduplicates compiler JSONL diagnostics (`diagnostic-lines-v1`) with raw SHA-256 verification.
 - `./mnai sanitizer [FILE|--stdin]` reduces AddressSanitizer/UBSan/TSan/LSan crash traces to error kind, fault operation, and compact stack frames with absolute host paths stripped.
@@ -24,7 +24,7 @@ Start `./mnai mcp-serve [--workspace DIR] [--read-only | --allow-stage] [--max-c
 
 - Implements MCP `2025-11-25` JSON-RPC 2.0 over stdio (`initialize` with concise `instructions`, `notifications/*`, `ping`, `tools/list`, `tools/call`) with a 64 KiB bounded request frame.
 - Read-only mode (`--read-only`) exposes 8 read-only tools (`workspace_read` with batched `reads[]`, `workspace_search` with `compact: true` default + `patterns[]` + `count_only` + `include_total_count` + `context_lines`, `workspace_list`, `workspace_query` with batched `queries[]`, `workspace_diff`, `workspace_guard_scan` with batched `paths[]`, `workspace_diagnostics`, `workspace_sanitizer`).
-- Default mode adds `workspace_stage_edit` (`edits[]` line-range or exact-text patches or full `content`, plus optional atomic `include_diff` and `checkpoint`; dry-run only unless `--allow-stage` is passed) and `workspace_checkpoint`.
+- Default mode adds `workspace_stage_edit` (`edits[]` line-range or exact-text patches or full `content`, optional `expected_base_sha256` optimistic concurrency guard, plus optional atomic `include_diff` and `checkpoint`; dry-run only unless `--allow-stage` is passed) and `workspace_checkpoint`.
 - Sessions run without an abrupt call cliff by default; pass `--max-calls N` to enforce a strict per-process call limit.
 
 ## Security boundaries and limits
@@ -37,7 +37,7 @@ Start `./mnai mcp-serve [--workspace DIR] [--read-only | --allow-stage] [--max-c
 ## Documentation, benchmarks, and security
 
 - **Wiki:** [Getting Started](https://github.com/jamese24/mnai/wiki/Getting-Started) · [CLI Reference](https://github.com/jamese24/mnai/wiki/CLI-Reference) · [MCP Bridge Guide](https://github.com/jamese24/mnai/wiki/MCP-Bridge-Guide) · [Benchmarks](https://github.com/jamese24/mnai/wiki/Benchmarks)
-- **Reproducible benchmarks:** See [`benchmarks/README.md`](benchmarks/README.md) (Tier 1 offline deterministic suite `B1`–`B7`) and [`benchmarks/live/README.md`](benchmarks/live/README.md) (Tier 2 paired live-agent A/B harness).
+- **Reproducible benchmarks:** See [`benchmarks/README.md`](benchmarks/README.md) (Tier 1 offline deterministic suite `B1`–`B7`) and [`benchmarks/live/README.md`](benchmarks/live/README.md) (Tier 2 paired live-agent A/B harness, `v0.4.0` `N=10` / `420` trials across `S1`–`S5` + `NC` + immutable `v0.3.0` archive).
 - **Security disclosures & release verification:** See [`SECURITY.md`](SECURITY.md) (GitHub Private Vulnerability Reporting, `SHA256SUMS.txt`, and `gh release verify`).
 
 ## Origin and license

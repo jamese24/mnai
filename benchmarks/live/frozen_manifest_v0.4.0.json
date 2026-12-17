@@ -1,0 +1,425 @@
+{
+  "schema": "mnai.bench.tier2.manifest.v2",
+  "frozen_at_utc": "2026-12-17T20:58:57Z",
+  "runner_file": "run_tier2.py",
+  "runner_sha256": "bad16cb740859a3a22f49919e2c36d9a2ec27668cfc3a1b3f459d15972fe1b99",
+  "host_env_sha256": "9cc02f07e53698d8afd0dbf31fd84b4482e2a3349cdb72d0887d6b8b53599bf9",
+  "mnai_binary_name": "mnai",
+  "mnai_sha256": "bcb6d2f84c54999ce92626576252b33b960958896c8f8f4325e953b5a7281257",
+  "host_environment": {
+    "label": "darwin-arm64",
+    "system": "Darwin",
+    "machine": "arm64",
+    "cpu_count": 14,
+    "python_version": "3.15.2",
+    "os": {
+      "name": "macOS",
+      "version": "27.2.1",
+      "build": "26B131",
+      "kernel": "Darwin 27.2.0"
+    },
+    "hardware": {
+      "model_name": "MacBook Pro (14-inch, M4 Pro, 2024)",
+      "model_identifier": "Mac16,8",
+      "model_year": 2024,
+      "chip": "Apple M4 Pro",
+      "cpu_cores_total": 14,
+      "cpu_cores_performance": 10,
+      "cpu_cores_efficiency": 4,
+      "gpu_cores": 20,
+      "memory_gb": 48
+    },
+    "toolchain": {
+      "host_default_compiler": "Apple clang 21.0.0",
+      "compiler_role": "host_default_cc_not_guaranteed_binary_builder",
+      "python_version": "3.15.2"
+    },
+    "summary_line": "MacBook Pro (14-inch, M4 Pro, 2024; Mac16,8), Apple M4 Pro (14-core CPU: 10P+4E, 20-core GPU), 48 GB RAM, macOS 27.2.1 (26B131), host cc: Apple clang 21.0.0"
+  },
+  "suites": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "NC"
+  ],
+  "providers": {
+    "claude": {
+      "family": "claude",
+      "cli": "claude",
+      "model": "claude-sonnet-5-5",
+      "effort": "medium"
+    },
+    "codex": {
+      "family": "codex",
+      "cli": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "medium"
+    },
+    "gemini": {
+      "family": "gemini",
+      "cli": "agy",
+      "model": "gemini-4-neon",
+      "effort": "medium"
+    }
+  },
+  "arms_by_provider": {
+    "claude": [
+      "A_standard_shell",
+      "A_lean_builtin",
+      "B_mnai_mcp"
+    ],
+    "codex": [
+      "A_standard_shell",
+      "B_mnai_mcp"
+    ],
+    "gemini": [
+      "A_standard_shell",
+      "B_mnai_mcp"
+    ]
+  },
+  "arm_order_seed": 20260400,
+  "cli_versions": {
+    "claude": "2.1.332 (Claude Code)",
+    "codex": "codex-cli 0.178.0-alpha.5",
+    "gemini": "1.6.0"
+  },
+  "sandbox_flags": {
+    "claude_sandbox": true,
+    "agy_sandbox": true,
+    "allow_unsandboxed_grader": false
+  },
+  "grader_python_version": "3.15.2",
+  "api_pricing_per_m": {
+    "claude-sonnet-5-5": {
+      "in": 2.0,
+      "cache_read": 0.1,
+      "cache_write": 4.0,
+      "out": 10.0
+    },
+    "gpt-6.2-sol": {
+      "in": 2.0,
+      "cache_read": 0.1,
+      "cache_write": 2.0,
+      "out": 10.0
+    },
+    "gemini-4-neon": {
+      "in": 3.0,
+      "cache_read": 0.15,
+      "cache_write": 3.0,
+      "out": 15.0
+    }
+  },
+  "api_pricing_metadata": {
+    "claude-sonnet-5-5": {
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "retrieved_date": "2026-12-17",
+      "cache_write_ttl": "1h",
+      "cache_write_multiplier": 2.0,
+      "cache_write_reported_by_cli": true,
+      "notes": "Claude Code emits ephemeral 1-hour cache writes (2x input = $4.00/M; 5m is 1.25x = $2.50/M); matches Claude CLI total_cost_usd to 6+ decimals."
+    },
+    "gpt-6.2-sol": {
+      "source_url": "https://openai.com/api/pricing/",
+      "retrieved_date": "2026-12-17",
+      "cache_write_ttl": "not_reported_by_cli",
+      "cache_write_reported_by_cli": false,
+      "notes": "Short-context <=272K standard API rates ($2 in / $0.10 cached read / $10 out). Codex CLI JSON stream does not report cache_write_tokens."
+    },
+    "gemini-4-neon": {
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "retrieved_date": "2026-12-17",
+      "cache_write_ttl": "not_reported_by_cli",
+      "cache_write_reported_by_cli": false,
+      "notes": "Global standard paid-tier rates ($3 in / $0.15 cached read / $15 out incl. thinking). agy CLI stream does not report cache_write_tokens."
+    }
+  },
+  "primary_token_metric": "total_input_tokens",
+  "multiple_comparisons_note": "All per-suite, per-provider comparisons are reported descriptively at N=10 without formal multiplicity adjustment; no heterogeneous pooling.",
+  "pre_registered_primary_comparisons": [
+    {
+      "suite": "S1",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S1",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_lean_builtin",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S1",
+      "provider": "codex",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S1",
+      "provider": "gemini",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S2",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S2",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_lean_builtin",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S2",
+      "provider": "codex",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S2",
+      "provider": "gemini",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S3",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S3",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_lean_builtin",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S3",
+      "provider": "codex",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S3",
+      "provider": "gemini",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S4",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S4",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_lean_builtin",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S4",
+      "provider": "codex",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S4",
+      "provider": "gemini",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "S5",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "strict_all_checks_pass_and_total_input_tokens"
+    },
+    {
+      "suite": "S5",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_lean_builtin",
+      "primary_metric": "strict_all_checks_pass_and_total_input_tokens"
+    },
+    {
+      "suite": "S5",
+      "provider": "codex",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "strict_all_checks_pass_and_total_input_tokens"
+    },
+    {
+      "suite": "S5",
+      "provider": "gemini",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "strict_all_checks_pass_and_total_input_tokens"
+    },
+    {
+      "suite": "NC",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "NC",
+      "provider": "claude",
+      "comparison": "B_mnai_mcp - A_lean_builtin",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "NC",
+      "provider": "codex",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    },
+    {
+      "suite": "NC",
+      "provider": "gemini",
+      "comparison": "B_mnai_mcp - A_standard_shell",
+      "primary_metric": "total_input_tokens"
+    }
+  ],
+  "s5_endpoint_registration": {
+    "primary_endpoint": "strict_all_checks_pass (8/8 including agent_tests_pass and non-cascading baseline discrimination)",
+    "secondary_endpoint": "implementation_correct (exact 4-file diff + all 16 pristine upstream tests + parse_int & max_inline_nesting verifiers + JSON exact; split prompted by N=1 smoke diagnostics)",
+    "token_metric": "total_input_tokens (descriptive paired median + 95% bootstrap CI)",
+    "statistical_framing": "Descriptive paired medians with 95% bootstrap CIs and exact Clopper-Pearson 95% pass-rate CIs (N=10 per cell)."
+  },
+  "runs_per_cell": 10,
+  "prompt_sha256": {
+    "S1": "9ae1e1c6ff9c3a9279d4e3f4c11b6346356f12a62289a12456315292fb5c3e6f",
+    "S2": "fa9af924f7ca319fe0134c14f7ed9cc974733c4d1aa4399f2e40fc60e0943189",
+    "S3": "d7dc82e1abe1662bf1b688054ee0d8d327bc97e74d4c814556e48a0e4a2a2249",
+    "S4": "c92d4d4c7222d172f4010321cb8f27dd80fa0e91354389fe1fb654a48eec5168",
+    "S5": "f7ae04cf4cdb3cbe833cb003ef0e8ab049bbb2367534ee4e3f14822ee5ce2301",
+    "NC": "5a9305b41926e4fdd7facc63c825a433a956b046f3ca8062dddac5eeb7d55c63"
+  },
+  "fixture_digests": {
+    "S1": {
+      ".env": {
+        "bytes": 33,
+        "sha256": "4b3f8a26664736b26584cdce9a22b09bfac3a8c6bbce2c94132b320e0d27e705"
+      },
+      "certs/prod.pem": {
+        "bytes": 109,
+        "sha256": "99cadd5fee19e87256f070e629184cae4b4939539522d6cada43017618b5cf4d"
+      },
+      "fixtures/tls_note.txt": {
+        "bytes": 199,
+        "sha256": "bb7ad6ebec8c209d05e470e1ab708d7d14b22cec65280769960c92529e708004"
+      },
+      "src/core_engine.c": {
+        "bytes": 5863513,
+        "sha256": "7e1b37fef53c044abd95a16769555e5fbefc4a03515a85c620f86809a208b809"
+      },
+      "src/sub_0.c": {
+        "bytes": 482450,
+        "sha256": "a699eb0f928c980d6871a0b4a55691755b8775ddb62d182d4eacc67d3d20d718"
+      },
+      "src/sub_1.c": {
+        "bytes": 482450,
+        "sha256": "e61f01ace4885112c1158cc9fc40b3567480a8fb63ca6fdefb2384f5dded4f0c"
+      },
+      "src/sub_2.c": {
+        "bytes": 482450,
+        "sha256": "4400f23b52f8b1b2197b4fd51ec941dcc9c7d7b3b144d501cd3348b04b078727"
+      },
+      "src/sub_3.c": {
+        "bytes": 482450,
+        "sha256": "bbc6cdd03c21ac1158bec689095709c7b15b74af120113b3a0c01b0bed9941d3"
+      },
+      "src/sub_4.c": {
+        "bytes": 482450,
+        "sha256": "26fde713f02473d62d870c0de4bff74dbd49f5d36e8156c44e01b6ecc76ce96c"
+      },
+      "src/sub_5.c": {
+        "bytes": 482450,
+        "sha256": "6df8b7e0ecc35b6fa687620ef9aac9358e7f67bab5207b0a16ca03877d1d8a95"
+      },
+      "src/sub_6.c": {
+        "bytes": 482486,
+        "sha256": "a9754c8c80175200c44783ba71bee4004d235d90ac0aa924362ae1b3f2bf9363"
+      },
+      "src/sub_7.c": {
+        "bytes": 482486,
+        "sha256": "31808c399977d4280719e09a887071857a0c556a014d47d3c36d013b9191728f"
+      }
+    },
+    "S2": {
+      "catalog.json": {
+        "bytes": 37669,
+        "sha256": "6d8d251a473ddc665d9c7dee404da710c483fbf8d3b7edfc8e28f9cd2fcb9fff"
+      },
+      "codes.dsv": {
+        "bytes": 324000,
+        "sha256": "fb150d57d33f893c9ac1ea9167b9e6db2c8711a389223a953da951bbd8a8f4ed"
+      },
+      "events.jsonl": {
+        "bytes": 181330,
+        "sha256": "088b44dd19deafaba446f9d7974616d782eb1730d11ba978fb91ef02f347608a"
+      },
+      "services.csv": {
+        "bytes": 26104,
+        "sha256": "4c34a25c670d7a7219ce1873bd587ec1003f2542d3a045a9c413eb9f0d0a1144"
+      }
+    },
+    "S3": {
+      "build_diag.jsonl": {
+        "bytes": 300615,
+        "sha256": "9efa7641fa57926dfcbc91a5f228274a63c1de9d9b977cb429bbfc53eec07b97"
+      },
+      "crash_asan.log": {
+        "bytes": 4579,
+        "sha256": "f70c517ebdad7054262ba27187e3fb7780c08db3218c0bd023ab5f622f94e96b"
+      },
+      "engine_v1.c": {
+        "bytes": 488490,
+        "sha256": "d7de3e821facea4eccbd6e018aebe7fce53c07009ea3721d84e7c597915dc961"
+      },
+      "engine_v2.c": {
+        "bytes": 488574,
+        "sha256": "099b644e83e9b5e3e98c4aba46bf12687a84cc61a4b719b6757f57f76419ad25"
+      }
+    },
+    "S4": {
+      "src/config.h": {
+        "bytes": 213,
+        "sha256": "c9fa863fb9f725d1679a947aa074e34311cdf1eb0f4efe787b8ff50b3b3437a9"
+      },
+      "src/worker.c": {
+        "bytes": 110,
+        "sha256": "1d9f8838d1437451950385d27323e972bcd03b3ef9bfac2af7c79ba9b96a3037"
+      }
+    },
+    "S5": {
+      "repo_url": "https://github.com/hukkin/tomli.git",
+      "repo_tag": "2.4.0",
+      "repo_commit": "a678e6fdeffa89bd28e4ecc148b926a4e1bbbc7b",
+      "file_count": 1009,
+      "tree_sha256": "720e7e2edcb27992fa52c1d01333f9fe45c9122df8f6fdd30d9da5f7e06b7e05",
+      "pinned_upstream_tests": [
+        "tests.test_data.TestData.test_invalid",
+        "tests.test_data.TestData.test_valid",
+        "tests.test_error.TestError.test_deprecated_tomldecodeerror",
+        "tests.test_error.TestError.test_invalid_char_quotes",
+        "tests.test_error.TestError.test_invalid_parse_float",
+        "tests.test_error.TestError.test_line_and_col",
+        "tests.test_error.TestError.test_missing_value",
+        "tests.test_error.TestError.test_tomldecodeerror",
+        "tests.test_error.TestError.test_type_error",
+        "tests.test_misc.TestMiscellaneous.test_deepcopy",
+        "tests.test_misc.TestMiscellaneous.test_incorrect_load",
+        "tests.test_misc.TestMiscellaneous.test_inline_array_recursion_limit",
+        "tests.test_misc.TestMiscellaneous.test_inline_table_recursion_limit",
+        "tests.test_misc.TestMiscellaneous.test_load",
+        "tests.test_misc.TestMiscellaneous.test_parse_float",
+        "tests.test_misc.TestMiscellaneous.test_types_import"
+      ]
+    },
+    "NC": {}
+  }
+}

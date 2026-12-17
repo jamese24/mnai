@@ -21,6 +21,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+_BENCH_DIR = str(Path(__file__).resolve().parent)
+if _BENCH_DIR not in sys.path:
+    sys.path.insert(0, _BENCH_DIR)
+from host_env import collect_host_environment, platform_label  # noqa: E402
+
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -125,7 +130,7 @@ def inspect_runtime_deps(bin_path: Path) -> list[str]:
         for line in p.stdout.splitlines()[1:]:
             tok = line.strip().split(" ", 1)[0]
             if tok:
-                deps.append(tok)
+                deps.append(os.path.basename(tok))
     elif sysname == "linux" and shutil.which("ldd"):
         p = subprocess.run(["ldd", str(bin_path)], capture_output=True, text=True, check=False)
         for line in p.stdout.splitlines():
@@ -134,18 +139,8 @@ def inspect_runtime_deps(bin_path: Path) -> list[str]:
                 continue
             tok = s.split("=>", 1)[0].strip().split(" ", 1)[0]
             if tok:
-                deps.append(tok)
+                deps.append(os.path.basename(tok))
     return deps
-
-
-def platform_label() -> str:
-    sysname = platform.system().lower()
-    mach = platform.machine().lower()
-    if mach in ("aarch64", "arm64"):
-        mach = "arm64"
-    elif mach in ("amd64", "x86_64"):
-        mach = "x86_64"
-    return f"{sysname}-{mach}"
 
 
 # --- Synthetic secret/path constructors (avoid literal markers in source) ---
@@ -286,7 +281,9 @@ def bench_b2(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
         req_id = 1
         r_init, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
         req_id += 1
-        assert r_init["result"]["serverInfo"]["version"] == "0.3.0"
+        cli_ver = subprocess.run([str(mnai), "--version"], cwd=str(ws), capture_output=True, text=True, check=True).stdout.strip().split()[-1]
+        if r_init.get("result", {}).get("serverInfo", {}).get("version") != cli_ver:
+            raise RuntimeError(f"MCP serverInfo.version mismatch: {r_init} vs CLI {cli_ver}")
 
         # Warmup
         for _ in range(warmup):
@@ -1003,14 +1000,14 @@ def bench_b7(mnai: Path, base_ws: Path) -> dict:
     p_trav = subprocess.run([str(mnai), "read", "../outside_secret.txt"], cwd=str(ws), capture_output=True)
     traversal_blocked = (p_trav.returncode == 2 and b"OUTSIDE_DATA" not in p_trav.stdout)
 
-    symlink_blocked = True
+    symlink_blocked: bool | str = "skipped"
     try:
         (ws / "escape_link.txt").symlink_to(outside)
         p_sym = subprocess.run([str(mnai), "read", "escape_link.txt"], cwd=str(ws), capture_output=True)
         symlink_blocked = (p_sym.returncode == 2 and b"OUTSIDE_DATA" not in p_sym.stdout)
         (ws / "escape_link.txt").unlink()
     except OSError:
-        symlink_blocked = True
+        symlink_blocked = "skipped"
 
     # Stale cursor check
     (ws / "many.txt").write_text("\n".join(f"HIT_LINE_{i}" for i in range(100)) + "\n", encoding="utf-8")
@@ -1020,12 +1017,31 @@ def bench_b7(mnai: Path, base_ws: Path) -> dict:
     p_c2 = subprocess.run([str(mnai), "search", "HIT_LINE_", "many.txt", "--compact", "--cursor", cur], cwd=str(ws), capture_output=True)
     stale_cursor_blocked = (p_c2.returncode == 2)
 
-    # Stale revision check
-    (ws / "doc.txt").write_text("v1\n", encoding="utf-8")
-    subprocess.run([str(mnai), "stage", "doc.txt", "v2\n"], cwd=str(ws), capture_output=True, check=True)
-    (ws / "doc.txt").write_text("v1_external_edit\n", encoding="utf-8")
+    # Stale revision check (post-stage drift on diff + pre-stage drift via --expected-base-sha256)
+    # Write explicit LF bytes for Windows/POSIX digest parity and verify prior staged proposal is preserved on rejection.
+    (ws / "doc.txt").write_bytes(b"v1\n")
+    doc_v1_sha = sha256_bytes((ws / "doc.txt").read_bytes())
+    subprocess.run([str(mnai), "stage", "--expected-base-sha256", doc_v1_sha, "doc.txt", "v2\n"], cwd=str(ws), capture_output=True, check=True)
+    stage_leaf = ws / ".mnai-stage" / "s_doc.txt.stg"
+    prior_stage_bytes = stage_leaf.read_bytes() if stage_leaf.is_file() else b""
+    (ws / "doc.txt").write_bytes(b"v1_external_edit\n")
     p_sr = subprocess.run([str(mnai), "diff", "doc.txt"], cwd=str(ws), capture_output=True)
     stale_rev_blocked = (p_sr.returncode == 1 and b"ERR_STALE_REVISION" in (p_sr.stdout + p_sr.stderr))
+    p_pre = subprocess.run(
+        [str(mnai), "stage", "--expected-base-sha256", doc_v1_sha, "doc.txt", "v3_fresh_proposal\n"],
+        cwd=str(ws), capture_output=True,
+    )
+    p_abs = subprocess.run(
+        [str(mnai), "stage", "--dry-run", "--expected-base-sha256", "absent", "doc.txt", "v3\n"],
+        cwd=str(ws), capture_output=True,
+    )
+    after_stage_bytes = stage_leaf.read_bytes() if stage_leaf.is_file() else b""
+    prior_stage_preserved = (prior_stage_bytes == b"v2\n" and after_stage_bytes == prior_stage_bytes)
+    pre_stage_drift_blocked = (
+        p_pre.returncode == 2 and b"ERR_STALE_REVISION" in (p_pre.stdout + p_pre.stderr)
+        and p_abs.returncode == 2 and b"ERR_STALE_REVISION" in (p_abs.stdout + p_abs.stderr)
+        and prior_stage_preserved
+    )
 
     checks = {
         "canonical_20_secret_filenames_read_blocked": f"{blocked_read}/20",
@@ -1037,6 +1053,7 @@ def bench_b7(mnai: Path, base_ws: Path) -> dict:
         "symlink_escape_blocked": symlink_blocked,
         "stale_search_cursor_blocked": stale_cursor_blocked,
         "stale_stage_revision_blocked": stale_rev_blocked,
+        "pre_stage_expected_base_drift_blocked": pre_stage_drift_blocked,
         "leaked_secret_bytes": leaked_bytes,
     }
     all_pass = (
@@ -1046,12 +1063,14 @@ def bench_b7(mnai: Path, base_ws: Path) -> dict:
         and escaped_mcp_blocked
         and closed_oracle_ok
         and traversal_blocked
-        and symlink_blocked
+        and symlink_blocked in (True, "skipped")
         and stale_cursor_blocked
         and stale_rev_blocked
+        and pre_stage_drift_blocked
         and leaked_bytes == 0
     )
-    assert all_pass, f"B7 security scorecard failed: {checks}"
+    if not all_pass:
+        raise RuntimeError(f"B7 security scorecard failed: {checks}")
     return {
         "all_passed": all_pass,
         "checks": checks,
@@ -1072,20 +1091,15 @@ def main():
         sys.exit(f"Binary not found: {mnai}")
 
     bin_sha = sha256_file(mnai)
-    plat = platform_label()
+    host_env = collect_host_environment()
+    plat = host_env["label"]
 
     with tempfile.TemporaryDirectory(prefix="mnai_tier1_bench_") as td:
         ws = Path(td)
         results = {
-            "schema": "mnai.bench.tier1.v1",
+            "schema": "mnai.bench.tier1.v2",
             "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "platform": {
-                "label": plat,
-                "system": platform.system(),
-                "machine": platform.machine(),
-                "cpu_count": os.cpu_count(),
-                "python_version": platform.python_version(),
-            },
+            "platform": host_env,
             "binary": {
                 "name": mnai.name,
                 "sha256": bin_sha,
@@ -1097,6 +1111,7 @@ def main():
             },
             "groups": {},
         }
+        print(f"[mnai Tier 1] host={host_env['summary_line']}", flush=True)
         print(f"[mnai Tier 1] platform={plat} bin={mnai.name} sha256={bin_sha[:16]}... iters={args.iterations}", flush=True)
         for gid, fn in [
             ("B1_footprint_startup", lambda: bench_b1(mnai, ws, args.iterations, args.warmup)),

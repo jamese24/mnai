@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Standalone zero-dependency test suite for mnai v0.3.0 (ISO C17 CLI + Format 1B + stdio MCP)."""
+"""Standalone zero-dependency test suite for mnai v0.4.0 (ISO C17 CLI + Format 1B + stdio MCP)."""
 
 import hashlib
 import json
@@ -107,7 +107,7 @@ def check_01_build_selftest_and_reserved(build_dir):
     assert "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" in out, out
 
     ver = run_cmd([str(mnai_bin), "--version"], cwd=build_dir)
-    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.3.0", ver.stdout
+    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.4.0", ver.stdout
 
     bad_mc = run_cmd([str(mnai_bin), "mcp-serve", "--max-calls", "0"], cwd=build_dir)
     assert bad_mc.returncode == 2, f"--max-calls 0 must exit 2, got {bad_mc.returncode}"
@@ -237,13 +237,44 @@ def check_03_slice_clean_and_meter(mnai_bin, ws):
 def check_04_stage_multihunk_diff_and_checkpoint(mnai_bin, ws):
     target = ws / "app.txt"
     target.write_text("line1\nline2\nline3\nline4\n", encoding="utf-8")
+    app_orig_sha = hashlib.sha256(target.read_bytes()).hexdigest()
 
-    dry = run_cmd([str(mnai_bin), "stage", "--dry-run", "app.txt", "line1\nline2_mod\nline3\nline4\n"], cwd=ws)
+    dry = run_cmd([str(mnai_bin), "stage", "--dry-run", "--expected-base-sha256", app_orig_sha, "app.txt", "line1\nline2_mod\nline3\nline4\n"], cwd=ws)
     assert dry.returncode == 0, dry.stderr.decode()
+    dry_obj = json.loads(dry.stdout.decode("utf-8"))
+    assert dry_obj.get("expected_base_checked") is True and dry_obj.get("base_sha256") == app_orig_sha
     assert not (ws / ".mnai-stage").exists(), "dry-run must not write .mnai-stage"
 
-    st = run_cmd([str(mnai_bin), "stage", "app.txt", "line1\nline2_mod\nline3\nline4\n"], cwd=ws)
+    # Create-only optimistic guard: absent succeeds for non-existent file, fails closed for existing file
+    dry_new = run_cmd([str(mnai_bin), "stage", "--dry-run", "--expected-base-sha256", "absent", "new_only.txt", "hello\n"], cwd=ws)
+    assert dry_new.returncode == 0, dry_new.stderr.decode()
+    dry_new_obj = json.loads(dry_new.stdout.decode("utf-8"))
+    assert dry_new_obj.get("base_present") is False and dry_new_obj.get("expected_base_checked") is True
+    bad_abs = run_cmd([str(mnai_bin), "stage", "--dry-run", "--expected-base-sha256", "absent", "app.txt", "x\n"], cwd=ws)
+    assert bad_abs.returncode == 2 and "ERR_STALE_REVISION" in bad_abs.stderr.decode("utf-8")
+
+    # Malformed expected_base_sha256 rejected with ERR_ARGS; denied path returns DENY (zero oracle)
+    for bad_hex in ("BAD", app_orig_sha.upper(), ""):
+        bad_arg = run_cmd([str(mnai_bin), "stage", "--dry-run", "--expected-base-sha256", bad_hex, "app.txt", "x\n"], cwd=ws)
+        assert bad_arg.returncode == 2 and "ERR_ARGS" in bad_arg.stderr.decode("utf-8"), bad_arg.stderr
+    (ws / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    env_probe = run_cmd([str(mnai_bin), "stage", "--dry-run", "--expected-base-sha256", app_orig_sha, ".env", "x\n"], cwd=ws)
+    assert env_probe.returncode == 2 and env_probe.stderr.decode("utf-8").strip() == "DENY", env_probe.stderr
+    (ws / ".env").unlink()
+
+    # Inline-secret live file must return DENY before expected_base_sha256 check (blocks base-hash oracle)
+    inline_tok = "tok=" + "gh" + "p_0123456789abcdef0123456789abcdef\n"
+    (ws / "inline_probe.txt").write_text(inline_tok, encoding="utf-8")
+    inline_sha = hashlib.sha256((ws / "inline_probe.txt").read_bytes()).hexdigest()
+    for probe_sha in ("0" * 64, inline_sha):
+        in_probe = run_cmd([str(mnai_bin), "stage", "--dry-run", "--expected-base-sha256", probe_sha, "inline_probe.txt", "clean\n"], cwd=ws)
+        assert in_probe.returncode == 2 and in_probe.stderr.decode("utf-8").strip() == "DENY", in_probe.stderr
+        assert inline_sha not in in_probe.stdout.decode("utf-8", "replace")
+    (ws / "inline_probe.txt").unlink()
+
+    st = run_cmd([str(mnai_bin), "stage", "--expected-base-sha256", app_orig_sha, "app.txt", "line1\nline2_mod\nline3\nline4\n"], cwd=ws)
     assert st.returncode == 0, st.stderr.decode()
+    assert json.loads(st.stdout.decode("utf-8")).get("expected_base_checked") is True
     assert target.read_text(encoding="utf-8") == "line1\nline2\nline3\nline4\n"
 
     df = run_cmd([str(mnai_bin), "diff", "app.txt"], cwd=ws)
@@ -286,8 +317,41 @@ def check_04_stage_multihunk_diff_and_checkpoint(mnai_bin, ws):
     target.write_text("line1\nline2_changed_externally\nline3\nline4\n", encoding="utf-8")
     assert run_cmd([str(mnai_bin), "diff", "app.txt"], cwd=ws).returncode != 0
     assert run_cmd([str(mnai_bin), "stage", "app.txt", "line1\nline2_mod\nline3\nline4\n"], cwd=ws).returncode != 0
+    # Pre-stage drift with NEW proposal bytes is caught immediately when --expected-base-sha256 is supplied,
+    # and the prior staged proposal bytes remain untouched.
+    app_stg_leaf = ws / ".mnai-stage" / "s_app.txt.stg"
+    prior_app_stg = app_stg_leaf.read_bytes()
+    pre_drift = run_cmd([str(mnai_bin), "stage", "--expected-base-sha256", app_orig_sha, "app.txt", "line1\nbrand_new_proposal\nline3\nline4\n"], cwd=ws)
+    assert pre_drift.returncode == 2 and "ERR_STALE_REVISION" in pre_drift.stderr.decode("utf-8"), pre_drift.stderr
+    assert app_stg_leaf.read_bytes() == prior_app_stg, "rejected stale stage must preserve prior proposal bytes"
 
-    return f"workspace_sha256={cp_obj['workspace_sha256'][:16]}... multihunk=3_verified stale_revision=rejected"
+    # Post-publish atomic rollback verification: injected checkpoint failure (workspace symlink)
+    # occurs AFTER publishing the new stage leaf inside the transaction lock and must restore prior stage or unlink new leaf.
+    rb_file = ws / "rb.txt"
+    rb_file.write_bytes(b"v0\n")
+    assert run_cmd([str(mnai_bin), "stage", "rb.txt", "v1\n"], cwd=ws).returncode == 0
+    rb_leaf = ws / ".mnai-stage" / "s_rb.txt.stg"
+    assert rb_leaf.read_bytes() == b"v1\n"
+    rb_new = ws / "rb_new.txt"
+    rb_new.write_bytes(b"n0\n")
+    sym_p = ws / "rollback_trigger_sym"
+    try:
+        os.symlink("rb.txt", sym_p)
+        sym_created = True
+    except OSError:
+        sym_created = False
+    if sym_created:
+        try:
+            rb_fail_existing = run_cmd([str(mnai_bin), "stage", "--checkpoint", "rb.txt", "v2_should_rollback\n"], cwd=ws)
+            assert rb_fail_existing.returncode != 0, "stage --checkpoint must fail when workspace contains symlink"
+            assert rb_leaf.read_bytes() == b"v1\n", f"failed checkpoint transaction must restore prior proposal, got {rb_leaf.read_bytes()!r}"
+            rb_fail_new = run_cmd([str(mnai_bin), "stage", "--checkpoint", "rb_new.txt", "n1_should_unlink\n"], cwd=ws)
+            assert rb_fail_new.returncode != 0
+            assert not (ws / ".mnai-stage" / "s_rb_new.txt.stg").exists(), "failed first-time stage --checkpoint must unlink newly published leaf"
+        finally:
+            sym_p.unlink(missing_ok=True)
+
+    return f"workspace_sha256={cp_obj['workspace_sha256'][:16]}... multihunk=3_verified stale_revision=rejected expected_base=verified rollback=verified"
 
 
 def check_05_streaming_16mib_and_search_modes(mnai_bin, ws):
@@ -634,7 +698,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     raw_out = res.stdout.decode("utf-8")
     assert pem_secret_marker not in raw_out and dotenv_secret not in raw_out
 
-    assert by_id[1]["result"]["serverInfo"]["version"] == "0.3.0"
+    assert by_id[1]["result"]["serverInfo"]["version"] == "0.4.0"
     assert by_id[1]["result"]["supportedVersions"] == ["2025-11-25"]
     assert len(by_id[1]["result"].get("instructions", "")) <= 400
     tool_names = [t["name"] for t in by_id[2]["result"]["tools"]]
@@ -703,6 +767,8 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     # 5. --allow-stage mode: 10 tools + stage/diff/checkpoint + v0.3.0 atomic stage/edits[]/guard paths[]/search include_total_count
     (ws / "cfg.h").write_text("#define MAX_RETRIES 3\n#define KEEP_ME 1\n#define TIMEOUT_MS 5000\n", encoding="utf-8")
     orig_cfg_sha = hashlib.sha256((ws / "cfg.h").read_bytes()).hexdigest()
+    (ws / "boundary.txt").write_text("prefix=ghXX\n", encoding="utf-8")
+    inline_actual_sha = hashlib.sha256((ws / "inline.txt").read_bytes()).hexdigest()
     rw_reqs = [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {"path": "notes.txt", "content": "alpha\nbeta updated\ngamma\n", "dry_run": False}}},
@@ -716,9 +782,10 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
                 {"start_line": 1, "end_line": 1, "replacement": "#define MAX_RETRIES 5"},
             ],
         }}},
-        # v0.3.0: atomic stage via exact old_text/new_text + include_diff + checkpoint
+        # v0.3.0: atomic stage via exact old_text/new_text + include_diff + checkpoint + v0.4.0 expected_base_sha256
         {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "path": "cfg.h", "dry_run": False, "include_diff": True, "checkpoint": True,
+            "expected_base_sha256": orig_cfg_sha,
             "edits": [
                 {"old_text": "#define MAX_RETRIES 3", "new_text": "#define MAX_RETRIES 5"},
                 {"old_text": "#define TIMEOUT_MS 5000", "new_text": "#define TIMEOUT_MS 8000"},
@@ -754,6 +821,51 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "workspace_search", "arguments": {
             "pattern": "#define", "path": "cfg.h", "include_total_count": True,
         }}},
+        # v0.4.0: expected_base_sha256 optimistic concurrency (positive + negative + oracle-free)
+        {"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "cfg.h", "dry_run": True,
+            "expected_base_sha256": "0" * 64,
+            "edits": [{"old_text": "#define MAX_RETRIES 3", "new_text": "#define MAX_RETRIES 9"}],
+        }}},
+        {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "cfg.h", "dry_run": True, "content": "new\n",
+            "expected_base_sha256": "absent",
+        }}},
+        {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "created_once.txt", "dry_run": True, "content": "fresh\n",
+            "expected_base_sha256": "absent",
+        }}},
+        {"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "missing_gone.txt", "dry_run": True,
+            "expected_base_sha256": orig_cfg_sha,
+            "edits": [{"old_text": "a", "new_text": "b"}],
+        }}},
+        {"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "cfg.h", "dry_run": True, "content": "x\n",
+            "expected_base_sha256": orig_cfg_sha.upper(),
+        }}},
+        {"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": ".env", "dry_run": True, "content": "x\n",
+            "expected_base_sha256": orig_cfg_sha,
+        }}},
+        {"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "inline.txt", "dry_run": True,
+            "expected_base_sha256": orig_cfg_sha,
+            "edits": [{"old_text": "before", "new_text": "after"}],
+        }}},
+        {"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "inline.txt", "dry_run": True, "content": "clean\n",
+            "expected_base_sha256": orig_cfg_sha,
+        }}},
+        {"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "inline.txt", "dry_run": True, "content": "clean\n",
+            "expected_base_sha256": inline_actual_sha,
+        }}},
+        {"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "boundary.txt", "dry_run": True,
+            "expected_base_sha256": "0" * 64,
+            "edits": [{"old_text": "XX", "new_text": "p_1234567890abcdef"}],
+        }}},
     ]
     rw_res, by_id_rw, _ = send_mcp(mnai_bin, ws, rw_reqs, extra_args=["--allow-stage"])
     assert len(by_id_rw[1]["result"]["tools"]) == 10
@@ -778,7 +890,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     assert dry_atomic["live_untouched"] is True and dry_atomic["diff"]["hunk_count"] == 2 and dry_atomic["diff"]["verified_replay"] is True
 
     live_atomic = parse_no_dup_keys(by_id_rw[6]["result"]["content"][0]["text"])
-    assert live_atomic["staged"] is True and live_atomic["live_untouched"] is True
+    assert live_atomic["staged"] is True and live_atomic["live_untouched"] is True and live_atomic["expected_base_checked"] is True
     assert live_atomic["live_sha256"] == orig_cfg_sha and hashlib.sha256((ws / "cfg.h").read_bytes()).hexdigest() == orig_cfg_sha
     assert live_atomic["diff"]["changed"] is True and live_atomic["diff"]["hunk_count"] == 2 and live_atomic["diff"]["verified_replay"] is True
     assert live_atomic["checkpoint_recorded"] is True and live_atomic["staged_count"] == 2
@@ -797,6 +909,19 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     s_itc = parse_mcp_payload(by_id_rw[14])
     assert s_itc["total_matches"] == 3 and s_itc["matched_files"] == 1 and s_itc["scan_complete"] is True
     assert s_itc["file_counts"] == [{"path": "cfg.h", "matches": 3}]
+
+    # v0.4.0 expected_base_sha256 assertions
+    assert by_id_rw[15]["error"] == {"code": -32001, "message": "ERR_STALE_REVISION"}
+    assert by_id_rw[16]["error"] == {"code": -32001, "message": "ERR_STALE_REVISION"}
+    cr_once = parse_no_dup_keys(by_id_rw[17]["result"]["content"][0]["text"])
+    assert cr_once["base_present"] is False and cr_once["expected_base_checked"] is True and cr_once["dry_run"] is True
+    assert by_id_rw[18]["error"] == {"code": -32001, "message": "ERR_STALE_REVISION"}
+    assert by_id_rw[19]["error"] == {"code": -32602, "message": "INVALID_ARGUMENTS"}
+    assert by_id_rw[20]["error"] == {"code": -32001, "message": "DENY"}
+    assert by_id_rw[21]["error"] == {"code": -32001, "message": "DENY"}
+    assert by_id_rw[22]["error"] == {"code": -32001, "message": "DENY"}
+    assert by_id_rw[23]["error"] == {"code": -32001, "message": "DENY"}
+    assert by_id_rw[24]["error"] == {"code": -32001, "message": "DENY"}
 
     # CLI parity for stage --include-diff --checkpoint and guard --json batch
     cli_st = run_cmd([str(mnai_bin), "stage", "--include-diff", "--checkpoint", "notes.txt", "alpha\nbeta cli\ngamma\n"], cwd=ws)

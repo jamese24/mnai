@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#define MNAI_VERSION "0.3.0"
+#define MNAI_VERSION "0.4.0"
 #define MNAI_SOFT_CALL_LIMIT 16U
 #define MNAI_HARD_CALL_LIMIT 20U
 #define MNAI_MAX_PATH_LEN 255U

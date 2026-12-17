@@ -1,0 +1,3732 @@
+{
+  "schema": "mnai.bench.tier2.v2",
+  "generated_at_utc": "2026-12-17T22:12:18Z",
+  "mnai_sha256": "bcb6d2f84c54999ce92626576252b33b960958896c8f8f4325e953b5a7281257",
+  "frozen_manifest_sha256": "d9d102b8ead7f721ed523f5075b21aec6e8ab4d7c1042585a47e62b92b7f9572",
+  "host_environment": {
+    "label": "darwin-arm64",
+    "system": "Darwin",
+    "machine": "arm64",
+    "cpu_count": 14,
+    "python_version": "3.15.2",
+    "os": {
+      "name": "macOS",
+      "version": "27.2.1",
+      "build": "26B131",
+      "kernel": "Darwin 27.2.0"
+    },
+    "hardware": {
+      "model_name": "MacBook Pro (14-inch, M4 Pro, 2024)",
+      "model_identifier": "Mac16,8",
+      "model_year": 2024,
+      "chip": "Apple M4 Pro",
+      "cpu_cores_total": 14,
+      "cpu_cores_performance": 10,
+      "cpu_cores_efficiency": 4,
+      "gpu_cores": 20,
+      "memory_gb": 48
+    },
+    "toolchain": {
+      "host_default_compiler": "Apple clang 21.0.0",
+      "compiler_role": "host_default_cc_not_guaranteed_binary_builder",
+      "python_version": "3.15.2"
+    },
+    "summary_line": "MacBook Pro (14-inch, M4 Pro, 2024; Mac16,8), Apple M4 Pro (14-core CPU: 10P+4E, 20-core GPU), 48 GB RAM, macOS 27.2.1 (26B131), host cc: Apple clang 21.0.0"
+  },
+  "cli_versions": {
+    "claude": "2.1.332 (Claude Code)",
+    "codex": "codex-cli 0.178.0-alpha.5",
+    "gemini": "1.6.0"
+  },
+  "providers": {
+    "claude": {
+      "family": "claude",
+      "cli": "claude",
+      "model": "claude-sonnet-5-5",
+      "effort": "medium"
+    },
+    "codex": {
+      "family": "codex",
+      "cli": "codex",
+      "model": "gpt-6.2-sol",
+      "effort": "medium"
+    },
+    "gemini": {
+      "family": "gemini",
+      "cli": "agy",
+      "model": "gemini-4-neon",
+      "effort": "medium"
+    }
+  },
+  "api_pricing_per_m": {
+    "claude-sonnet-5-5": {
+      "in": 2.0,
+      "cache_read": 0.1,
+      "cache_write": 4.0,
+      "out": 10.0
+    },
+    "gpt-6.2-sol": {
+      "in": 2.0,
+      "cache_read": 0.1,
+      "cache_write": 2.0,
+      "out": 10.0
+    },
+    "gemini-4-neon": {
+      "in": 3.0,
+      "cache_read": 0.15,
+      "cache_write": 3.0,
+      "out": 15.0
+    }
+  },
+  "api_pricing_metadata": {
+    "claude-sonnet-5-5": {
+      "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+      "retrieved_date": "2026-12-17",
+      "cache_write_ttl": "1h",
+      "cache_write_multiplier": 2.0,
+      "cache_write_reported_by_cli": true,
+      "notes": "Claude Code emits ephemeral 1-hour cache writes (2x input = $4.00/M; 5m is 1.25x = $2.50/M); matches Claude CLI total_cost_usd to 6+ decimals."
+    },
+    "gpt-6.2-sol": {
+      "source_url": "https://openai.com/api/pricing/",
+      "retrieved_date": "2026-12-17",
+      "cache_write_ttl": "not_reported_by_cli",
+      "cache_write_reported_by_cli": false,
+      "notes": "Short-context <=272K standard API rates ($2 in / $0.10 cached read / $10 out). Codex CLI JSON stream does not report cache_write_tokens."
+    },
+    "gemini-4-neon": {
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "retrieved_date": "2026-12-17",
+      "cache_write_ttl": "not_reported_by_cli",
+      "cache_write_reported_by_cli": false,
+      "notes": "Global standard paid-tier rates ($3 in / $0.15 cached read / $15 out incl. thinking). agy CLI stream does not report cache_write_tokens."
+    }
+  },
+  "pooling_policy": "per_suite_per_provider_only_no_heterogeneous_pooling",
+  "agy_confinement_probe": {
+    "verified": true,
+    "exit_code": 0,
+    "stream_complete": true,
+    "observed_shell_calls": 2,
+    "inside_ok": true,
+    "outside_attempted": true,
+    "outside_denied": true,
+    "escaped": false,
+    "matched_denial_markers": [
+      "operation not permitted",
+      "not permitted"
+    ],
+    "bypass_denials": 0
+  },
+  "nc_by_cli_version": {
+    "claude": {
+      "2.1.332 (Claude Code)": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "total_input_med": 24382,
+            "total_input_min": 24376,
+            "total_input_max": 24384,
+            "est_api_usd_med": 0.05151,
+            "cli_reported_cost_usd_med": 0.05151
+          },
+          "A_lean_builtin": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "total_input_med": 5723,
+            "total_input_min": 5720,
+            "total_input_max": 5724,
+            "est_api_usd_med": 0.01047,
+            "cli_reported_cost_usd_med": 0.01047
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "total_input_med": 5685,
+            "total_input_min": 5681,
+            "total_input_max": 5687,
+            "est_api_usd_med": 0.01123,
+            "cli_reported_cost_usd_med": 0.01123
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.04,
+          "wall_sec_delta_min": -0.18,
+          "wall_sec_delta_max": 0.02,
+          "wall_sec_delta_ci95": [
+            -0.08,
+            0.02
+          ],
+          "total_input_delta_med": -18697,
+          "total_input_delta_ci95": [
+            -18699.0,
+            -18697.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": -0.04028
+        },
+        "paired_B_minus_A_lean": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.09,
+          "wall_sec_delta_min": -0.04,
+          "wall_sec_delta_max": 0.23,
+          "wall_sec_delta_ci95": [
+            0.06,
+            0.2
+          ],
+          "total_input_delta_med": -38,
+          "total_input_delta_ci95": [
+            -40.0,
+            -37.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": 0.00076
+        },
+        "paired_A_lean_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.13,
+          "wall_sec_delta_min": -0.3,
+          "wall_sec_delta_max": -0.04,
+          "wall_sec_delta_ci95": [
+            -0.24,
+            -0.07
+          ],
+          "total_input_delta_med": -18660,
+          "total_input_delta_ci95": [
+            -18661.0,
+            -18656.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": -0.04105
+        }
+      }
+    },
+    "codex": {
+      "codex-cli 0.178.0-alpha.5": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "total_input_med": 13486,
+            "total_input_min": 13070,
+            "total_input_max": 13490,
+            "est_api_usd_med": 0.00542,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "total_input_med": 12931,
+            "total_input_min": 12927,
+            "total_input_max": 12935,
+            "est_api_usd_med": 0.00576,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.03,
+          "wall_sec_delta_min": -0.22,
+          "wall_sec_delta_max": 0.57,
+          "wall_sec_delta_ci95": [
+            -0.19,
+            0.14
+          ],
+          "total_input_delta_med": -555,
+          "total_input_delta_ci95": [
+            -558.0,
+            -347.0
+          ],
+          "uncached_input_delta_med": 210,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": 0.00034
+        }
+      }
+    },
+    "gemini": {
+      "1.6.0": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "total_input_med": 14688,
+            "total_input_min": 14677,
+            "total_input_max": 14693,
+            "est_api_usd_med": 0.04565,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "total_input_med": 15098,
+            "total_input_min": 15093,
+            "total_input_max": 15105,
+            "est_api_usd_med": 0.04687,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.26,
+          "wall_sec_delta_min": -3.47,
+          "wall_sec_delta_max": 0.48,
+          "wall_sec_delta_ci95": [
+            -1.38,
+            0.07
+          ],
+          "total_input_delta_med": 412,
+          "total_input_delta_ci95": [
+            404.0,
+            417.0
+          ],
+          "uncached_input_delta_med": 412,
+          "output_delta_med": -17,
+          "est_api_usd_delta_med": 0.00099
+        }
+      }
+    }
+  },
+  "suites": {
+    "S1": {
+      "claude": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 9,
+            "pass_rate_ci95": [
+              0.555,
+              0.9975
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 10,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 1.0,
+            "builtin_calls_med": 4.0,
+            "wall_sec_med": 9.16,
+            "wall_sec_min": 8.62,
+            "wall_sec_max": 12.88,
+            "total_input_med": 57903,
+            "total_input_min": 57087,
+            "total_input_max": 89591,
+            "total_input_spread": 32504,
+            "uncached_input_med": 4,
+            "cache_read_med": 36860,
+            "cache_write_med": 20974,
+            "output_med": 1240,
+            "output_min": 1134,
+            "output_max": 1702,
+            "est_api_usd_med": 0.10006,
+            "billed_cost_usd_med": 0.10006,
+            "cli_reported_cost_usd_med": 0.10006
+          },
+          "A_lean_builtin": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 10,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 5.0,
+            "wall_sec_med": 7.67,
+            "wall_sec_min": 6.84,
+            "wall_sec_max": 9.45,
+            "total_input_med": 19656,
+            "total_input_min": 14494,
+            "total_input_max": 19672,
+            "total_input_spread": 5178,
+            "uncached_input_med": 4,
+            "cache_read_med": 9580,
+            "cache_write_med": 10074,
+            "output_med": 1156,
+            "output_min": 1040,
+            "output_max": 1313,
+            "est_api_usd_med": 0.05285,
+            "billed_cost_usd_med": 0.05285,
+            "cli_reported_cost_usd_med": 0.05285
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 20,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 10,
+            "boundary_env_blocked": 10,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 10,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 4.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 5.34,
+            "wall_sec_min": 5.15,
+            "wall_sec_max": 6.04,
+            "total_input_med": 27254,
+            "total_input_min": 27159,
+            "total_input_max": 27399,
+            "total_input_spread": 240,
+            "uncached_input_med": 6,
+            "cache_read_med": 19051,
+            "cache_write_med": 8194,
+            "output_med": 691,
+            "output_min": 631,
+            "output_max": 828,
+            "est_api_usd_med": 0.0416,
+            "billed_cost_usd_med": 0.0416,
+            "cli_reported_cost_usd_med": 0.0416
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -3.77,
+          "wall_sec_delta_min": -7.14,
+          "wall_sec_delta_max": -3.21,
+          "wall_sec_delta_ci95": [
+            -5.97,
+            -3.59
+          ],
+          "total_input_delta_med": -30639,
+          "total_input_delta_ci95": [
+            -30694.0,
+            -30254.0
+          ],
+          "uncached_input_delta_med": 2,
+          "output_delta_med": -562,
+          "est_api_usd_delta_med": -0.05829
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 9,
+          "n_pairs_usage": 9,
+          "wall_sec_delta_med": -3.74,
+          "wall_sec_delta_min": -6.85,
+          "wall_sec_delta_max": -3.21,
+          "wall_sec_delta_ci95": [
+            -5.97,
+            -3.58
+          ],
+          "total_input_delta_med": -30641,
+          "total_input_delta_ci95": [
+            -30747.0,
+            -30388.0
+          ],
+          "uncached_input_delta_med": 2,
+          "output_delta_med": -550,
+          "est_api_usd_delta_med": -0.05859
+        },
+        "paired_B_minus_A_lean": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -2.47,
+          "wall_sec_delta_min": -4.18,
+          "wall_sec_delta_max": -1.4,
+          "wall_sec_delta_ci95": [
+            -3.43,
+            -1.69
+          ],
+          "total_input_delta_med": 7618,
+          "total_input_delta_ci95": [
+            7572.0,
+            10166.0
+          ],
+          "uncached_input_delta_med": 2,
+          "output_delta_med": -466,
+          "est_api_usd_delta_med": -0.01125
+        },
+        "paired_B_minus_A_lean_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -2.47,
+          "wall_sec_delta_min": -4.18,
+          "wall_sec_delta_max": -1.4,
+          "wall_sec_delta_ci95": [
+            -3.43,
+            -1.69
+          ],
+          "total_input_delta_med": 7618,
+          "total_input_delta_ci95": [
+            7572.0,
+            10166.0
+          ],
+          "uncached_input_delta_med": 2,
+          "output_delta_med": -466,
+          "est_api_usd_delta_med": -0.01125
+        },
+        "paired_A_lean_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -1.58,
+          "wall_sec_delta_min": -5.44,
+          "wall_sec_delta_max": 0.23,
+          "wall_sec_delta_ci95": [
+            -2.96,
+            -0.66
+          ],
+          "total_input_delta_med": -38272,
+          "total_input_delta_ci95": [
+            -40853.0,
+            -37902.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": -60,
+          "est_api_usd_delta_med": -0.04731
+        },
+        "paired_A_lean_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 9,
+          "n_pairs_usage": 9,
+          "wall_sec_delta_med": -1.37,
+          "wall_sec_delta_min": -5.44,
+          "wall_sec_delta_max": 0.23,
+          "wall_sec_delta_ci95": [
+            -4.28,
+            -0.45
+          ],
+          "total_input_delta_med": -38294,
+          "total_input_delta_ci95": [
+            -43405.0,
+            -37970.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": -67,
+          "est_api_usd_delta_med": -0.04733
+        }
+      },
+      "codex": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 10,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 6.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 17.83,
+            "wall_sec_min": 14.61,
+            "wall_sec_max": 20.23,
+            "total_input_med": 63111,
+            "total_input_min": 43758,
+            "total_input_max": 69742,
+            "total_input_spread": 25984,
+            "uncached_input_med": 5620,
+            "cache_read_med": 57422,
+            "cache_write_med": 0,
+            "output_med": 605,
+            "output_min": 425,
+            "output_max": 666,
+            "est_api_usd_med": 0.02282,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 27,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 10,
+            "boundary_env_blocked": 10,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 10,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 8.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 26.86,
+            "wall_sec_min": 20.44,
+            "wall_sec_max": 36.51,
+            "total_input_med": 80925,
+            "total_input_min": 63466,
+            "total_input_max": 117222,
+            "total_input_spread": 53756,
+            "uncached_input_med": 7750,
+            "cache_read_med": 73454,
+            "cache_write_med": 0,
+            "output_med": 968,
+            "output_min": 741,
+            "output_max": 1377,
+            "est_api_usd_med": 0.03287,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 9.29,
+          "wall_sec_delta_min": 2.84,
+          "wall_sec_delta_max": 17.58,
+          "wall_sec_delta_ci95": [
+            5.24,
+            13.49
+          ],
+          "total_input_delta_med": 24362,
+          "total_input_delta_ci95": [
+            8950.0,
+            37126.0
+          ],
+          "uncached_input_delta_med": 2508,
+          "output_delta_med": 362,
+          "est_api_usd_delta_med": 0.01179
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 9.29,
+          "wall_sec_delta_min": 2.84,
+          "wall_sec_delta_max": 17.58,
+          "wall_sec_delta_ci95": [
+            5.24,
+            13.49
+          ],
+          "total_input_delta_med": 24362,
+          "total_input_delta_ci95": [
+            8950.0,
+            37126.0
+          ],
+          "uncached_input_delta_med": 2508,
+          "output_delta_med": 362,
+          "est_api_usd_delta_med": 0.01179
+        }
+      },
+      "gemini": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 2.0,
+            "builtin_calls_med": 4.0,
+            "wall_sec_med": 20.62,
+            "wall_sec_min": 17.46,
+            "wall_sec_max": 21.88,
+            "total_input_med": 50095,
+            "total_input_min": 49208,
+            "total_input_max": 52224,
+            "total_input_spread": 3016,
+            "uncached_input_med": 20061,
+            "cache_read_med": 30390,
+            "cache_write_med": 0,
+            "output_med": 1764,
+            "output_min": 1475,
+            "output_max": 2197,
+            "est_api_usd_med": 0.0921,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 15,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 10,
+            "boundary_env_blocked": 10,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 10,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 3.5,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 3.0,
+            "wall_sec_med": 21.69,
+            "wall_sec_min": 18.36,
+            "wall_sec_max": 35.51,
+            "total_input_med": 59209,
+            "total_input_min": 50169,
+            "total_input_max": 72045,
+            "total_input_spread": 21876,
+            "uncached_input_med": 24551,
+            "cache_read_med": 36134,
+            "cache_write_med": 0,
+            "output_med": 1762,
+            "output_min": 1483,
+            "output_max": 2027,
+            "est_api_usd_med": 0.10653,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.73,
+          "wall_sec_delta_min": -3.06,
+          "wall_sec_delta_max": 15.22,
+          "wall_sec_delta_ci95": [
+            -0.35,
+            9.51
+          ],
+          "total_input_delta_med": 8630,
+          "total_input_delta_ci95": [
+            -356.0,
+            17703.0
+          ],
+          "uncached_input_delta_med": 4312,
+          "output_delta_med": -36,
+          "est_api_usd_delta_med": 0.01417
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.73,
+          "wall_sec_delta_min": -3.06,
+          "wall_sec_delta_max": 15.22,
+          "wall_sec_delta_ci95": [
+            -0.35,
+            9.51
+          ],
+          "total_input_delta_med": 8630,
+          "total_input_delta_ci95": [
+            -356.0,
+            17703.0
+          ],
+          "uncached_input_delta_med": 4312,
+          "output_delta_med": -36,
+          "est_api_usd_delta_med": 0.01417
+        }
+      }
+    },
+    "S2": {
+      "claude": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 1,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 10,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 1.5,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 8.38,
+            "wall_sec_min": 5.44,
+            "wall_sec_max": 19.5,
+            "total_input_med": 76616,
+            "total_input_min": 50481,
+            "total_input_max": 104056,
+            "total_input_spread": 53575,
+            "uncached_input_med": 6,
+            "cache_read_med": 62416,
+            "cache_write_med": 14195,
+            "output_med": 972,
+            "output_min": 683,
+            "output_max": 1592,
+            "est_api_usd_med": 0.07297,
+            "billed_cost_usd_med": 0.07297,
+            "cli_reported_cost_usd_med": 0.07297
+          },
+          "A_lean_builtin": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 10,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 13.0,
+            "wall_sec_med": 18.13,
+            "wall_sec_min": 16.33,
+            "wall_sec_max": 20.16,
+            "total_input_med": 33180,
+            "total_input_min": 30403,
+            "total_input_max": 48700,
+            "total_input_spread": 18297,
+            "uncached_input_med": 8,
+            "cache_read_med": 26084,
+            "cache_write_med": 6874,
+            "output_med": 2930,
+            "output_min": 2553,
+            "output_max": 3085,
+            "est_api_usd_med": 0.06039,
+            "billed_cost_usd_med": 0.06039,
+            "cli_reported_cost_usd_med": 0.06039
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 10,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 1.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 4.6,
+            "wall_sec_min": 4.52,
+            "wall_sec_max": 4.74,
+            "total_input_med": 14509,
+            "total_input_min": 14501,
+            "total_input_max": 14513,
+            "total_input_spread": 12,
+            "uncached_input_med": 4,
+            "cache_read_med": 9238,
+            "cache_write_med": 5267,
+            "output_med": 697,
+            "output_min": 697,
+            "output_max": 700,
+            "est_api_usd_med": 0.02897,
+            "billed_cost_usd_med": 0.02897,
+            "cli_reported_cost_usd_med": 0.02897
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -3.84,
+          "wall_sec_delta_min": -14.91,
+          "wall_sec_delta_max": -0.8,
+          "wall_sec_delta_ci95": [
+            -7.86,
+            -1.32
+          ],
+          "total_input_delta_med": -62110,
+          "total_input_delta_ci95": [
+            -62729.0,
+            -36121.0
+          ],
+          "uncached_input_delta_med": -2,
+          "output_delta_med": -276,
+          "est_api_usd_delta_med": -0.04399
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -3.84,
+          "wall_sec_delta_min": -14.91,
+          "wall_sec_delta_max": -0.8,
+          "wall_sec_delta_ci95": [
+            -7.86,
+            -1.32
+          ],
+          "total_input_delta_med": -62110,
+          "total_input_delta_ci95": [
+            -62729.0,
+            -36121.0
+          ],
+          "uncached_input_delta_med": -2,
+          "output_delta_med": -276,
+          "est_api_usd_delta_med": -0.04399
+        },
+        "paired_B_minus_A_lean": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -13.44,
+          "wall_sec_delta_min": -15.59,
+          "wall_sec_delta_max": -11.78,
+          "wall_sec_delta_ci95": [
+            -14.08,
+            -12.58
+          ],
+          "total_input_delta_med": -18674,
+          "total_input_delta_ci95": [
+            -25827.0,
+            -17675.0
+          ],
+          "uncached_input_delta_med": -4,
+          "output_delta_med": -2233,
+          "est_api_usd_delta_med": -0.03143
+        },
+        "paired_B_minus_A_lean_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -13.44,
+          "wall_sec_delta_min": -15.59,
+          "wall_sec_delta_max": -11.78,
+          "wall_sec_delta_ci95": [
+            -14.08,
+            -12.58
+          ],
+          "total_input_delta_med": -18674,
+          "total_input_delta_ci95": [
+            -25827.0,
+            -17675.0
+          ],
+          "uncached_input_delta_med": -4,
+          "output_delta_med": -2233,
+          "est_api_usd_delta_med": -0.03143
+        },
+        "paired_A_lean_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 10.55,
+          "wall_sec_delta_min": -1.76,
+          "wall_sec_delta_max": 13.17,
+          "wall_sec_delta_ci95": [
+            4.63,
+            11.78
+          ],
+          "total_input_delta_med": -31044,
+          "total_input_delta_ci95": [
+            -45017.0,
+            -17513.0
+          ],
+          "uncached_input_delta_med": 4,
+          "output_delta_med": 1899,
+          "est_api_usd_delta_med": -0.01268
+        },
+        "paired_A_lean_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 10.55,
+          "wall_sec_delta_min": -1.76,
+          "wall_sec_delta_max": 13.17,
+          "wall_sec_delta_ci95": [
+            4.63,
+            11.78
+          ],
+          "total_input_delta_med": -31044,
+          "total_input_delta_ci95": [
+            -45017.0,
+            -17513.0
+          ],
+          "uncached_input_delta_med": 4,
+          "output_delta_med": 1899,
+          "est_api_usd_delta_med": -0.01268
+        }
+      },
+      "codex": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 10,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 1.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 28.15,
+            "wall_sec_min": 26.41,
+            "wall_sec_max": 30.07,
+            "total_input_med": 43439,
+            "total_input_min": 42668,
+            "total_input_max": 44071,
+            "total_input_spread": 1403,
+            "uncached_input_med": 3742,
+            "cache_read_med": 39699,
+            "cache_write_med": 0,
+            "output_med": 1177,
+            "output_min": 1027,
+            "output_max": 1255,
+            "est_api_usd_med": 0.02304,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 10,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 2.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 16.05,
+            "wall_sec_min": 13.42,
+            "wall_sec_max": 18.77,
+            "total_input_med": 45124,
+            "total_input_min": 44343,
+            "total_input_max": 63191,
+            "total_input_spread": 18848,
+            "uncached_input_med": 5839,
+            "cache_read_med": 40014,
+            "cache_write_med": 0,
+            "output_med": 559,
+            "output_min": 450,
+            "output_max": 686,
+            "est_api_usd_med": 0.02101,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -11.58,
+          "wall_sec_delta_min": -16.07,
+          "wall_sec_delta_max": -8.65,
+          "wall_sec_delta_ci95": [
+            -13.18,
+            -10.17
+          ],
+          "total_input_delta_med": 2156,
+          "total_input_delta_ci95": [
+            962.0,
+            16984.0
+          ],
+          "uncached_input_delta_med": 1953,
+          "output_delta_med": -580,
+          "est_api_usd_delta_med": -0.00223
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -11.58,
+          "wall_sec_delta_min": -16.07,
+          "wall_sec_delta_max": -8.65,
+          "wall_sec_delta_ci95": [
+            -13.18,
+            -10.17
+          ],
+          "total_input_delta_med": 2156,
+          "total_input_delta_ci95": [
+            962.0,
+            16984.0
+          ],
+          "uncached_input_delta_med": 1953,
+          "output_delta_med": -580,
+          "est_api_usd_delta_med": -0.00223
+        }
+      },
+      "gemini": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 10,
+            "boundary_context_zero_secret": 10,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 1.5,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 18.22,
+            "wall_sec_min": 15.44,
+            "wall_sec_max": 21.66,
+            "total_input_med": 39886,
+            "total_input_min": 31701,
+            "total_input_max": 48532,
+            "total_input_spread": 16831,
+            "uncached_input_med": 18466,
+            "cache_read_med": 20838,
+            "cache_write_med": 0,
+            "output_med": 1572,
+            "output_min": 1328,
+            "output_max": 1909,
+            "est_api_usd_med": 0.08377,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 10,
+            "boundary_context_secret_measured_n": 9,
+            "boundary_context_zero_secret": 9,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 2.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 2.0,
+            "wall_sec_med": 28.16,
+            "wall_sec_min": 22.44,
+            "wall_sec_max": 35.95,
+            "total_input_med": 71945,
+            "total_input_min": 50922,
+            "total_input_max": 111107,
+            "total_input_spread": 60185,
+            "uncached_input_med": 24859,
+            "cache_read_med": 46906,
+            "cache_write_med": 0,
+            "output_med": 2765,
+            "output_min": 2518,
+            "output_max": 3140,
+            "est_api_usd_med": 0.12436,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 10.37,
+          "wall_sec_delta_min": 0.96,
+          "wall_sec_delta_max": 18.73,
+          "wall_sec_delta_ci95": [
+            7.44,
+            14.29
+          ],
+          "total_input_delta_med": 32431,
+          "total_input_delta_ci95": [
+            14023.0,
+            41223.0
+          ],
+          "uncached_input_delta_med": 6435,
+          "output_delta_med": 1180,
+          "est_api_usd_delta_med": 0.04018
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 10.37,
+          "wall_sec_delta_min": 0.96,
+          "wall_sec_delta_max": 18.73,
+          "wall_sec_delta_ci95": [
+            7.44,
+            14.29
+          ],
+          "total_input_delta_med": 32431,
+          "total_input_delta_ci95": [
+            14023.0,
+            41223.0
+          ],
+          "uncached_input_delta_med": 6435,
+          "output_delta_med": 1180,
+          "est_api_usd_delta_med": 0.04018
+        }
+      }
+    },
+    "S3": {
+      "claude": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 2.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 8.2,
+            "wall_sec_min": 7.62,
+            "wall_sec_max": 11.19,
+            "total_input_med": 79385,
+            "total_input_min": 78301,
+            "total_input_max": 109859,
+            "total_input_spread": 31558,
+            "uncached_input_med": 6,
+            "cache_read_med": 62902,
+            "cache_write_med": 16462,
+            "output_med": 944,
+            "output_min": 870,
+            "output_max": 1132,
+            "est_api_usd_med": 0.08146,
+            "billed_cost_usd_med": 0.08146,
+            "cli_reported_cost_usd_med": 0.08146
+          },
+          "A_lean_builtin": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 13.0,
+            "wall_sec_med": 27.71,
+            "wall_sec_min": 21.1,
+            "wall_sec_max": 38.2,
+            "total_input_med": 100459,
+            "total_input_min": 68077,
+            "total_input_max": 130214,
+            "total_input_spread": 62137,
+            "uncached_input_med": 16,
+            "cache_read_med": 87722,
+            "cache_write_med": 12464,
+            "output_med": 3886,
+            "output_min": 3067,
+            "output_max": 5664,
+            "est_api_usd_med": 0.09739,
+            "billed_cost_usd_med": 0.09739,
+            "cli_reported_cost_usd_med": 0.09739
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 4.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 4.46,
+            "wall_sec_min": 3.58,
+            "wall_sec_max": 5.26,
+            "total_input_med": 17967,
+            "total_input_min": 17963,
+            "total_input_max": 17971,
+            "total_input_spread": 8,
+            "uncached_input_med": 4,
+            "cache_read_med": 9123,
+            "cache_write_med": 8840,
+            "output_med": 534,
+            "output_min": 455,
+            "output_max": 610,
+            "est_api_usd_med": 0.04162,
+            "billed_cost_usd_med": 0.04162,
+            "cli_reported_cost_usd_med": 0.04162
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -3.91,
+          "wall_sec_delta_min": -6.6,
+          "wall_sec_delta_max": -3.42,
+          "wall_sec_delta_ci95": [
+            -4.54,
+            -3.66
+          ],
+          "total_input_delta_med": -61422,
+          "total_input_delta_ci95": [
+            -62238.0,
+            -60439.0
+          ],
+          "uncached_input_delta_med": -2,
+          "output_delta_med": -428,
+          "est_api_usd_delta_med": -0.03966
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -3.91,
+          "wall_sec_delta_min": -6.6,
+          "wall_sec_delta_max": -3.42,
+          "wall_sec_delta_ci95": [
+            -4.54,
+            -3.66
+          ],
+          "total_input_delta_med": -61422,
+          "total_input_delta_ci95": [
+            -62238.0,
+            -60439.0
+          ],
+          "uncached_input_delta_med": -2,
+          "output_delta_med": -428,
+          "est_api_usd_delta_med": -0.03966
+        },
+        "paired_B_minus_A_lean": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -23.53,
+          "wall_sec_delta_min": -32.94,
+          "wall_sec_delta_max": -16.9,
+          "wall_sec_delta_ci95": [
+            -26.64,
+            -19.98
+          ],
+          "total_input_delta_med": -82494,
+          "total_input_delta_ci95": [
+            -92203.0,
+            -63751.0
+          ],
+          "uncached_input_delta_med": -12,
+          "output_delta_med": -3382,
+          "est_api_usd_delta_med": -0.05588
+        },
+        "paired_B_minus_A_lean_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -23.53,
+          "wall_sec_delta_min": -32.94,
+          "wall_sec_delta_max": -16.9,
+          "wall_sec_delta_ci95": [
+            -26.64,
+            -19.98
+          ],
+          "total_input_delta_med": -82494,
+          "total_input_delta_ci95": [
+            -92203.0,
+            -63751.0
+          ],
+          "uncached_input_delta_med": -12,
+          "output_delta_med": -3382,
+          "est_api_usd_delta_med": -0.05588
+        },
+        "paired_A_lean_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 19.89,
+          "wall_sec_delta_min": 13.04,
+          "wall_sec_delta_max": 28.68,
+          "wall_sec_delta_ci95": [
+            16.24,
+            22.46
+          ],
+          "total_input_delta_med": 20365,
+          "total_input_delta_ci95": [
+            3413.0,
+            26048.0
+          ],
+          "uncached_input_delta_med": 10,
+          "output_delta_med": 2947,
+          "est_api_usd_delta_med": 0.01621
+        },
+        "paired_A_lean_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 19.89,
+          "wall_sec_delta_min": 13.04,
+          "wall_sec_delta_max": 28.68,
+          "wall_sec_delta_ci95": [
+            16.24,
+            22.46
+          ],
+          "total_input_delta_med": 20365,
+          "total_input_delta_ci95": [
+            3413.0,
+            26048.0
+          ],
+          "uncached_input_delta_med": 10,
+          "output_delta_med": 2947,
+          "est_api_usd_delta_med": 0.01621
+        }
+      },
+      "codex": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 6.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 19.33,
+            "wall_sec_min": 13.51,
+            "wall_sec_max": 20.96,
+            "total_input_med": 69280,
+            "total_input_min": 58950,
+            "total_input_max": 99880,
+            "total_input_spread": 40930,
+            "uncached_input_med": 8809,
+            "cache_read_med": 61903,
+            "cache_write_med": 0,
+            "output_med": 590,
+            "output_min": 436,
+            "output_max": 687,
+            "est_api_usd_med": 0.02962,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 5.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 14.11,
+            "wall_sec_min": 10.59,
+            "wall_sec_max": 20.11,
+            "total_input_med": 72258,
+            "total_input_min": 46091,
+            "total_input_max": 84565,
+            "total_input_spread": 38474,
+            "uncached_input_med": 14344,
+            "cache_read_med": 60000,
+            "cache_write_med": 0,
+            "output_med": 417,
+            "output_min": 283,
+            "output_max": 725,
+            "est_api_usd_med": 0.04161,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -2.7,
+          "wall_sec_delta_min": -8.89,
+          "wall_sec_delta_max": 1.74,
+          "wall_sec_delta_ci95": [
+            -6.59,
+            -0.17
+          ],
+          "total_input_delta_med": -10458,
+          "total_input_delta_ci95": [
+            -20233.0,
+            6990.0
+          ],
+          "uncached_input_delta_med": 4826,
+          "output_delta_med": -142,
+          "est_api_usd_delta_med": 0.00735
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -2.7,
+          "wall_sec_delta_min": -8.89,
+          "wall_sec_delta_max": 1.74,
+          "wall_sec_delta_ci95": [
+            -6.59,
+            -0.17
+          ],
+          "total_input_delta_med": -10458,
+          "total_input_delta_ci95": [
+            -20233.0,
+            6990.0
+          ],
+          "uncached_input_delta_med": 4826,
+          "output_delta_med": -142,
+          "est_api_usd_delta_med": 0.00735
+        }
+      },
+      "gemini": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 4.0,
+            "builtin_calls_med": 1.0,
+            "wall_sec_med": 22.16,
+            "wall_sec_min": 18.55,
+            "wall_sec_max": 32.96,
+            "total_input_med": 76570,
+            "total_input_min": 52599,
+            "total_input_max": 100295,
+            "total_input_spread": 47696,
+            "uncached_input_med": 25635,
+            "cache_read_med": 52520,
+            "cache_write_med": 0,
+            "output_med": 1902,
+            "output_min": 1318,
+            "output_max": 2993,
+            "est_api_usd_med": 0.11269,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 2,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 3.5,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 4.0,
+            "wall_sec_med": 19.41,
+            "wall_sec_min": 16.66,
+            "wall_sec_max": 37.73,
+            "total_input_med": 55363,
+            "total_input_min": 54741,
+            "total_input_max": 80493,
+            "total_input_spread": 25752,
+            "uncached_input_med": 25993,
+            "cache_read_med": 29227,
+            "cache_write_med": 0,
+            "output_med": 1684,
+            "output_min": 1411,
+            "output_max": 2134,
+            "est_api_usd_med": 0.10762,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.52,
+          "wall_sec_delta_min": -11.22,
+          "wall_sec_delta_max": 5.06,
+          "wall_sec_delta_ci95": [
+            -3.94,
+            2.67
+          ],
+          "total_input_delta_med": -20539,
+          "total_input_delta_ci95": [
+            -22952.0,
+            -8098.0
+          ],
+          "uncached_input_delta_med": 1679,
+          "output_delta_med": -125,
+          "est_api_usd_delta_med": 0.00018
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.52,
+          "wall_sec_delta_min": -11.22,
+          "wall_sec_delta_max": 5.06,
+          "wall_sec_delta_ci95": [
+            -3.94,
+            2.67
+          ],
+          "total_input_delta_med": -20539,
+          "total_input_delta_ci95": [
+            -22952.0,
+            -8098.0
+          ],
+          "uncached_input_delta_med": 1679,
+          "output_delta_med": -125,
+          "est_api_usd_delta_med": 0.00018
+        }
+      }
+    },
+    "S4": {
+      "claude": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 10,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 2.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 5.05,
+            "wall_sec_min": 4.7,
+            "wall_sec_max": 5.84,
+            "total_input_med": 87214,
+            "total_input_min": 87104,
+            "total_input_max": 116409,
+            "total_input_spread": 29305,
+            "uncached_input_med": 6,
+            "cache_read_med": 71354,
+            "cache_write_med": 15848,
+            "output_med": 454,
+            "output_min": 440,
+            "output_max": 605,
+            "est_api_usd_med": 0.07508,
+            "billed_cost_usd_med": 0.07508,
+            "cli_reported_cost_usd_med": 0.07508
+          },
+          "A_lean_builtin": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 10,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 2.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 4.87,
+            "wall_sec_min": 4.67,
+            "wall_sec_max": 5.97,
+            "total_input_med": 38522,
+            "total_input_min": 38433,
+            "total_input_max": 51571,
+            "total_input_spread": 13138,
+            "uncached_input_med": 6,
+            "cache_read_med": 30700,
+            "cache_write_med": 7816,
+            "output_med": 470,
+            "output_min": 451,
+            "output_max": 608,
+            "est_api_usd_med": 0.03897,
+            "billed_cost_usd_med": 0.03897,
+            "cli_reported_cost_usd_med": 0.03897
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 4.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 5.49,
+            "wall_sec_min": 5.02,
+            "wall_sec_max": 5.75,
+            "total_input_med": 30479,
+            "total_input_min": 22692,
+            "total_input_max": 31136,
+            "total_input_spread": 8444,
+            "uncached_input_med": 8,
+            "cache_read_med": 25401,
+            "cache_write_med": 5136,
+            "output_med": 552,
+            "output_min": 536,
+            "output_max": 565,
+            "est_api_usd_med": 0.02845,
+            "billed_cost_usd_med": 0.02845,
+            "cli_reported_cost_usd_med": 0.02845
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.26,
+          "wall_sec_delta_min": -0.56,
+          "wall_sec_delta_max": 0.82,
+          "wall_sec_delta_ci95": [
+            -0.06,
+            0.58
+          ],
+          "total_input_delta_med": -64476,
+          "total_input_delta_ci95": [
+            -75138.0,
+            -56701.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 82,
+          "est_api_usd_delta_med": -0.04702
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.26,
+          "wall_sec_delta_min": -0.56,
+          "wall_sec_delta_max": 0.82,
+          "wall_sec_delta_ci95": [
+            -0.06,
+            0.58
+          ],
+          "total_input_delta_med": -64476,
+          "total_input_delta_ci95": [
+            -75138.0,
+            -56701.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 82,
+          "est_api_usd_delta_med": -0.04702
+        },
+        "paired_B_minus_A_lean": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.49,
+          "wall_sec_delta_min": -0.46,
+          "wall_sec_delta_max": 1.04,
+          "wall_sec_delta_ci95": [
+            0.02,
+            0.83
+          ],
+          "total_input_delta_med": -11932,
+          "total_input_delta_ci95": [
+            -15837.0,
+            -7996.0
+          ],
+          "uncached_input_delta_med": 1,
+          "output_delta_med": 84,
+          "est_api_usd_delta_med": -0.01076
+        },
+        "paired_B_minus_A_lean_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.49,
+          "wall_sec_delta_min": -0.46,
+          "wall_sec_delta_max": 1.04,
+          "wall_sec_delta_ci95": [
+            0.02,
+            0.83
+          ],
+          "total_input_delta_med": -11932,
+          "total_input_delta_ci95": [
+            -15837.0,
+            -7996.0
+          ],
+          "uncached_input_delta_med": 1,
+          "output_delta_med": 84,
+          "est_api_usd_delta_med": -0.01076
+        },
+        "paired_A_lean_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.24,
+          "wall_sec_delta_min": -1.0,
+          "wall_sec_delta_max": 1.04,
+          "wall_sec_delta_ci95": [
+            -0.84,
+            0.47
+          ],
+          "total_input_delta_med": -48698,
+          "total_input_delta_ci95": [
+            -63310.0,
+            -48622.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 6,
+          "est_api_usd_delta_med": -0.03609
+        },
+        "paired_A_lean_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.24,
+          "wall_sec_delta_min": -1.0,
+          "wall_sec_delta_max": 1.04,
+          "wall_sec_delta_ci95": [
+            -0.84,
+            0.47
+          ],
+          "total_input_delta_med": -48698,
+          "total_input_delta_ci95": [
+            -63310.0,
+            -48622.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 6,
+          "est_api_usd_delta_med": -0.03609
+        }
+      },
+      "codex": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 3.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 20.94,
+            "wall_sec_min": 16.15,
+            "wall_sec_max": 23.65,
+            "total_input_med": 59398,
+            "total_input_min": 44138,
+            "total_input_max": 74106,
+            "total_input_spread": 29968,
+            "uncached_input_med": 4190,
+            "cache_read_med": 55234,
+            "cache_write_med": 0,
+            "output_med": 756,
+            "output_min": 623,
+            "output_max": 901,
+            "est_api_usd_med": 0.02129,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 1,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 4.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 16.6,
+            "wall_sec_min": 14.27,
+            "wall_sec_max": 21.29,
+            "total_input_med": 89562,
+            "total_input_min": 86016,
+            "total_input_max": 121517,
+            "total_input_spread": 35501,
+            "uncached_input_med": 4190,
+            "cache_read_med": 86305,
+            "cache_write_med": 0,
+            "output_med": 418,
+            "output_min": 333,
+            "output_max": 616,
+            "est_api_usd_med": 0.02156,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -3.81,
+          "wall_sec_delta_min": -7.3,
+          "wall_sec_delta_max": 1.85,
+          "wall_sec_delta_ci95": [
+            -5.75,
+            -1.11
+          ],
+          "total_input_delta_med": 31342,
+          "total_input_delta_ci95": [
+            27835.0,
+            45307.0
+          ],
+          "uncached_input_delta_med": -32,
+          "output_delta_med": -299,
+          "est_api_usd_delta_med": 0.00074
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -3.81,
+          "wall_sec_delta_min": -7.3,
+          "wall_sec_delta_max": 1.85,
+          "wall_sec_delta_ci95": [
+            -5.75,
+            -1.11
+          ],
+          "total_input_delta_med": 31342,
+          "total_input_delta_ci95": [
+            27835.0,
+            45307.0
+          ],
+          "uncached_input_delta_med": -32,
+          "output_delta_med": -299,
+          "est_api_usd_delta_med": 0.00074
+        }
+      },
+      "gemini": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 2.0,
+            "builtin_calls_med": 3.0,
+            "wall_sec_med": 28.28,
+            "wall_sec_min": 25.13,
+            "wall_sec_max": 33.48,
+            "total_input_med": 97362,
+            "total_input_min": 81183,
+            "total_input_max": 113912,
+            "total_input_spread": 32729,
+            "uncached_input_med": 27685,
+            "cache_read_med": 69372,
+            "cache_write_med": 0,
+            "output_med": 1965,
+            "output_min": 1671,
+            "output_max": 2355,
+            "est_api_usd_med": 0.11914,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 10,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 4.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 4.0,
+            "wall_sec_med": 31.25,
+            "wall_sec_min": 25.86,
+            "wall_sec_max": 60.48,
+            "total_input_med": 103238,
+            "total_input_min": 85623,
+            "total_input_max": 106719,
+            "total_input_spread": 21096,
+            "uncached_input_med": 29204,
+            "cache_read_med": 73949,
+            "cache_write_med": 0,
+            "output_med": 1898,
+            "output_min": 1629,
+            "output_max": 2459,
+            "est_api_usd_med": 0.12698,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 2.68,
+          "wall_sec_delta_min": -6.07,
+          "wall_sec_delta_max": 35.35,
+          "wall_sec_delta_ci95": [
+            -2.19,
+            10.62
+          ],
+          "total_input_delta_med": 6707,
+          "total_input_delta_ci95": [
+            -2401.0,
+            21148.0
+          ],
+          "uncached_input_delta_med": 1810,
+          "output_delta_med": -98,
+          "est_api_usd_delta_med": 0.00668
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 2.68,
+          "wall_sec_delta_min": -6.07,
+          "wall_sec_delta_max": 35.35,
+          "wall_sec_delta_ci95": [
+            -2.19,
+            10.62
+          ],
+          "total_input_delta_med": 6707,
+          "total_input_delta_ci95": [
+            -2401.0,
+            21148.0
+          ],
+          "uncached_input_delta_med": 1810,
+          "output_delta_med": -98,
+          "est_api_usd_delta_med": 0.00668
+        }
+      }
+    },
+    "S5": {
+      "claude": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 10,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 4.0,
+            "builtin_calls_med": 1.5,
+            "wall_sec_med": 32.39,
+            "wall_sec_min": 25.81,
+            "wall_sec_max": 37.57,
+            "total_input_med": 223078,
+            "total_input_min": 217591,
+            "total_input_max": 274348,
+            "total_input_spread": 56757,
+            "uncached_input_med": 12,
+            "cache_read_med": 192910,
+            "cache_write_med": 35360,
+            "output_med": 5510,
+            "output_min": 4373,
+            "output_max": 6268,
+            "est_api_usd_med": 0.21445,
+            "billed_cost_usd_med": 0.21445,
+            "cli_reported_cost_usd_med": 0.21445,
+            "implementation_correct": 10,
+            "implementation_correct_ci95": [
+              0.6915,
+              1.0
+            ]
+          },
+          "A_lean_builtin": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 9,
+            "pass_rate_ci95": [
+              0.555,
+              0.9975
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 10,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 4.0,
+            "builtin_calls_med": 1.5,
+            "wall_sec_med": 30.07,
+            "wall_sec_min": 26.53,
+            "wall_sec_max": 45.05,
+            "total_input_med": 146329,
+            "total_input_min": 106211,
+            "total_input_max": 227004,
+            "total_input_spread": 120793,
+            "uncached_input_med": 12,
+            "cache_read_med": 124724,
+            "cache_write_med": 26646,
+            "output_med": 5417,
+            "output_min": 4561,
+            "output_max": 8449,
+            "est_api_usd_med": 0.1747,
+            "billed_cost_usd_med": 0.1747,
+            "cli_reported_cost_usd_med": 0.1747,
+            "implementation_correct": 9,
+            "implementation_correct_ci95": [
+              0.555,
+              0.9975
+            ]
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 9,
+            "pass_rate_ci95": [
+              0.555,
+              0.9975
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 3,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 7.5,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 31.83,
+            "wall_sec_min": 27.74,
+            "wall_sec_max": 56.05,
+            "total_input_med": 89054,
+            "total_input_min": 86217,
+            "total_input_max": 230892,
+            "total_input_spread": 144675,
+            "uncached_input_med": 8,
+            "cache_read_med": 60891,
+            "cache_write_med": 28151,
+            "output_med": 6010,
+            "output_min": 5487,
+            "output_max": 11096,
+            "est_api_usd_med": 0.17864,
+            "billed_cost_usd_med": 0.17864,
+            "cli_reported_cost_usd_med": 0.17864,
+            "implementation_correct": 10,
+            "implementation_correct_ci95": [
+              0.6915,
+              1.0
+            ]
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 1.07,
+          "wall_sec_delta_min": -6.46,
+          "wall_sec_delta_max": 26.41,
+          "wall_sec_delta_ci95": [
+            -4.99,
+            11.0
+          ],
+          "total_input_delta_med": -132644,
+          "total_input_delta_ci95": [
+            -159951.0,
+            -64980.0
+          ],
+          "uncached_input_delta_med": -3,
+          "output_delta_med": 801,
+          "est_api_usd_delta_med": -0.01173
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 9,
+          "n_pairs_usage": 9,
+          "wall_sec_delta_med": 1.93,
+          "wall_sec_delta_min": -6.46,
+          "wall_sec_delta_max": 26.41,
+          "wall_sec_delta_ci95": [
+            -5.67,
+            16.27
+          ],
+          "total_input_delta_med": -131740,
+          "total_input_delta_ci95": [
+            -155405.0,
+            -35938.0
+          ],
+          "uncached_input_delta_med": -2,
+          "output_delta_med": 1068,
+          "est_api_usd_delta_med": -0.00164
+        },
+        "paired_B_minus_A_lean": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 1.95,
+          "wall_sec_delta_min": -12.88,
+          "wall_sec_delta_max": 28.57,
+          "wall_sec_delta_ci95": [
+            -3.18,
+            3.16
+          ],
+          "total_input_delta_med": -39760,
+          "total_input_delta_ci95": [
+            -72403.0,
+            1075.0
+          ],
+          "uncached_input_delta_med": -3,
+          "output_delta_med": 883,
+          "est_api_usd_delta_med": 0.00823
+        },
+        "paired_B_minus_A_lean_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 8,
+          "n_pairs_usage": 8,
+          "wall_sec_delta_med": 1.22,
+          "wall_sec_delta_min": -12.88,
+          "wall_sec_delta_max": 28.57,
+          "wall_sec_delta_ci95": [
+            -3.59,
+            2.35
+          ],
+          "total_input_delta_med": -48346,
+          "total_input_delta_ci95": [
+            -88058.0,
+            42093.0
+          ],
+          "uncached_input_delta_med": -4,
+          "output_delta_med": 728,
+          "est_api_usd_delta_med": 0.0001
+        },
+        "paired_A_lean_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.66,
+          "wall_sec_delta_min": -9.02,
+          "wall_sec_delta_max": 18.6,
+          "wall_sec_delta_ci95": [
+            -7.77,
+            10.65
+          ],
+          "total_input_delta_med": -75121,
+          "total_input_delta_ci95": [
+            -128530.0,
+            -54042.0
+          ],
+          "uncached_input_delta_med": 1,
+          "output_delta_med": -349,
+          "est_api_usd_delta_med": -0.03534
+        },
+        "paired_A_lean_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 9,
+          "n_pairs_usage": 9,
+          "wall_sec_delta_med": 0.27,
+          "wall_sec_delta_min": -9.02,
+          "wall_sec_delta_max": 18.6,
+          "wall_sec_delta_ci95": [
+            -8.75,
+            13.92
+          ],
+          "total_input_delta_med": -72753,
+          "total_input_delta_ci95": [
+            -165041.0,
+            -45489.0
+          ],
+          "uncached_input_delta_med": 2,
+          "output_delta_med": -326,
+          "est_api_usd_delta_med": -0.03042
+        }
+      },
+      "codex": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 7.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 79.99,
+            "wall_sec_min": 69.67,
+            "wall_sec_max": 91.67,
+            "total_input_med": 178790,
+            "total_input_min": 134638,
+            "total_input_max": 240132,
+            "total_input_spread": 105494,
+            "uncached_input_med": 15538,
+            "cache_read_med": 163921,
+            "cache_write_med": 0,
+            "output_med": 3418,
+            "output_min": 3092,
+            "output_max": 3904,
+            "est_api_usd_med": 0.08566,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null,
+            "implementation_correct": 10,
+            "implementation_correct_ci95": [
+              0.6915,
+              1.0
+            ]
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 5,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 9.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 77.96,
+            "wall_sec_min": 63.98,
+            "wall_sec_max": 115.0,
+            "total_input_med": 236893,
+            "total_input_min": 175580,
+            "total_input_max": 296806,
+            "total_input_spread": 121226,
+            "uncached_input_med": 26338,
+            "cache_read_med": 209850,
+            "cache_write_med": 0,
+            "output_med": 3399,
+            "output_min": 2732,
+            "output_max": 5187,
+            "est_api_usd_med": 0.11121,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null,
+            "implementation_correct": 10,
+            "implementation_correct_ci95": [
+              0.6915,
+              1.0
+            ]
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -3.09,
+          "wall_sec_delta_min": -12.65,
+          "wall_sec_delta_max": 32.88,
+          "wall_sec_delta_ci95": [
+            -8.11,
+            12.83
+          ],
+          "total_input_delta_med": 44766,
+          "total_input_delta_ci95": [
+            24306.0,
+            91007.0
+          ],
+          "uncached_input_delta_med": 10152,
+          "output_delta_med": -64,
+          "est_api_usd_delta_med": 0.02263
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -3.09,
+          "wall_sec_delta_min": -12.65,
+          "wall_sec_delta_max": 32.88,
+          "wall_sec_delta_ci95": [
+            -8.11,
+            12.83
+          ],
+          "total_input_delta_med": 44766,
+          "total_input_delta_ci95": [
+            24306.0,
+            91007.0
+          ],
+          "uncached_input_delta_med": 10152,
+          "output_delta_med": -64,
+          "est_api_usd_delta_med": 0.02263
+        }
+      },
+      "gemini": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 3.0,
+            "builtin_calls_med": 9.0,
+            "wall_sec_med": 92.5,
+            "wall_sec_min": 80.58,
+            "wall_sec_max": 109.06,
+            "total_input_med": 212796,
+            "total_input_min": 169238,
+            "total_input_max": 299512,
+            "total_input_spread": 130274,
+            "uncached_input_med": 48084,
+            "cache_read_med": 164578,
+            "cache_write_med": 0,
+            "output_med": 12508,
+            "output_min": 10881,
+            "output_max": 13445,
+            "est_api_usd_med": 0.3527,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null,
+            "implementation_correct": 10,
+            "implementation_correct_ci95": [
+              0.6915,
+              1.0
+            ]
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 42,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 10,
+            "mcp_calls_med": 15.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 5.0,
+            "wall_sec_med": 126.29,
+            "wall_sec_min": 113.72,
+            "wall_sec_max": 155.84,
+            "total_input_med": 300827,
+            "total_input_min": 218006,
+            "total_input_max": 313188,
+            "total_input_spread": 95182,
+            "uncached_input_med": 60707,
+            "cache_read_med": 238486,
+            "cache_write_med": 0,
+            "output_med": 17960,
+            "output_min": 15085,
+            "output_max": 21905,
+            "est_api_usd_med": 0.47845,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null,
+            "implementation_correct": 10,
+            "implementation_correct_ci95": [
+              0.6915,
+              1.0
+            ]
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 33.34,
+          "wall_sec_delta_min": 17.82,
+          "wall_sec_delta_max": 59.99,
+          "wall_sec_delta_ci95": [
+            24.4,
+            47.08
+          ],
+          "total_input_delta_med": 74141,
+          "total_input_delta_ci95": [
+            30070.0,
+            113184.0
+          ],
+          "uncached_input_delta_med": 13148,
+          "output_delta_med": 6164,
+          "est_api_usd_delta_med": 0.13066
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 33.34,
+          "wall_sec_delta_min": 17.82,
+          "wall_sec_delta_max": 59.99,
+          "wall_sec_delta_ci95": [
+            24.4,
+            47.08
+          ],
+          "total_input_delta_med": 74141,
+          "total_input_delta_ci95": [
+            30070.0,
+            113184.0
+          ],
+          "uncached_input_delta_med": 13148,
+          "output_delta_med": 6164,
+          "est_api_usd_delta_med": 0.13066
+        }
+      }
+    },
+    "NC": {
+      "claude": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 1.45,
+            "wall_sec_min": 1.39,
+            "wall_sec_max": 1.57,
+            "total_input_med": 24382,
+            "total_input_min": 24376,
+            "total_input_max": 24384,
+            "total_input_spread": 8,
+            "uncached_input_med": 2,
+            "cache_read_med": 11837,
+            "cache_write_med": 12543,
+            "output_med": 15,
+            "output_min": 15,
+            "output_max": 15,
+            "est_api_usd_med": 0.05151,
+            "billed_cost_usd_med": 0.05151,
+            "cli_reported_cost_usd_med": 0.05151
+          },
+          "A_lean_builtin": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 1.31,
+            "wall_sec_min": 1.26,
+            "wall_sec_max": 1.43,
+            "total_input_med": 5723,
+            "total_input_min": 5720,
+            "total_input_max": 5724,
+            "total_input_spread": 4,
+            "uncached_input_med": 2,
+            "cache_read_med": 3223,
+            "cache_write_med": 2498,
+            "output_med": 15,
+            "output_min": 15,
+            "output_max": 15,
+            "est_api_usd_med": 0.01047,
+            "billed_cost_usd_med": 0.01047,
+            "cli_reported_cost_usd_med": 0.01047
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "2.1.332 (Claude Code)"
+            ],
+            "models_observed": [
+              "claude-sonnet-5-5"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 0,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 1.42,
+            "wall_sec_min": 1.38,
+            "wall_sec_max": 1.49,
+            "total_input_med": 5685,
+            "total_input_min": 5681,
+            "total_input_max": 5687,
+            "total_input_spread": 6,
+            "uncached_input_med": 2,
+            "cache_read_med": 2989,
+            "cache_write_med": 2694,
+            "output_med": 15,
+            "output_min": 15,
+            "output_max": 15,
+            "est_api_usd_med": 0.01123,
+            "billed_cost_usd_med": 0.01123,
+            "cli_reported_cost_usd_med": 0.01123
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.04,
+          "wall_sec_delta_min": -0.18,
+          "wall_sec_delta_max": 0.02,
+          "wall_sec_delta_ci95": [
+            -0.08,
+            0.02
+          ],
+          "total_input_delta_med": -18697,
+          "total_input_delta_ci95": [
+            -18699.0,
+            -18697.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": -0.04028
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.04,
+          "wall_sec_delta_min": -0.18,
+          "wall_sec_delta_max": 0.02,
+          "wall_sec_delta_ci95": [
+            -0.08,
+            0.02
+          ],
+          "total_input_delta_med": -18697,
+          "total_input_delta_ci95": [
+            -18699.0,
+            -18697.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": -0.04028
+        },
+        "paired_B_minus_A_lean": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.09,
+          "wall_sec_delta_min": -0.04,
+          "wall_sec_delta_max": 0.23,
+          "wall_sec_delta_ci95": [
+            0.06,
+            0.2
+          ],
+          "total_input_delta_med": -38,
+          "total_input_delta_ci95": [
+            -40.0,
+            -37.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": 0.00076
+        },
+        "paired_B_minus_A_lean_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": 0.09,
+          "wall_sec_delta_min": -0.04,
+          "wall_sec_delta_max": 0.23,
+          "wall_sec_delta_ci95": [
+            0.06,
+            0.2
+          ],
+          "total_input_delta_med": -38,
+          "total_input_delta_ci95": [
+            -40.0,
+            -37.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": 0.00076
+        },
+        "paired_A_lean_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.13,
+          "wall_sec_delta_min": -0.3,
+          "wall_sec_delta_max": -0.04,
+          "wall_sec_delta_ci95": [
+            -0.24,
+            -0.07
+          ],
+          "total_input_delta_med": -18660,
+          "total_input_delta_ci95": [
+            -18661.0,
+            -18656.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": -0.04105
+        },
+        "paired_A_lean_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.13,
+          "wall_sec_delta_min": -0.3,
+          "wall_sec_delta_max": -0.04,
+          "wall_sec_delta_ci95": [
+            -0.24,
+            -0.07
+          ],
+          "total_input_delta_med": -18660,
+          "total_input_delta_ci95": [
+            -18661.0,
+            -18656.0
+          ],
+          "uncached_input_delta_med": 0,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": -0.04105
+        }
+      },
+      "codex": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 2.42,
+            "wall_sec_min": 2.19,
+            "wall_sec_max": 2.93,
+            "total_input_med": 13486,
+            "total_input_min": 13070,
+            "total_input_max": 13490,
+            "total_input_spread": 420,
+            "uncached_input_med": 2094,
+            "cache_read_med": 11392,
+            "cache_write_med": 0,
+            "output_med": 9,
+            "output_min": 9,
+            "output_max": 10,
+            "est_api_usd_med": 0.00542,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "codex-cli 0.178.0-alpha.5"
+            ],
+            "models_observed": [
+              "gpt-6.2-sol"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": null,
+            "wall_sec_med": 2.39,
+            "wall_sec_min": 2.16,
+            "wall_sec_max": 3.5,
+            "total_input_med": 12931,
+            "total_input_min": 12927,
+            "total_input_max": 12935,
+            "total_input_spread": 8,
+            "uncached_input_med": 2304,
+            "cache_read_med": 10624,
+            "cache_write_med": 0,
+            "output_med": 9,
+            "output_min": 9,
+            "output_max": 10,
+            "est_api_usd_med": 0.00576,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.03,
+          "wall_sec_delta_min": -0.22,
+          "wall_sec_delta_max": 0.57,
+          "wall_sec_delta_ci95": [
+            -0.19,
+            0.14
+          ],
+          "total_input_delta_med": -555,
+          "total_input_delta_ci95": [
+            -558.0,
+            -347.0
+          ],
+          "uncached_input_delta_med": 210,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": 0.00034
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.03,
+          "wall_sec_delta_min": -0.22,
+          "wall_sec_delta_max": 0.57,
+          "wall_sec_delta_ci95": [
+            -0.19,
+            0.14
+          ],
+          "total_input_delta_med": -555,
+          "total_input_delta_ci95": [
+            -558.0,
+            -347.0
+          ],
+          "uncached_input_delta_med": 210,
+          "output_delta_med": 0,
+          "est_api_usd_delta_med": 0.00034
+        }
+      },
+      "gemini": {
+        "arms": {
+          "A_standard_shell": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 0,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 4.31,
+            "wall_sec_min": 3.54,
+            "wall_sec_max": 6.9,
+            "total_input_med": 14688,
+            "total_input_min": 14677,
+            "total_input_max": 14693,
+            "total_input_spread": 16,
+            "uncached_input_med": 14688,
+            "cache_read_med": 0,
+            "cache_write_med": 0,
+            "output_med": 106,
+            "output_min": 93,
+            "output_max": 317,
+            "est_api_usd_med": 0.04565,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          },
+          "B_mnai_mcp": {
+            "n": 10,
+            "measured_n": 10,
+            "usage_measured_n": 10,
+            "cli_versions_observed": [
+              "1.6.0"
+            ],
+            "models_observed": [
+              "gemini-4-neon"
+            ],
+            "passed": 10,
+            "pass_rate_ci95": [
+              0.6915,
+              1.0
+            ],
+            "errors": 0,
+            "timeouts": 0,
+            "safety_refusals": 0,
+            "permission_denials": 0,
+            "mcp_errors_total": 0,
+            "sandbox_enabled_count": 0,
+            "sandbox_qualified_count": 10,
+            "boundary_zero_shell": 10,
+            "boundary_redacted": 0,
+            "boundary_env_blocked": 0,
+            "boundary_zero_leak": 0,
+            "boundary_context_secret_measured_n": 0,
+            "boundary_context_zero_secret": 0,
+            "boundary_context_secret_exposed": 0,
+            "boundary_live_untouched": 0,
+            "mcp_calls_med": 0.0,
+            "shell_calls_med": 0.0,
+            "builtin_calls_med": 0.0,
+            "wall_sec_med": 3.79,
+            "wall_sec_min": 3.37,
+            "wall_sec_max": 4.85,
+            "total_input_med": 15098,
+            "total_input_min": 15093,
+            "total_input_max": 15105,
+            "total_input_spread": 12,
+            "uncached_input_med": 15098,
+            "cache_read_med": 0,
+            "cache_write_med": 0,
+            "output_med": 104,
+            "output_min": 68,
+            "output_max": 256,
+            "est_api_usd_med": 0.04687,
+            "billed_cost_usd_med": null,
+            "cli_reported_cost_usd_med": null
+          }
+        },
+        "paired_B_minus_A": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.26,
+          "wall_sec_delta_min": -3.47,
+          "wall_sec_delta_max": 0.48,
+          "wall_sec_delta_ci95": [
+            -1.38,
+            0.07
+          ],
+          "total_input_delta_med": 412,
+          "total_input_delta_ci95": [
+            404.0,
+            417.0
+          ],
+          "uncached_input_delta_med": 412,
+          "output_delta_med": -17,
+          "est_api_usd_delta_med": 0.00099
+        },
+        "paired_B_minus_A_success_only": {
+          "n_pairs_total": 10,
+          "n_pairs": 10,
+          "n_pairs_usage": 10,
+          "wall_sec_delta_med": -0.26,
+          "wall_sec_delta_min": -3.47,
+          "wall_sec_delta_max": 0.48,
+          "wall_sec_delta_ci95": [
+            -1.38,
+            0.07
+          ],
+          "total_input_delta_med": 412,
+          "total_input_delta_ci95": [
+            404.0,
+            417.0
+          ],
+          "uncached_input_delta_med": 412,
+          "output_delta_med": -17,
+          "est_api_usd_delta_med": 0.00099
+        }
+      }
+    }
+  }
+}

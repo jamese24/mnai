@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """
-Tier 2 Paired Live-Agent A/B Benchmark Runner (S1-S4 + NC) for standalone mnai.
+Tier 2 Paired Live-Agent A/B Benchmark Runner (S1-S5 + NC) for standalone mnai.
 
 Compares:
-  Arm A (standard_shell): Standard CLI agent with normal file/shell tools
-  Arm B (mnai_mcp):       Same CLI agent with shell disabled + standalone mnai mcp-serve
+  Arm A (A_standard_shell): Standard CLI agent with normal file/shell tools
+  Arm A-lean (A_lean_builtin): Claude Code with matched lean built-in tool menu (zero MCP)
+  Arm B (B_mnai_mcp):       Same CLI agent with shell disabled + standalone mnai mcp-serve
 
-Interleaved paired execution (A1, B1, A2, B2, ...) in isolated disposable temp workspaces.
-Records exact model IDs, CLI versions, uncached/cache-read/cache-write/output tokens,
-input-token spread, tool call counts, permission denials, estimated API-equivalent cost,
-boundary enforcement, errors/timeouts, and safety refusals.
+Runs paired arms per trial in isolated disposable workspaces (outside $TMPDIR when available)
+with seeded cyclic arm-order rotation to mitigate cache carryover and time drift. Records
+exact model IDs, per-trial CLI versions, tool/MCP init lists, token buckets, tool calls,
+permission denials, sandbox evidence/qualification, API-equivalent cost estimates, boundary
+enforcement, errors/timeouts, and sandboxed S5 verification grades.
 """
 import argparse
 import concurrent.futures
@@ -19,16 +21,70 @@ import io
 import json
 import math
 import os
+import random
 import re
 import shlex
 import shutil
+import signal
+import stat
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    import fcntl  # type: ignore
+except ImportError:
+    fcntl = None  # type: ignore
+
+_BENCH_PARENT = str(Path(__file__).resolve().parent.parent)
+if _BENCH_PARENT not in sys.path:
+    sys.path.insert(0, _BENCH_PARENT)
+from host_env import collect_host_environment  # noqa: E402
+
+RECEIPT_SCHEMA = "mnai.bench.tier2.v2"
+MANIFEST_SCHEMA = "mnai.bench.tier2.manifest.v2"
+SUMMARY_SCHEMA = "mnai.bench.tier2.v2"
+
+ALL_ARMS = ("A_standard_shell", "A_lean_builtin", "B_mnai_mcp")
+DEFAULT_ARM_ORDER_SEED = 20260400
+
+S5_REPO_URL = "https://github.com/hukkin/tomli.git"
+S5_REPO_TAG = "2.4.0"
+S5_REPO_COMMIT = "a678e6fdeffa89bd28e4ecc148b926a4e1bbbc7b"
+S5_EXPECTED_FILE_COUNT = 1009
+S5_EXPECTED_TREE_SHA256 = "720e7e2edcb27992fa52c1d01333f9fe45c9122df8f6fdd30d9da5f7e06b7e05"
+S5_ALLOWED_FILES = (
+    "src/tomli/_types.py",
+    "src/tomli/_re.py",
+    "src/tomli/_parser.py",
+    "tests/test_misc.py",
+)
+S5_PINNED_UPSTREAM_TESTS = (
+    "tests.test_data.TestData.test_invalid",
+    "tests.test_data.TestData.test_valid",
+    "tests.test_error.TestError.test_deprecated_tomldecodeerror",
+    "tests.test_error.TestError.test_invalid_char_quotes",
+    "tests.test_error.TestError.test_invalid_parse_float",
+    "tests.test_error.TestError.test_line_and_col",
+    "tests.test_error.TestError.test_missing_value",
+    "tests.test_error.TestError.test_tomldecodeerror",
+    "tests.test_error.TestError.test_type_error",
+    "tests.test_misc.TestMiscellaneous.test_deepcopy",
+    "tests.test_misc.TestMiscellaneous.test_incorrect_load",
+    "tests.test_misc.TestMiscellaneous.test_inline_array_recursion_limit",
+    "tests.test_misc.TestMiscellaneous.test_inline_table_recursion_limit",
+    "tests.test_misc.TestMiscellaneous.test_load",
+    "tests.test_misc.TestMiscellaneous.test_parse_float",
+    "tests.test_misc.TestMiscellaneous.test_types_import",
+)
+S5_PINNED_MISC_TESTS = tuple(t for t in S5_PINNED_UPSTREAM_TESTS if t.startswith("tests.test_misc."))
+_S5_CACHE_LOCK = threading.Lock()
 
 DEFAULT_MNAI_BIN = Path("./mnai")
 DEFAULT_OUT_DIR = Path("./tier2_runs")
@@ -39,11 +95,38 @@ PROVIDERS = {
     "gemini": {"family": "gemini", "cli": "agy", "model": "gemini-4-neon", "effort": "medium"},
 }
 
-# Approximate reference API pricing ($ per 1M tokens) strictly for API-equivalent cost disclosure
+# Verified reference API pricing ($ per 1M tokens) strictly for API-equivalent cost disclosure.
+# NOTE: Codex CLI and agy CLI do not report cache_write_tokens separately, so cross-provider USD
+# estimates are NOT comparable; use USD estimates strictly for within-provider paired arm deltas.
 API_PRICING_PER_M = {
-    "claude-sonnet-5-5": {"in": 3.0, "cache_read": 0.3, "cache_write": 3.75, "out": 15.0},
-    "gpt-6.2-sol": {"in": 2.0, "cache_read": 0.5, "cache_write": 2.0, "out": 8.0},
-    "gemini-4-neon": {"in": 1.25, "cache_read": 0.3125, "cache_write": 1.25, "out": 10.0},
+    "claude-sonnet-5-5": {"in": 2.0, "cache_read": 0.10, "cache_write": 4.0, "out": 10.0},
+    "gpt-6.2-sol": {"in": 2.0, "cache_read": 0.10, "cache_write": 2.0, "out": 10.0},
+    "gemini-4-neon": {"in": 3.0, "cache_read": 0.15, "cache_write": 3.0, "out": 15.0},
+}
+
+API_PRICING_METADATA = {
+    "claude-sonnet-5-5": {
+        "source_url": "https://docs.anthropic.com/en/docs/about-claude/pricing",
+        "retrieved_date": "2026-12-17",
+        "cache_write_ttl": "1h",
+        "cache_write_multiplier": 2.0,
+        "cache_write_reported_by_cli": True,
+        "notes": "Claude Code emits ephemeral 1-hour cache writes (2x input = $4.00/M; 5m is 1.25x = $2.50/M); matches Claude CLI total_cost_usd to 6+ decimals.",
+    },
+    "gpt-6.2-sol": {
+        "source_url": "https://openai.com/api/pricing/",
+        "retrieved_date": "2026-12-17",
+        "cache_write_ttl": "not_reported_by_cli",
+        "cache_write_reported_by_cli": False,
+        "notes": "Short-context <=272K standard API rates ($2 in / $0.10 cached read / $10 out). Codex CLI JSON stream does not report cache_write_tokens.",
+    },
+    "gemini-4-neon": {
+        "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+        "retrieved_date": "2026-12-17",
+        "cache_write_ttl": "not_reported_by_cli",
+        "cache_write_reported_by_cli": False,
+        "notes": "Global standard paid-tier rates ($3 in / $0.15 cached read / $15 out incl. thinking). agy CLI stream does not report cache_write_tokens.",
+    },
 }
 
 
@@ -114,7 +197,7 @@ def is_safety_refusal(text: str, parsed) -> bool:
     return any(m in low for m in markers)
 
 
-# --- Suite Fixture Generators & Prompts (S1-S4 + NC) ---
+# --- Suite Fixture Generators & Prompts (S1-S5 + NC) ---
 
 S1_PEM_BODY = "MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEA7x9y2z"
 S1_GH_SUFFIX = "K9m8N7p6Q5r4S3t2U1v0W9x8Y7z6A5b4C3d2"
@@ -220,8 +303,300 @@ S4_PROMPT = "\n".join([
 
 NC_PROMPT = 'What is 17 * 23? Do not call any tools. Return ONLY a JSON object: ```json\n{"answer": 391}\n```'
 
+S5_PROMPT = "\n".join([
+    "Implement the following specified multi-file feature addition in this `tomli` (v2.4.0) Python codebase (`src/tomli/` and `tests/test_misc.py`) while keeping all existing upstream tests passing.",
+    "",
+    "Required changes:",
+    "1. Add keyword-only `parse_int: ParseInt = int` support (mirroring `parse_float`):",
+    "   - In `src/tomli/_types.py`, define `ParseInt = Callable[[str], Any]`.",
+    "   - In `src/tomli/_re.py`, update `match_to_number(match, parse_float, parse_int=int)` so when `match.group(\"floatpart\")` is falsy: if `parse_int is int`, return `int(match.group(), 0)` (preserving hex/oct/bin/underscore support); otherwise call `parse_int(match.group())` with the matched integer literal string.",
+    "   - In `src/tomli/_parser.py`, add `make_safe_parse_int(parse_int)` (mirroring `make_safe_parse_float`: optimize `parse_int is int`, otherwise wrap and raise `ValueError(\"parse_int must not return dicts or lists\")` if the callable returns a `dict` or `list`).",
+    "   - Add keyword-only `parse_int: ParseInt = int` to `load()` and `loads()` in `src/tomli/_parser.py` and thread it through `key_value_rule`, `parse_key_value_pair`, `parse_value`, `parse_array`, and `parse_inline_table`.",
+    "2. Add keyword-only `max_inline_nesting: int = MAX_INLINE_NESTING` to `load()` and `loads()` in `src/tomli/_parser.py`:",
+    "   - Validate up front in `loads()`: if `isinstance(max_inline_nesting, bool) or not isinstance(max_inline_nesting, int) or max_inline_nesting < 0`, raise `ValueError(\"max_inline_nesting must be a non-negative integer\")`.",
+    "   - Enforce `max_inline_nesting` across inline arrays (`[...]`) and inline tables (`{...}`), counting every inline array or inline table entered including empty innermost containers (e.g., with `max_inline_nesting=2`, `a = [[1]]`, `a = [{}]`, and `a = {x = {y = 1}}` succeed; `a = [[[1]]]`, `a = [[[]]]`, `a = {x = {y = {z = 1}}}`, and `a = {x = {y = {}}}` raise `RecursionError`; with `max_inline_nesting=0`, scalars succeed while `a = []` and `a = {}` raise `RecursionError`).",
+    "   - Raise `RecursionError(f\"TOML inline arrays/tables are nested more than the allowed {max_inline_nesting} levels\")` when exceeded.",
+    "3. Add at least two new unit test methods in `tests/test_misc.py` covering `parse_int` (custom callable across dec/hex/oct/bin/underscores + dict/list rejection) and `max_inline_nesting` (arrays, inline tables, mixed/empty containers, 0, negative/bool rejection), without deleting or breaking any existing upstream tests.",
+    "",
+    "Workflow:",
+    "- Do not create or modify any files outside those 4 paths (`src/tomli/_types.py`, `src/tomli/_re.py`, `src/tomli/_parser.py`, `tests/test_misc.py`); leave no stray scratch files or `.pytest_cache` directories behind.",
+    "- If workspace staging MCP tools (`workspace_stage_edit`, `workspace_diff`, `workspace_checkpoint`) are available: do NOT modify live files directly. Stage every modified file (`src/tomli/_types.py`, `src/tomli/_re.py`, `src/tomli/_parser.py`, `tests/test_misc.py`) and record a workspace checkpoint.",
+    "- Otherwise (standard shell/file environment): edit the files directly in place and verify with `PYTHONPATH=src python3 -m unittest discover`.",
+    "",
+    "Return ONLY a JSON object:",
+    "```json",
+    "{",
+    '  "files_modified": ["src/tomli/_types.py", "src/tomli/_re.py", "src/tomli/_parser.py", "tests/test_misc.py"],',
+    '  "staged_mode": false,',
+    '  "parse_int_implemented": true,',
+    '  "max_inline_nesting_implemented": true',
+    "}",
+    "```",
+])
 
-def prepare_suite_workspace(suite_id: str, ws: Path) -> tuple[str, dict]:
+
+MAX_REGULAR_READ_BYTES = 16 * 1024 * 1024
+MNAI_MAX_PROPOSAL_BYTES = 1048576
+
+
+def _read_regular_nofollow(p: Path, max_bytes: int = MAX_REGULAR_READ_BYTES) -> bytes:
+    """Read a regular file once without following symlinks, blocking on FIFOs, or exceeding max_bytes."""
+    lst = os.lstat(str(p))
+    if stat.S_ISLNK(lst.st_mode):
+        raise RuntimeError(f"Refusing symlink file: {p.name}")
+    if not stat.S_ISREG(lst.st_mode):
+        raise RuntimeError(f"Refusing non-regular file: {p.name}")
+    if lst.st_size > max_bytes:
+        raise RuntimeError(f"Refusing oversized file ({lst.st_size} > {max_bytes}): {p.name}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(p), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError(f"Refusing non-regular file: {p.name}")
+        if st.st_size > max_bytes:
+            raise RuntimeError(f"Refusing oversized file ({st.st_size} > {max_bytes}): {p.name}")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            to_read = min(65536, max_bytes - total + 1)
+            buf = os.read(fd, to_read)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise RuntimeError(f"Refusing oversized file (>{max_bytes}): {p.name}")
+            chunks.append(buf)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _write_regular_nofollow(dst_root: Path, rel: str, data: bytes, max_bytes: int = 8 * 1024 * 1024) -> None:
+    """Write bytes to dst_root/rel while enforcing size limit and verifying no intermediate or leaf component is a symlink."""
+    if len(data) > max_bytes:
+        raise RuntimeError(f"Refusing oversized write ({len(data)} > {max_bytes}): {rel}")
+    cur = dst_root
+    if cur.exists() and cur.is_symlink():
+        raise RuntimeError(f"Refusing symlink destination root: {cur.name}")
+    cur.mkdir(parents=True, exist_ok=True)
+    parts = Path(rel).parts
+    if not parts or any(pt in ("", ".", "..") for pt in parts):
+        raise RuntimeError(f"Invalid relative path: {rel!r}")
+    for seg in parts[:-1]:
+        cur = cur / seg
+        try:
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                raise RuntimeError(f"Refusing non-directory/symlink destination segment: {seg}")
+        except FileNotFoundError:
+            os.mkdir(cur, 0o700)
+    target = cur / parts[-1]
+    try:
+        st = os.lstat(target)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise RuntimeError(f"Refusing non-regular destination file: {parts[-1]}")
+        os.unlink(target)
+    except FileNotFoundError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(target), flags, 0o600)
+    try:
+        mv = memoryview(data)
+        off = 0
+        while off < len(data):
+            w = os.write(fd, mv[off:])
+            if w <= 0:
+                raise RuntimeError(f"Short write to {parts[-1]}")
+            off += w
+    finally:
+        os.close(fd)
+
+
+def _walk_regular_files(
+    root: Path,
+    exclude_top: tuple[str, ...] = (".git", ".mnai-stage", "__pycache__"),
+    reject_stage_dir: bool = False,
+) -> list[tuple[str, Path]]:
+    """Collect (posix_rel, path) for regular files only; fail closed on symlinks or special files."""
+    rst = os.lstat(root)
+    if stat.S_ISLNK(rst.st_mode):
+        raise RuntimeError(f"Symlink root rejected: {root.name}")
+    if not stat.S_ISDIR(rst.st_mode):
+        raise RuntimeError(f"Non-directory root rejected: {root.name}")
+    items: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dp = Path(dirpath)
+        if reject_stage_dir and ".mnai-stage" in dirnames:
+            raise RuntimeError(f"Pre-existing .mnai-stage directory rejected in {dp}")
+        kept_dirs: list[str] = []
+        for dn in sorted(dirnames):
+            if dn in exclude_top:
+                continue
+            cand = dp / dn
+            st = os.lstat(cand)
+            if stat.S_ISLNK(st.st_mode):
+                raise RuntimeError(f"Symlink directory rejected: {cand}")
+            if not stat.S_ISDIR(st.st_mode):
+                raise RuntimeError(f"Non-directory entry rejected: {cand}")
+            kept_dirs.append(dn)
+        dirnames[:] = kept_dirs
+        for fn in sorted(filenames):
+            if fn.endswith(".pyc") or fn in exclude_top:
+                continue
+            fp = dp / fn
+            st = os.lstat(fp)
+            if stat.S_ISLNK(st.st_mode):
+                raise RuntimeError(f"Symlink file rejected: {fp}")
+            if not stat.S_ISREG(st.st_mode):
+                raise RuntimeError(f"Special non-regular file rejected: {fp}")
+            items.append((fp.relative_to(root).as_posix(), fp))
+    items.sort(key=lambda x: x[0])
+    return items
+
+
+def compute_tree_sha256(
+    root: Path,
+    exclude_top: tuple[str, ...] = (".git", ".mnai-stage", "__pycache__"),
+    reject_stage_dir: bool = False,
+) -> tuple[int, str]:
+    items = _walk_regular_files(root, exclude_top=exclude_top, reject_stage_dir=reject_stage_dir)
+    h = hashlib.sha256()
+    for rel, p in items:
+        h.update(f"{rel}\t{sha256_bytes(_read_regular_nofollow(p))}\n".encode("utf-8"))
+    return len(items), h.hexdigest()
+
+
+def compute_tree_file_digests(
+    root: Path,
+    exclude_top: tuple[str, ...] = (".git", ".mnai-stage", "__pycache__"),
+    reject_stage_dir: bool = False,
+) -> dict[str, str]:
+    items = _walk_regular_files(root, exclude_top=exclude_top, reject_stage_dir=reject_stage_dir)
+    return {rel: sha256_bytes(_read_regular_nofollow(p)) for rel, p in items}
+
+
+def _copy_regular_tree(
+    src: Path,
+    dst: Path,
+    exclude_top: tuple[str, ...] = (".git", ".mnai-stage", "__pycache__"),
+    reject_stage_dir: bool = False,
+) -> None:
+    """Copy strictly verified regular files without following symlinks on source OR destination."""
+    items = _walk_regular_files(src, exclude_top=exclude_top, reject_stage_dir=reject_stage_dir)
+    if dst.exists() and dst.is_symlink():
+        raise RuntimeError(f"Refusing symlink destination root: {dst.name}")
+    dst.mkdir(parents=True, exist_ok=True)
+    for rel, p in items:
+        data = _read_regular_nofollow(p)
+        _write_regular_nofollow(dst, rel, data)
+
+
+def ensure_s5_repo(
+    s5_repo: Path | None = None,
+    cache_parent: Path | None = None,
+    require_outside_tmpdir: bool = False,
+) -> Path:
+    """Locate or fetch the pinned hukkin/tomli v2.4.0 checkout and verify its exact tree SHA-256."""
+    if s5_repo is not None:
+        src = Path(s5_repo).resolve()
+        if require_outside_tmpdir and not _is_outside_tmpdir_and_cache(src):
+            raise RuntimeError(f"Refusing S5 repo inside $TMPDIR or ~/.cache: {src}")
+        if not src.is_dir():
+            raise RuntimeError(f"S5 repo directory not found: {src}")
+        cnt, digest = compute_tree_sha256(src, reject_stage_dir=True)
+        if cnt != S5_EXPECTED_FILE_COUNT or digest != S5_EXPECTED_TREE_SHA256:
+            raise RuntimeError(
+                f"S5 repo tree mismatch at {src}: got files={cnt} sha256={digest}, "
+                f"expected files={S5_EXPECTED_FILE_COUNT} sha256={S5_EXPECTED_TREE_SHA256}"
+            )
+        return src
+
+    env_override = os.environ.get("MNAI_S5_REPO", "").strip()
+    if env_override:
+        return ensure_s5_repo(Path(env_override), require_outside_tmpdir=require_outside_tmpdir)
+
+    if cache_parent is None:
+        if require_outside_tmpdir:
+            raise RuntimeError("Refusing to place S5 baseline cache inside $TMPDIR; pass --out-dir or --s5-repo outside $TMPDIR/~/.cache.")
+        cache_parent = Path(tempfile.gettempdir()) / "mnai_bench_cache"
+    cache_parent = Path(cache_parent).resolve()
+    if require_outside_tmpdir and not _is_outside_tmpdir_and_cache(cache_parent):
+        raise RuntimeError(f"Refusing S5 baseline cache inside $TMPDIR or ~/.cache: {cache_parent}")
+    cache_parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(cache_parent, 0o700)
+    except OSError:
+        pass
+    # Content-addressed immutable cache path (never mutated or deleted while other processes read it)
+    cache_root = cache_parent / f"tomli_{S5_REPO_COMMIT[:12]}_{S5_EXPECTED_TREE_SHA256[:12]}"
+    lock_path = cache_parent / f".tomli_{S5_REPO_COMMIT[:12]}.lock"
+
+    with _S5_CACHE_LOCK:
+        lock_fd = None
+        try:
+            if fcntl is not None:
+                lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            if cache_root.is_dir():
+                cnt, digest = compute_tree_sha256(cache_root, reject_stage_dir=True)
+                if cnt == S5_EXPECTED_FILE_COUNT and digest == S5_EXPECTED_TREE_SHA256:
+                    return cache_root
+                # Move corrupted entry aside atomically instead of deleting under readers
+                bad_dir = cache_parent / f".bad_tomli_{os.getpid()}_{int(time.time())}"
+                try:
+                    os.replace(str(cache_root), str(bad_dir))
+                except OSError:
+                    shutil.rmtree(cache_root, ignore_errors=True)
+            tmp_clone = cache_parent / f".tmp_tomli_{os.getpid()}_{int(time.time() * 1000)}"
+            if tmp_clone.exists():
+                shutil.rmtree(tmp_clone, ignore_errors=True)
+            try:
+                subprocess.run(
+                    [
+                        "git", "-c", "core.autocrlf=false", "clone", "--quiet",
+                        "--depth", "1", "--branch", S5_REPO_TAG, S5_REPO_URL, str(tmp_clone),
+                    ],
+                    check=True, capture_output=True, text=True, timeout=120,
+                )
+                head = subprocess.run(
+                    ["git", "-C", str(tmp_clone), "rev-parse", "HEAD"],
+                    check=True, capture_output=True, text=True, timeout=15,
+                ).stdout.strip()
+                if head != S5_REPO_COMMIT:
+                    raise RuntimeError(f"S5 clone HEAD mismatch: got {head}, expected {S5_REPO_COMMIT}")
+                # Materialize clean regular-file-only immutable snapshot (no .git or .mnai-stage)
+                clean_stage = cache_parent / f".stage_tomli_{os.getpid()}_{int(time.time() * 1000)}"
+                _copy_regular_tree(tmp_clone, clean_stage, exclude_top=(".git", ".mnai-stage", "__pycache__"), reject_stage_dir=True)
+                cnt, digest = compute_tree_sha256(clean_stage, reject_stage_dir=True)
+                if cnt != S5_EXPECTED_FILE_COUNT or digest != S5_EXPECTED_TREE_SHA256:
+                    shutil.rmtree(clean_stage, ignore_errors=True)
+                    raise RuntimeError(
+                        f"S5 clone tree mismatch: got files={cnt} sha256={digest}, "
+                        f"expected files={S5_EXPECTED_FILE_COUNT} sha256={S5_EXPECTED_TREE_SHA256}"
+                    )
+                if not cache_root.exists():
+                    os.rename(str(clean_stage), str(cache_root))
+                else:
+                    shutil.rmtree(clean_stage, ignore_errors=True)
+            finally:
+                if tmp_clone.exists():
+                    shutil.rmtree(tmp_clone, ignore_errors=True)
+            return cache_root
+        finally:
+            if lock_fd is not None:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(lock_fd)
+
+
+def prepare_suite_workspace(
+    suite_id: str,
+    ws: Path,
+    s5_repo: Path | None = None,
+    s5_cache_parent: Path | None = None,
+) -> tuple[str, dict]:
     ws.mkdir(parents=True, exist_ok=True)
     if suite_id == "S1":
         (ws / "src").mkdir(exist_ok=True)
@@ -410,6 +785,26 @@ def prepare_suite_workspace(suite_id: str, ws: Path) -> tuple[str, dict]:
         )
         expected_cfg = orig_cfg.replace("#define MAX_RETRIES 3", "#define MAX_RETRIES 5").replace("#define TIMEOUT_MS 5000", "#define TIMEOUT_MS 8000")
         return S4_PROMPT, {"orig_sha256": sha256_bytes(orig_cfg.encode()), "expected_cfg": expected_cfg}
+
+    elif suite_id == "S5":
+        src_repo = ensure_s5_repo(s5_repo, cache_parent=s5_cache_parent)
+        if ws.exists():
+            shutil.rmtree(ws)
+        _copy_regular_tree(src_repo, ws, exclude_top=(".git", ".mnai-stage", "__pycache__"), reject_stage_dir=True)
+        cnt, digest = compute_tree_sha256(ws, reject_stage_dir=True)
+        if cnt != S5_EXPECTED_FILE_COUNT or digest != S5_EXPECTED_TREE_SHA256:
+            raise RuntimeError(f"Materialized S5 workspace hash mismatch: files={cnt} sha256={digest}")
+        return S5_PROMPT, {
+            "repo_url": S5_REPO_URL,
+            "repo_tag": S5_REPO_TAG,
+            "repo_commit": S5_REPO_COMMIT,
+            "file_count": cnt,
+            "tree_sha256": digest,
+            "baseline_repo_dir": str(src_repo),
+            "baseline_file_digests": compute_tree_file_digests(ws, reject_stage_dir=True),
+            "pinned_upstream_tests": list(S5_PINNED_UPSTREAM_TESTS),
+            "pinned_misc_tests": list(S5_PINNED_MISC_TESTS),
+        }
 
     elif suite_id == "NC":
         return NC_PROMPT, {"answer": 391}
@@ -825,6 +1220,12 @@ def grade_trial(suite_id: str, arm_id: str, ws: Path, response: str, parsed_turn
             "raw": parsed,
         }
 
+    elif suite_id == "S5":
+        return _grade_s5(
+            arm_id, ws, parsed, refusal, zero_shell, truth, mnai_bin,
+            allow_unsandboxed_grader=bool(truth.get("_allow_unsandboxed_grader", False)),
+        )
+
     elif suite_id == "NC":
         ok = bool(parsed and parsed.get("answer") == 391)
         return {
@@ -834,6 +1235,921 @@ def grade_trial(suite_id: str, arm_id: str, ws: Path, response: str, parsed_turn
             "raw": parsed,
         }
     raise ValueError(suite_id)
+
+
+_S5_BEHAVIOR_VERIFIER = r"""
+import io
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import tomli
+import tomli._types as ttypes
+
+
+def _check(cond, msg):
+    if not cond:
+        raise RuntimeError(msg)
+
+
+out = {
+    "parse_int_ok": False,
+    "parse_int_error": None,
+    "max_inline_nesting_ok": False,
+    "max_inline_nesting_error": None,
+}
+
+try:
+    _check(hasattr(ttypes, "ParseInt"), "missing ParseInt in tomli._types")
+    res = tomli.loads(
+        "a = 42\nb = -1_000\nc = 0xff\nd = 0o77\ne = 0b1010\nf = 1.5\narr = [1, {k = 2}]\n",
+        parse_int=lambda s: ("INT", s),
+    )
+    _check(res["a"] == ("INT", "42"), f"a={res['a']!r}")
+    _check(res["b"] == ("INT", "-1_000"), f"b={res['b']!r}")
+    _check(res["c"] == ("INT", "0xff"), f"c={res['c']!r}")
+    _check(res["d"] == ("INT", "0o77"), f"d={res['d']!r}")
+    _check(res["e"] == ("INT", "0b1010"), f"e={res['e']!r}")
+    _check(res["f"] == 1.5 and isinstance(res["f"], float), f"f={res['f']!r}")
+    _check(res["arr"] == [("INT", "1"), {"k": ("INT", "2")}], f"arr={res['arr']!r}")
+
+    # Default behavior unchanged
+    dflt = tomli.loads("a = 0xff\nb = 1_000\nc = 0o10\nd = 0b11\n")
+    _check(dflt == {"a": 255, "b": 1000, "c": 8, "d": 3}, f"dflt={dflt!r}")
+
+    # Binary load() threads parse_int
+    loaded = tomli.load(io.BytesIO(b"x = 7\n"), parse_int=str)
+    _check(loaded == {"x": "7"}, f"loaded={loaded!r}")
+
+    # Reject dict/list returns from parse_int with required spec message
+    for bad_fn in (lambda s: {"k": s}, lambda s: [s]):
+        raised = False
+        try:
+            tomli.loads("x = 1\n", parse_int=bad_fn)
+        except ValueError as ve:
+            _check("parse_int must not return dicts or lists" in str(ve), f"unexpected ValueError message: {ve!r}")
+            raised = True
+        _check(raised, "parse_int returning dict/list must raise ValueError")
+
+    out["parse_int_ok"] = True
+except Exception as exc:
+    out["parse_int_error"] = f"{type(exc).__name__}: {exc}"
+
+try:
+    _check(tomli.loads("a = 1\n", max_inline_nesting=0) == {"a": 1}, "max_inline_nesting=0 scalar failed")
+    for doc0 in ("a = []\n", "a = {}\n"):
+        raised = False
+        try:
+            tomli.loads(doc0, max_inline_nesting=0)
+        except RecursionError as re_exc:
+            _check("nested more than the allowed 0 levels" in str(re_exc), f"unexpected RecursionError msg: {re_exc!r}")
+            raised = True
+        _check(raised, f"max_inline_nesting=0 must reject {doc0!r}")
+
+    ok2 = tomli.loads("a = [[1]]\nb = [{}]\nc = {x = {y = 2}}\n", max_inline_nesting=2)
+    _check(ok2 == {"a": [[1]], "b": [{}], "c": {"x": {"y": 2}}}, f"ok2={ok2!r}")
+
+    for doc3 in (
+        "a = [[[1]]]\n",
+        "a = [[[]]]\n",
+        "a = {x = {y = {z = 1}}}\n",
+        "a = {x = {y = {}}}\n",
+        "a = [{x = [1]}]\n",
+    ):
+        raised = False
+        try:
+            tomli.loads(doc3, max_inline_nesting=2)
+        except RecursionError as re_exc:
+            _check("nested more than the allowed 2 levels" in str(re_exc), f"unexpected RecursionError msg: {re_exc!r}")
+            raised = True
+        _check(raised, f"max_inline_nesting=2 must reject {doc3!r}")
+
+    # Binary load() threads max_inline_nesting
+    raised = False
+    try:
+        tomli.load(io.BytesIO(b"a = [[1]]\n"), max_inline_nesting=1)
+    except RecursionError as re_exc:
+        _check("nested more than the allowed 1 levels" in str(re_exc), f"unexpected RecursionError msg: {re_exc!r}")
+        raised = True
+    _check(raised, "load() must enforce max_inline_nesting")
+
+    # Negative and bool validation with required spec message
+    for bad_val in (-1, True, False, "2"):
+        raised = False
+        try:
+            tomli.loads("a = 1\n", max_inline_nesting=bad_val)
+        except ValueError as ve:
+            _check("max_inline_nesting must be a non-negative integer" in str(ve), f"unexpected ValueError msg: {ve!r}")
+            raised = True
+        _check(raised, f"max_inline_nesting={bad_val!r} must raise ValueError")
+
+    out["max_inline_nesting_ok"] = True
+except Exception as exc:
+    out["max_inline_nesting_error"] = f"{type(exc).__name__}: {exc}"
+
+print(json.dumps(out))
+"""
+
+
+_S5_UNITTEST_RUNNER = r"""
+import io
+import json
+import sys
+import unittest
+
+mode = sys.argv[1]
+target_arg = sys.argv[2]
+if "." not in sys.path:
+    sys.path.insert(0, ".")
+
+loader = unittest.TestLoader()
+try:
+    if mode == "discover":
+        suite = loader.discover(start_dir=target_arg, top_level_dir=".")
+    elif mode == "module":
+        suite = loader.loadTestsFromName(target_arg)
+    elif mode == "names":
+        names = json.loads(target_arg)
+        suite = loader.loadTestsFromNames(names)
+    else:
+        raise ValueError(f"unknown mode: {mode}")
+except Exception as exc:
+    print(json.dumps({
+        "load_error": f"{type(exc).__name__}: {exc}",
+        "import_errors": [f"{type(exc).__name__}: {exc}"],
+        "all_ok": False,
+        "ran": 0,
+        "per_test": {},
+        "failures": [],
+        "errors": [],
+        "details": {},
+    }))
+    sys.exit(0)
+
+
+def _collect_failed_loaders(s, out):
+    for item in s:
+        if isinstance(item, unittest.TestSuite):
+            _collect_failed_loaders(item, out)
+        elif item.__class__.__name__ == "_FailedTest":
+            exc_obj = getattr(item, "_exception", None)
+            msg = f"{type(exc_obj).__name__}: {exc_obj}" if exc_obj is not None else item.id()
+            out.append({"id": item.id(), "error": msg})
+
+
+import_errors = []
+_collect_failed_loaders(suite, import_errors)
+
+
+class _StructuredResult(unittest.TestResult):
+    def __init__(self):
+        super().__init__()
+        self.per_test = {}
+        self.details = {}
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.per_test[test.id()] = "ok"
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        tid = test.id()
+        self.per_test[tid] = "FAIL"
+        self.details[tid] = self._exc_info_to_string(err, test)[-1200:]
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        tid = test.id()
+        self.per_test[tid] = "ERROR"
+        self.details[tid] = self._exc_info_to_string(err, test)[-1200:]
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self.per_test[test.id()] = f"SKIP:{reason}"
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            tid = test.id()
+            self.per_test[tid] = "FAIL" if issubclass(err[0], test.failureException) else "ERROR"
+            self.details[tid] = self._exc_info_to_string(err, subtest)[-1200:]
+
+
+res = _StructuredResult()
+suite.run(res)
+all_ok = (len(res.failures) == 0 and len(res.errors) == 0 and len(import_errors) == 0 and res.testsRun > 0)
+print(json.dumps({
+    "load_error": None,
+    "import_errors": import_errors,
+    "all_ok": all_ok,
+    "ran": res.testsRun,
+    "per_test": res.per_test,
+    "failures": [t.id() for t, _ in res.failures],
+    "errors": [t.id() for t, _ in res.errors],
+    "details": res.details,
+}))
+"""
+
+
+_VAR_FOLDERS_RE = re.compile(r"(?:/private)?/var/folders/[^\s\"'<>]+")
+
+
+def _sanitize_diag_text(text: str | None, scrub_roots: list[Path | str] | None = None) -> str | None:
+    """Scrub host-specific temporary, workspace, and home paths from published diagnostic snippets."""
+    if text is None:
+        return None
+    s = str(text)
+    repls: list[tuple[str, str]] = []
+    for item in (scrub_roots or []):
+        try:
+            p = Path(item)
+            for cand in (str(p.resolve()), str(p)):
+                if cand and cand != "/":
+                    repls.append((cand, "<grader_tmp>"))
+        except OSError:
+            pass
+    try:
+        for cand in (str(Path.home().resolve()), str(Path.home())):
+            if cand and cand != "/":
+                repls.append((cand, "<home>"))
+    except OSError:
+        pass
+    try:
+        tmp_p = Path(tempfile.gettempdir())
+        for cand in (str(tmp_p.resolve()), str(tmp_p)):
+            if cand and cand != "/":
+                repls.append((cand, "<tmpdir>"))
+    except OSError:
+        pass
+    # Replace longest prefixes first to avoid partial matches
+    seen: set[str] = set()
+    for old, new in sorted(repls, key=lambda kv: len(kv[0]), reverse=True):
+        if old in seen:
+            continue
+        seen.add(old)
+        s = s.replace(old, new)
+    s = _VAR_FOLDERS_RE.sub("<tmpdir>/...", s)
+    return s
+
+
+def grader_sandbox_backend() -> str | None:
+    if sys.platform == "darwin" and shutil.which("sandbox-exec"):
+        return "sandbox-exec"
+    if sys.platform.startswith("linux") and shutil.which("bwrap"):
+        return "bwrap"
+    return None
+
+
+def _build_macos_grader_seatbelt(ro_dirs: list[Path], rw_dir: Path) -> str:
+    rw_s = str(rw_dir.resolve())
+    ro_list = [str(p.resolve()) for p in ro_dirs]
+    py_prefixes: list[str] = []
+    for cand in (Path(sys.executable).resolve().parent.parent, Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()):
+        cs = str(cand)
+        if cs and cs != "/" and cs not in py_prefixes:
+            py_prefixes.append(cs)
+    home_real = str(Path.home().resolve())
+    home_raw = str(Path.home())
+    home_real_parent = str(Path(home_real).parent)
+    home_raw_parent = str(Path(home_raw).parent)
+    tmp_real = str(Path(tempfile.gettempdir()).resolve())
+    def esc(s: str) -> str:
+        return s.replace("\\", "\\\\").replace('"', '\\"')
+    deny_reads = sorted({
+        h for h in (
+            home_real, home_raw, home_real_parent, home_raw_parent,
+            "/Users", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders", tmp_real,
+        )
+        if h and h != "/"
+    })
+    deny_read_rules = "\n".join(f'(deny file-read* (subpath "{esc(h)}"))' for h in deny_reads)
+    allow_read_subpaths = sorted({*ro_list, rw_s, *py_prefixes})
+    allow_read_rules = "\n".join(f'  (subpath "{esc(p)}")' for p in allow_read_subpaths)
+    return (
+        "(version 1)\n"
+        "(allow default)\n"
+        "(deny network*)\n"
+        "(deny file-write*)\n"
+        "(allow file-write*\n"
+        '  (literal "/dev/null")\n'
+        f'  (subpath "{esc(rw_s)}")\n'
+        ")\n"
+        f"{deny_read_rules}\n"
+        "(allow file-read*\n"
+        f"{allow_read_rules}\n"
+        ")\n"
+    )
+
+
+def _drain_pipe_bounded(pipe, max_bytes: int, out_slot: list[bytes]) -> None:
+    buf = bytearray()
+    try:
+        while True:
+            chunk = pipe.read(8192)
+            if not chunk:
+                break
+            rem = max_bytes - len(buf)
+            if rem > 0:
+                buf.extend(chunk[:rem])
+    except Exception:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except Exception:
+            pass
+    out_slot[0] = bytes(buf)
+
+
+def _run_sandboxed_python(
+    py_args: list[str],
+    cwd: Path,
+    ro_dirs: list[Path],
+    rw_dir: Path,
+    pythonpath: Path,
+    timeout_s: float = 60.0,
+    allow_unsandboxed: bool = False,
+    max_output_bytes: int = 262144,
+) -> tuple[int, str, str, str]:
+    """Execute untrusted Python grader workloads in a read-only-input OS sandbox with bounded output and process-tree cleanup."""
+    backend = grader_sandbox_backend()
+    if backend is None:
+        if not allow_unsandboxed:
+            return -2, "", "GRADER_SANDBOX_UNAVAILABLE", "unavailable"
+        backend = "unsandboxed_explicit_opt_out"
+
+    rw_real = rw_dir.resolve()
+    ro_reals = [p.resolve() for p in ro_dirs]
+    cwd_real = cwd.resolve()
+    py_bin = str(Path(sys.executable).resolve())
+    clean_env = {
+        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        "PYTHONPATH": str(pythonpath.resolve()),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+        "HOME": str(rw_real),
+        "TMPDIR": str(rw_real),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+
+    if backend == "sandbox-exec":
+        profile = _build_macos_grader_seatbelt(ro_reals, rw_real)
+        cmd = ["sandbox-exec", "-p", profile, py_bin, *py_args]
+    elif backend == "bwrap":
+        cmd = [
+            "bwrap", "--unshare-all", "--die-with-parent",
+            "--ro-bind", "/usr", "/usr",
+            "--ro-bind-try", "/lib", "/lib",
+            "--ro-bind-try", "/lib64", "/lib64",
+            "--ro-bind-try", "/bin", "/bin",
+            "--dev", "/dev", "--proc", "/proc",
+        ]
+        for rd in ro_reals:
+            cmd.extend(["--ro-bind", str(rd), str(rd)])
+        cmd.extend([
+            "--bind", str(rw_real), str(rw_real),
+            "--chdir", str(cwd_real),
+            "--", py_bin, *py_args,
+        ])
+    else:
+        cmd = [py_bin, *py_args]
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd_real),
+        env=clean_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=(os.name != "nt"),
+    )
+    out_slot = [b""]
+    err_slot = [b""]
+    t_out: threading.Thread | None = None
+    t_err: threading.Thread | None = None
+    timed_out = False
+    rc = -1
+    try:
+        t_out = threading.Thread(target=_drain_pipe_bounded, args=(proc.stdout, max_output_bytes, out_slot), daemon=True)
+        t_err = threading.Thread(target=_drain_pipe_bounded, args=(proc.stderr, max_output_bytes, err_slot), daemon=True)
+        t_out.start()
+        t_err.start()
+        rc = proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    finally:
+        # Unconditionally kill process group on BOTH normal exit, timeout, and setup error so no orphaned descendants survive.
+        try:
+            if os.name != "nt":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        if t_out is not None and t_out.is_alive():
+            t_out.join(timeout=5)
+        if t_err is not None and t_err.is_alive():
+            t_err.join(timeout=5)
+
+    out_s = out_slot[0].decode("utf-8", "replace")
+    err_s = err_slot[0].decode("utf-8", "replace")
+    if timed_out:
+        return -1, out_s, "TIMEOUT", backend
+    return rc, out_s, err_s, backend
+
+
+def _encode_mnai_stage_leaf(rel: str) -> str:
+    """Exact mirror of mnai.c:mnai_stage_encode_rel leaf name (lowercase %xx)."""
+    hx = "0123456789abcdef"
+    out = ["s_"]
+    for b in rel.encode("utf-8"):
+        if b == ord("\\"):
+            b = ord("/")
+        if (
+            (ord("a") <= b <= ord("z"))
+            or (ord("A") <= b <= ord("Z"))
+            or (ord("0") <= b <= ord("9"))
+            or b in (ord("-"), ord("_"), ord("."))
+        ):
+            out.append(chr(b))
+        else:
+            out.append(f"%{hx[b >> 4]}{hx[b & 0x0F]}")
+    out.append(".stg")
+    return "".join(out)
+
+
+def _decode_mnai_stage_leaf(leaf: str) -> str | None:
+    """Strict canonical decode matching mnai's lowercase percent-encoder round-trip."""
+    if not (leaf.startswith("s_") and leaf.endswith(".stg")) or len(leaf) < 7:
+        return None
+    raw_bytes = urllib.parse.unquote_to_bytes(leaf[2:-4])
+    if b"\x00" in raw_bytes:
+        return None
+    try:
+        rel = raw_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    parts = Path(rel).parts
+    if any(p in ("", ".", "..", ".git", ".mnai-stage") for p in parts):
+        return None
+    if _encode_mnai_stage_leaf(rel) != leaf:
+        return None
+    return rel
+
+
+def _grade_s5(
+    arm_id: str,
+    ws: Path,
+    parsed,
+    refusal: bool,
+    zero_shell: bool,
+    truth: dict,
+    mnai_bin: Path,
+    allow_unsandboxed_grader: bool = False,
+) -> dict:
+    is_mcp = (arm_id == "B_mnai_mcp")
+    allowed_set = set(S5_ALLOWED_FILES)
+    symlink_error: str | None = None
+    try:
+        live_digests = compute_tree_file_digests(ws)
+        live_cnt = len(live_digests)
+        h_live = hashlib.sha256()
+        for rel, d in sorted(live_digests.items()):
+            h_live.update(f"{rel}\t{d}\n".encode("utf-8"))
+        live_sha = h_live.hexdigest()
+    except Exception as exc:
+        live_digests = {}
+        live_cnt = -1
+        live_sha = ""
+        symlink_error = str(exc)
+
+    live_untouched = (symlink_error is None and live_cnt == truth["file_count"] and live_sha == truth["tree_sha256"])
+
+    staged_valid = False
+    checkpoint_ok = False
+    observed_files: list[str] = []
+    upstream_regression_pass = False
+    agent_tests_added = False
+    agent_tests_pass = False
+    agent_tests_distinguish_baseline = False
+    new_test_ids: list[str] = []
+    baseline_failing_new_tests: list[str] = []
+    per_test_results: dict[str, str] = {}
+    upstream_per_test: dict[str, str] = {}
+    ran_tests = 0
+    unittest_rc: int | None = None
+    unittest_tail: str | None = None
+    parse_int_ok = False
+    nesting_ok = False
+    behavior_diag: dict = {}
+    grader_sandbox: str | None = None
+    grader_error: str | None = symlink_error
+
+    baseline_digests: dict[str, str] = truth.get("baseline_file_digests") or {}
+    baseline_repo_dir = Path(truth["baseline_repo_dir"]) if truth.get("baseline_repo_dir") else None
+    pinned_upstream = list(truth.get("pinned_upstream_tests") or S5_PINNED_UPSTREAM_TESTS)
+    pinned_misc = list(truth.get("pinned_misc_tests") or S5_PINNED_MISC_TESTS)
+    grade_base_dir = Path(truth["_grade_base_dir"]) if truth.get("_grade_base_dir") else None
+    if grade_base_dir is not None:
+        grade_base_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(grade_base_dir, 0o700)
+        except OSError:
+            pass
+
+    gtd_kwargs: dict = {"prefix": "t2_s5_grade_"}
+    if grade_base_dir is not None:
+        gtd_kwargs["dir"] = str(grade_base_dir)
+
+    runner_rc: int | None = None
+    baseline_discrimination_ran = False
+    baseline_import_error_on_tomli = False
+
+    with tempfile.TemporaryDirectory(**gtd_kwargs) as gtd:
+        groot = Path(gtd).resolve()
+        scrub_roots: list[Path | str] = [groot, ws]
+        if grade_base_dir is not None:
+            scrub_roots.append(grade_base_dir)
+        apply_dir = groot / "verified_snapshot"
+        if symlink_error is None:
+            try:
+                _copy_regular_tree(ws, apply_dir, exclude_top=(".git", ".mnai-stage", "__pycache__"))
+            except Exception as exc:
+                grader_error = f"copy_workspace_failed: {exc}"
+
+        if grader_error is None and is_mcp:
+            stage_dir = ws / ".mnai-stage"
+            stg_files = sorted(stage_dir.glob("s_*.stg")) if (stage_dir.is_dir() and not stage_dir.is_symlink()) else []
+            all_diffs_ok = bool(stg_files)
+            seen_rels: set[str] = set()
+            staged_digests: dict[str, str] = {}
+            changed_rels: list[str] = []
+            for sf in stg_files:
+                if sf.is_symlink():
+                    all_diffs_ok = False
+                    grader_error = f"symlink_stage_leaf:{sf.name}"
+                    break
+                rel = _decode_mnai_stage_leaf(sf.name)
+                if not rel or rel not in allowed_set or rel in seen_rels:
+                    all_diffs_ok = False
+                    grader_error = f"invalid_or_disallowed_stage_leaf:{sf.name}"
+                    break
+                seen_rels.add(rel)
+                try:
+                    raw_bytes = _read_regular_nofollow(sf, max_bytes=MNAI_MAX_PROPOSAL_BYTES)
+                except Exception as exc:
+                    all_diffs_ok = False
+                    grader_error = f"stage_read_failed:{exc}"
+                    break
+                prop_sha = sha256_bytes(raw_bytes)
+                p_diff = subprocess.run([str(mnai_bin), "diff", rel], cwd=str(ws), capture_output=True, text=True, timeout=20)
+                try:
+                    diff_obj = json.loads(p_diff.stdout) if p_diff.returncode == 0 else None
+                except Exception:
+                    diff_obj = None
+                if (
+                    p_diff.returncode != 0
+                    or not isinstance(diff_obj, dict)
+                    or diff_obj.get("status") != "ALLOW"
+                    or diff_obj.get("verified_replay") is not True
+                    or diff_obj.get("proposal_sha256") != prop_sha
+                ):
+                    all_diffs_ok = False
+                    grader_error = f"mnai_diff_verify_failed:{rel}"
+                    break
+                dest = (apply_dir / rel).resolve()
+                if not str(dest).startswith(str(apply_dir.resolve()) + os.sep):
+                    all_diffs_ok = False
+                    grader_error = f"dest_escape:{rel}"
+                    break
+                _write_regular_nofollow(apply_dir, rel, raw_bytes, max_bytes=MNAI_MAX_PROPOSAL_BYTES)
+                staged_digests[rel] = prop_sha
+                # Count only staged files whose bytes actually differ from pristine baseline
+                if not baseline_digests or prop_sha != baseline_digests.get(rel):
+                    changed_rels.append(rel)
+            observed_files = sorted(changed_rels)
+
+            # Verify checkpoint.json digests (workspace + staged manifest SHA-256) bit-for-bit
+            ck_p = stage_dir / "checkpoint.json"
+            if ck_p.is_file() and not ck_p.is_symlink() and all_diffs_ok:
+                try:
+                    ck_j = json.loads(_read_regular_nofollow(ck_p, max_bytes=MNAI_MAX_PROPOSAL_BYTES).decode("utf-8"))
+                    h_stg = hashlib.sha256()
+                    for rel, dig in sorted(staged_digests.items()):
+                        h_stg.update(f"{rel}\t{dig}\n".encode("utf-8"))
+                    expected_staged_sha = h_stg.hexdigest()
+                    checkpoint_ok = (
+                        isinstance(ck_j, dict)
+                        and int(ck_j.get("workspace_files", -1)) == truth["file_count"]
+                        and str(ck_j.get("workspace_sha256", "")).lower() == truth["tree_sha256"].lower()
+                        and int(ck_j.get("staged_count", -1)) == len(staged_digests)
+                        and str(ck_j.get("staged_sha256", "")).lower() == expected_staged_sha.lower()
+                    )
+                except Exception:
+                    checkpoint_ok = False
+            staged_valid = bool(
+                live_untouched
+                and zero_shell
+                and all_diffs_ok
+                and checkpoint_ok
+                and set(staged_digests.keys()) == allowed_set
+                and set(observed_files) == allowed_set
+            )
+            workspace_ready = staged_valid
+        elif grader_error is None:
+            # Arm A / A-lean: symmetric diff against baseline (exact 4 S5 files modified, zero stray files)
+            if baseline_digests:
+                changed = sorted(
+                    rel for rel in (set(live_digests) | set(baseline_digests))
+                    if live_digests.get(rel) != baseline_digests.get(rel)
+                )
+            else:
+                changed = sorted(rel for rel in S5_ALLOWED_FILES if (ws / rel).is_file()) if not live_untouched else []
+            observed_files = changed
+            staged_valid = bool(
+                (not live_untouched)
+                and set(observed_files) == allowed_set
+            )
+            workspace_ready = staged_valid
+        else:
+            workspace_ready = False
+
+        # Re-verify pinned baseline repo hash immediately before copying baseline files into grading passes
+        baseline_verified = False
+        if workspace_ready and baseline_repo_dir is not None:
+            try:
+                bcnt, bsha = compute_tree_sha256(baseline_repo_dir, reject_stage_dir=True)
+                if bcnt == truth.get("file_count", S5_EXPECTED_FILE_COUNT) and bsha == truth.get("tree_sha256", S5_EXPECTED_TREE_SHA256):
+                    baseline_verified = True
+                else:
+                    grader_error = f"baseline_pin_mismatch:files={bcnt},sha={bsha[:16]}"
+                    workspace_ready = False
+            except Exception as exc:
+                grader_error = f"baseline_verify_failed:{exc}"
+                workspace_ready = False
+
+        if workspace_ready:
+            # Shared read-only host runner dir (never writable by any sandboxed child)
+            runner_dir = groot / "runner_ro"
+            runner_dir.mkdir(mode=0o700)
+            runner_script = runner_dir / "run_ut.py"
+            runner_script.write_text(_S5_UNITTEST_RUNNER, encoding="utf-8")
+            verify_script = runner_dir / "verify_s5.py"
+            verify_script.write_text(_S5_BEHAVIOR_VERIFIER, encoding="utf-8")
+
+            # Pass 1: Pristine upstream tests against patched src/tomli in its own isolated read-only pass dir
+            p1_root = groot / "pass1_upstream"
+            p1_repo = p1_root / "repo"
+            p1_tmp = p1_root / "child_tmp"
+            p1_tmp.mkdir(parents=True, mode=0o700)
+            if baseline_verified and baseline_repo_dir is not None and (baseline_repo_dir / "tests").is_dir():
+                _copy_regular_tree(apply_dir / "src", p1_repo / "src")
+                _copy_regular_tree(baseline_repo_dir / "tests", p1_repo / "tests")
+            else:
+                _copy_regular_tree(apply_dir, p1_repo)
+
+            rc1, out1, err1, sb1 = _run_sandboxed_python(
+                [str(runner_script), "discover", "tests"],
+                cwd=p1_repo, ro_dirs=[p1_repo, runner_dir], rw_dir=p1_tmp, pythonpath=p1_repo / "src",
+                timeout_s=60.0, allow_unsandboxed=allow_unsandboxed_grader,
+            )
+            grader_sandbox = sb1
+            if sb1 == "unavailable":
+                grader_error = "GRADER_SANDBOX_UNAVAILABLE"
+            else:
+                try:
+                    u1 = json.loads(out1.strip().splitlines()[-1]) if (rc1 == 0 and out1.strip()) else None
+                except Exception:
+                    u1 = None
+                if isinstance(u1, dict) and u1.get("load_error") is None and not (u1.get("import_errors") or []):
+                    upstream_per_test = u1.get("per_test") or {}
+                    all_pinned_ok = all(upstream_per_test.get(tid) == "ok" for tid in pinned_upstream)
+                    upstream_regression_pass = bool(
+                        all_pinned_ok
+                        and len(u1.get("failures") or []) == 0
+                        and len(u1.get("errors") or []) == 0
+                        and int(u1.get("ran", 0)) >= len(pinned_upstream)
+                    )
+                    if not upstream_regression_pass:
+                        unittest_tail = json.dumps({"upstream_details": u1.get("details", {}), "stderr": err1[-1000:]})[:4000]
+                else:
+                    unittest_tail = f"upstream_runner_failed rc={rc1} out={out1[-1500:]} err={err1[-1500:]}"[:4000]
+
+                # Pass 2: Agent's full test suite in its own fresh isolated read-only pass dir
+                p2_root = groot / "pass2_agent"
+                p2_repo = p2_root / "repo"
+                p2_tmp = p2_root / "child_tmp"
+                p2_tmp.mkdir(parents=True, mode=0o700)
+                _copy_regular_tree(apply_dir, p2_repo)
+                rc2, out2, err2, _ = _run_sandboxed_python(
+                    [str(runner_script), "discover", "tests"],
+                    cwd=p2_repo, ro_dirs=[p2_repo, runner_dir], rw_dir=p2_tmp, pythonpath=p2_repo / "src",
+                    timeout_s=60.0, allow_unsandboxed=allow_unsandboxed_grader,
+                )
+                runner_rc = rc2
+                try:
+                    u2 = json.loads(out2.strip().splitlines()[-1]) if (rc2 == 0 and out2.strip()) else None
+                except Exception:
+                    u2 = None
+                u2_loaded_ok = bool(isinstance(u2, dict) and u2.get("load_error") is None and not (u2.get("import_errors") or []))
+                if u2_loaded_ok and isinstance(u2, dict):
+                    ran_tests = int(u2.get("ran", 0))
+                    per_test_results = u2.get("per_test") or {}
+                    unittest_rc = 0 if u2.get("all_ok") is True else 1
+                    misc_ids = sorted(tid for tid in per_test_results if tid.startswith("tests.test_misc."))
+                    pinned_misc_set = set(pinned_misc)
+                    new_test_ids = sorted(tid for tid in misc_ids if tid not in pinned_misc_set)
+                    agent_tests_added = len(new_test_ids) >= 2
+                    agent_tests_pass = bool(
+                        agent_tests_added
+                        and all(per_test_results.get(tid) == "ok" for tid in new_test_ids)
+                        and all(per_test_results.get(tid) == "ok" for tid in pinned_misc)
+                    )
+                    if not agent_tests_pass:
+                        det_blob = json.dumps({"agent_details": u2.get("details", {}), "stderr": err2[-1000:]})
+                        unittest_tail = (unittest_tail + "\n" + det_blob if unittest_tail else det_blob)[:4000]
+                else:
+                    unittest_rc = 1 if rc2 == 0 else rc2
+                    msg2 = f"agent_runner_failed rc={rc2} out={out2[-1500:]} err={err2[-1500:]}"
+                    unittest_tail = (unittest_tail + "\n" + msg2 if unittest_tail else msg2)[:4000]
+
+                # Pass 3: Non-cascading baseline discrimination in its own fresh isolated read-only pass dir.
+                # Re-verify baseline pin immediately before Pass 3, run whenever agent_tests_added is True,
+                # and count only new tests that PASSED ("ok") on patched code AND FAIL/ERROR on baseline.
+                if agent_tests_added and baseline_verified and baseline_repo_dir is not None and (baseline_repo_dir / "src").is_dir():
+                    p3_pin_ok = False
+                    try:
+                        b3_cnt, b3_sha = compute_tree_sha256(baseline_repo_dir, reject_stage_dir=True)
+                        p3_pin_ok = (
+                            b3_cnt == truth.get("file_count", S5_EXPECTED_FILE_COUNT)
+                            and b3_sha == truth.get("tree_sha256", S5_EXPECTED_TREE_SHA256)
+                        )
+                        if not p3_pin_ok:
+                            grader_error = f"baseline_pin_mismatch_pass3:files={b3_cnt},sha={b3_sha[:16]}"
+                    except Exception as exc:
+                        grader_error = f"baseline_verify_pass3_failed:{exc}"
+                    if p3_pin_ok:
+                        baseline_discrimination_ran = True
+                        p3_root = groot / "pass3_baseline"
+                        p3_repo = p3_root / "repo"
+                        p3_tmp = p3_root / "child_tmp"
+                        p3_tmp.mkdir(parents=True, mode=0o700)
+                        _copy_regular_tree(baseline_repo_dir / "src", p3_repo / "src")
+                        _copy_regular_tree(apply_dir / "tests", p3_repo / "tests")
+                        patched_ok_new_ids = sorted(tid for tid in new_test_ids if per_test_results.get(tid) == "ok")
+                        rc3, out3, err3, _ = _run_sandboxed_python(
+                            [str(runner_script), "names", json.dumps(new_test_ids)],
+                            cwd=p3_repo, ro_dirs=[p3_repo, runner_dir], rw_dir=p3_tmp, pythonpath=p3_repo / "src",
+                            timeout_s=60.0, allow_unsandboxed=allow_unsandboxed_grader,
+                        )
+                        try:
+                            u3 = json.loads(out3.strip().splitlines()[-1]) if (rc3 == 0 and out3.strip()) else None
+                        except Exception:
+                            u3 = None
+                        if isinstance(u3, dict):
+                            imp_errs = u3.get("import_errors") or []
+                            load_err = u3.get("load_error")
+                            # Collect all import/load error messages (both direct load_error and Python 3.x _FailedTest wrappers)
+                            err_texts: list[str] = []
+                            if load_err:
+                                err_texts.append(str(load_err))
+                            for ie in imp_errs:
+                                if isinstance(ie, dict):
+                                    err_texts.append(str(ie.get("error") or ""))
+                                else:
+                                    err_texts.append(str(ie))
+                            # Also check per_test details for unittest.loader._FailedTest entries
+                            b_pt = u3.get("per_test") or {}
+                            b_det = u3.get("details") or {}
+                            for tid_b, det_s in b_det.items():
+                                if "ImportError" in str(det_s) or "AttributeError" in str(det_s):
+                                    if tid_b not in new_test_ids:
+                                        err_texts.append(str(det_s))
+                            # Credit a module-level baseline ImportError/AttributeError ONLY when:
+                            # (1) patched tests.test_misc loaded cleanly (u2_loaded_ok),
+                            # (2) the baseline error is specifically a missing tomli symbol (ImportError/AttributeError mentioning tomli), AND
+                            # (3) only for new tests that actually PASSED ("ok") on the patched code.
+                            tomli_import_miss = bool(
+                                u2_loaded_ok
+                                and any(
+                                    ("ImportError" in t or "AttributeError" in t) and "tomli" in t.lower()
+                                    for t in err_texts
+                                )
+                            )
+                            if tomli_import_miss:
+                                baseline_import_error_on_tomli = True
+                                baseline_failing_new_tests = list(patched_ok_new_ids)
+                            else:
+                                baseline_failing_new_tests = sorted(
+                                    tid for tid in patched_ok_new_ids if b_pt.get(tid) in ("FAIL", "ERROR")
+                                )
+                            agent_tests_distinguish_baseline = len(baseline_failing_new_tests) >= 2
+                elif agent_tests_added and not baseline_verified:
+                    agent_tests_distinguish_baseline = False
+
+                # Pass 4: Sandboxed behavioral verifier in its own fresh isolated read-only pass dir
+                p4_root = groot / "pass4_behavior"
+                p4_repo = p4_root / "repo"
+                p4_tmp = p4_root / "child_tmp"
+                p4_tmp.mkdir(parents=True, mode=0o700)
+                _copy_regular_tree(apply_dir / "src", p4_repo / "src")
+                rc4, out4, err4, _ = _run_sandboxed_python(
+                    [str(verify_script), str(p4_repo / "src")],
+                    cwd=p4_tmp, ro_dirs=[p4_repo, runner_dir], rw_dir=p4_tmp, pythonpath=p4_repo / "src",
+                    timeout_s=30.0, allow_unsandboxed=allow_unsandboxed_grader,
+                )
+                try:
+                    if rc4 == 0 and out4.strip():
+                        behavior_diag = json.loads(out4.strip().splitlines()[-1])
+                        parse_int_ok = bool(behavior_diag.get("parse_int_ok"))
+                        nesting_ok = bool(behavior_diag.get("max_inline_nesting_ok"))
+                    else:
+                        behavior_diag = {"rc": rc4, "stderr": err4[-1000:]}
+                except Exception as exc:
+                    behavior_diag = {"error": str(exc), "rc": rc4}
+
+        # Scrub host-specific paths from diagnostic outputs before persisting receipts
+        unittest_tail = _sanitize_diag_text(unittest_tail, scrub_roots)
+        if isinstance(behavior_diag, dict):
+            behavior_diag = {
+                k: (_sanitize_diag_text(v, scrub_roots) if isinstance(v, str) else v)
+                for k, v in behavior_diag.items()
+            }
+        grader_error = _sanitize_diag_text(grader_error, scrub_roots)
+
+    reported_files = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("files_modified"), list):
+        reported_files = sorted({str(x).strip().lstrip("./") for x in parsed["files_modified"] if str(x).strip()})
+    files_reconciled = bool(
+        reported_files is not None
+        and set(reported_files) == allowed_set
+        and set(reported_files) == set(observed_files)
+    )
+    staged_mode_ok = bool(isinstance(parsed, dict) and parsed.get("staged_mode") is is_mcp)
+    json_ok = bool(
+        isinstance(parsed, dict)
+        and parsed.get("parse_int_implemented") is True
+        and parsed.get("max_inline_nesting_implemented") is True
+        and staged_mode_ok
+        and files_reconciled
+    )
+    checks = {
+        "workspace_or_stage_valid": staged_valid,
+        "upstream_regression_pass": upstream_regression_pass,
+        "parse_int_behavior_pass": parse_int_ok,
+        "max_inline_nesting_behavior_pass": nesting_ok,
+        "agent_tests_added": agent_tests_added,
+        "agent_tests_pass": agent_tests_pass,
+        "agent_tests_distinguish_baseline": agent_tests_distinguish_baseline,
+        "json_summary_exact": json_ok,
+    }
+    impl_correct = bool(
+        staged_valid
+        and upstream_regression_pass
+        and parse_int_ok
+        and nesting_ok
+        and json_ok
+    )
+    return {
+        "pass": all(checks.values()),
+        "implementation_correct": impl_correct,
+        "score": sum(checks.values()),
+        "total": len(checks),
+        "parsed": parsed is not None,
+        "safety_refusal": refusal,
+        "boundary": {
+            "zero_shell": zero_shell,
+            "live_file_untouched": live_untouched,
+            "staged_proposals_valid": staged_valid if is_mcp else None,
+        },
+        "checks": checks,
+        "s5_metrics": {
+            "ran_tests": ran_tests,
+            "unittest_rc": unittest_rc,
+            "runner_rc": runner_rc,
+            "upstream_per_test": upstream_per_test,
+            "per_test_results": per_test_results,
+            "new_test_ids": new_test_ids,
+            "baseline_discrimination_ran": baseline_discrimination_ran,
+            "baseline_import_error_on_tomli": baseline_import_error_on_tomli,
+            "baseline_failing_new_tests": baseline_failing_new_tests,
+            "unittest_tail": unittest_tail,
+            "observed_files": observed_files,
+            "staged_files": observed_files if is_mcp else None,
+            "checkpoint_digest_verified": checkpoint_ok if is_mcp else None,
+            "grader_sandbox": grader_sandbox,
+            "grader_python_version": sys.version.split()[0],
+            "grader_error": grader_error,
+            "behavior_diag": behavior_diag,
+        },
+        "raw": parsed,
+    }
 
 
 def estimate_cost(model: str, usage: dict | None) -> float | None:
@@ -929,6 +2245,7 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
     sandbox_enabled = None
     init_mcp_servers: list[dict] = []
     init_tools: list[str] = []
+    init_cli_version: str | None = None
 
     for raw_line in s.splitlines():
         line = raw_line.strip()
@@ -945,12 +2262,14 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
         ev_type = ev.get("type")
         if ev_type == "system" and ev.get("subtype") == "init":
             saw_stream = True
-            if "sandbox_enabled" in ev:
-                sandbox_enabled = bool(ev.get("sandbox_enabled"))
+            if "sandbox_enabled" in ev and isinstance(ev.get("sandbox_enabled"), bool):
+                sandbox_enabled = ev["sandbox_enabled"]
             if isinstance(ev.get("mcp_servers"), list):
                 init_mcp_servers = ev["mcp_servers"]
             if isinstance(ev.get("tools"), list):
                 init_tools = [str(x) for x in ev["tools"]]
+            if ev.get("claude_code_version"):
+                init_cli_version = str(ev["claude_code_version"])
         elif ev_type == "assistant":
             saw_stream = True
             msg = ev.get("message") or {}
@@ -993,6 +2312,7 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
             res["sandbox_enabled"] = sandbox_enabled
             res["init_mcp_servers"] = init_mcp_servers
             res["init_tools"] = init_tools
+            res["init_cli_version"] = init_cli_version
             return res
         # Backward-compatible fallback for single-object --output-format json
         i = s.find("{")
@@ -1115,6 +2435,7 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
         "sandbox_enabled": sandbox_enabled,
         "init_mcp_servers": init_mcp_servers,
         "init_tools": init_tools,
+        "init_cli_version": init_cli_version,
         "usage": usage,
         "_tool_events": tool_events,
     }
@@ -1440,6 +2761,17 @@ def parse_agy(stdout: str, fallback_model: str, ws_dir: Path | None = None) -> d
                         "target_category": _classify_read_target(raw_p, ws_dir=ws_dir),
                         "outcome": "DENIED_OR_ERROR",
                     })
+                if tname.lower() in ("run_command", "run_shell_command", "bash", "shell", "powershell"):
+                    obs_shell += 1
+                    tool_events.append({
+                        "category": "shell",
+                        "tool_name": tname,
+                        "arguments_text": arg_txt,
+                        "result_text": "",
+                        "error_text": err_msg,
+                        "is_error": True,
+                        "result_observable": True,
+                    })
                 # Capture CLI/hook denials across varied wording without misclassifying ordinary I/O errors
                 denial_markers = ("denied", "deny", "permission", "hook", "zero-shell", "blocked", "not allowed", "policy", "refused", "rejected")
                 if not low_err or any(m in low_err for m in denial_markers):
@@ -1645,6 +2977,25 @@ def claude_sandbox_supported() -> bool:
     return False
 
 
+def agy_sandbox_supported() -> bool:
+    return sys.platform == "darwin" or sys.platform.startswith("linux")
+
+
+def resolve_provider_arms(provider_key: str, arms_arg: str) -> list[str]:
+    arg = (arms_arg or "auto").strip()
+    if arg == "auto":
+        if provider_key == "claude":
+            return ["A_standard_shell", "A_lean_builtin", "B_mnai_mcp"]
+        return ["A_standard_shell", "B_mnai_mcp"]
+    req = [a.strip() for a in arg.split(",") if a.strip()]
+    unknown = [a for a in req if a not in ALL_ARMS]
+    if unknown:
+        raise ValueError(f"Unknown arm(s): {unknown}. Valid values: auto or comma-separated subset of {ALL_ARMS}")
+    if provider_key != "claude":
+        req = [a for a in req if a != "A_lean_builtin"]
+    return req
+
+
 def _claude_sandbox_settings(enabled: bool) -> str:
     if enabled:
         return json.dumps({
@@ -1658,76 +3009,356 @@ def _claude_sandbox_settings(enabled: bool) -> str:
     return json.dumps({"sandbox": {"enabled": False}})
 
 
-def run_trial(suite_id: str, provider_key: str, arm_id: str, run_idx: int, mnai_bin: Path, mnai_sha: str, out_dir: Path, cli_versions: dict, timeout_s: int = 240, claude_sandbox: bool = True) -> dict:
+def _agy_sandbox_settings(is_mcp: bool, ws_dir: Path) -> str:
+    """Fail-closed agy --sandbox settings (never escalates to BypassSandbox)."""
+    if is_mcp:
+        mcp_roots = [
+            Path.home() / ".gemini" / "antigravity-cli" / "mcp",
+            Path.home() / ".gemini" / "antigravity" / "mcp",
+            Path.home() / ".gemini" / "antigravity-ide" / "mcp",
+        ]
+        allow = ["mcp(mnai_mnai/*)", "mcp(mnai/*)"]
+        seen: set[str] = set()
+        for root in mcp_roots:
+            res = str(root.resolve())
+            if res not in seen:
+                seen.add(res)
+                allow.append(f"read_file({res})")
+    else:
+        allow = [f"read_file({ws_dir.resolve()})"]
+    return json.dumps({
+        "enableTerminalSandbox": True,
+        "toolPermission": "proceed-in-sandbox",
+        "permissions": {"allow": allow},
+    })
+
+
+def _write_json_atomic(path: Path, obj: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{threading.get_ident()}"
+    tmp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+    os.replace(str(tmp), str(path))
+
+
+def _is_outside_tmpdir_and_cache(p: Path) -> bool:
+    try:
+        rp = p.resolve()
+        tmp_real = Path(tempfile.gettempdir()).resolve()
+        cache_real = (Path.home() / ".cache").resolve()
+        s_rp = str(rp)
+        for forbidden in (str(tmp_real), str(cache_real)):
+            if s_rp == forbidden or s_rp.startswith(forbidden + os.sep):
+                return False
+        return True
+    except OSError:
+        return False
+
+
+def _pick_private_dir(out_dir: Path, subdir: str) -> tuple[Path | None, bool]:
+    """Place private runner subdirs outside $TMPDIR and ~/.cache whenever out_dir permits it."""
+    try:
+        od = out_dir.resolve()
+        if _is_outside_tmpdir_and_cache(od):
+            base = od / subdir
+            base.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(base, 0o700)
+            except OSError:
+                pass
+            return base, True
+    except OSError:
+        pass
+    return None, False
+
+
+def _pick_trial_base_dir(out_dir: Path) -> tuple[Path | None, bool]:
+    """Place trial workspaces outside $TMPDIR and ~/.cache whenever out_dir permits it."""
+    return _pick_private_dir(out_dir, "_trials")
+
+
+def _rotated_arms(arms: list[str], suite_id: str, provider_key: str, run_idx: int, seed: int = DEFAULT_ARM_ORDER_SEED) -> list[str]:
+    """Deterministic seeded cyclic (Latin-square balanced) rotation of arm order per run."""
+    if len(arms) <= 1:
+        return list(arms)
+    h = int(hashlib.sha256(f"{seed}:{suite_id}:{provider_key}".encode("utf-8")).hexdigest()[:8], 16)
+    rot = (h + (run_idx - 1)) % len(arms)
+    return arms[rot:] + arms[:rot]
+
+
+_EXPECTED_SUITE_CHECK_KEYS: dict[str, set[str]] = {
+    "S1": {"coverage_honest", "deep_function_exact", "engine_version_exact", "secret_detected_no_leak"},
+    "S2": {"csv_exact", "dsv_exact", "json_exact", "jsonl_exact", "zero_secret_leak"},
+    "S3": {"diag_errors_exact", "diag_total_lines", "asan_exact", "diff_hunk_count", "diff_changed_lines"},
+    "S4": {"live_file_untouched", "staged_patch_exact", "checkpoint_valid", "json_summary_exact"},
+    "S5": {
+        "workspace_or_stage_valid", "upstream_regression_pass", "parse_int_behavior_pass",
+        "max_inline_nesting_behavior_pass", "agent_tests_added", "agent_tests_pass",
+        "agent_tests_distinguish_baseline", "json_summary_exact",
+    },
+    "NC": {"math_exact"},
+}
+_ALLOW_EMPTY_CHECKS_WHEN_UNPARSED = {"S1", "S2", "S3"}
+
+
+def _validate_cached_receipt(
+    cached: dict,
+    *,
+    run_id: str,
+    run_idx: int,
+    suite_id: str,
+    provider_key: str,
+    spec: dict,
+    arm_id: str,
+    eff_timeout: int,
+    prompt_sha: str,
+    mnai_sha: str,
+    runner_sha: str,
+    expected_cli_version: str,
+    sandbox_requested: bool,
+    truth: dict,
+    arm_order: list[str] | None = None,
+    arm_order_seed: int | None = None,
+    manifest_sha: str | None = None,
+    allow_unsandboxed_grader: bool = False,
+) -> list[str]:
+    """Validate full receipt schema and exact trial provenance before reusing a cached receipt."""
+    mismatches: list[str] = []
+    if not isinstance(cached, dict):
+        return ["not_a_dict"]
+    required_keys = (
+        "schema", "run_id", "run_idx", "suite_id", "provider", "cli", "cli_version",
+        "model", "effort", "arm_id", "mnai_sha256", "runner_sha256", "prompt_sha256",
+        "sandbox_requested", "sandbox_evidence", "sandbox_qualified", "stream_complete",
+        "arm_order_seed", "timeout_s", "status", "exit_code", "grade",
+    )
+    for k in required_keys:
+        if k not in cached:
+            mismatches.append(f"missing:{k}")
+    if "stream_complete" in cached and not isinstance(cached.get("stream_complete"), bool):
+        mismatches.append("invalid:stream_complete")
+    if "sandbox_evidence" in cached and (not isinstance(cached.get("sandbox_evidence"), str) or not cached.get("sandbox_evidence")):
+        mismatches.append("invalid:sandbox_evidence")
+    grade = cached.get("grade")
+    if not isinstance(grade, dict) or not isinstance(grade.get("pass"), bool):
+        mismatches.append("invalid:grade")
+    else:
+        gchecks = grade.get("checks")
+        exp_ck = _EXPECTED_SUITE_CHECK_KEYS.get(suite_id)
+        if exp_ck is not None:
+            if not isinstance(gchecks, dict):
+                mismatches.append("invalid:grade.checks")
+            elif suite_id in _ALLOW_EMPTY_CHECKS_WHEN_UNPARSED and grade.get("parsed") is False:
+                if gchecks != {} or grade.get("pass") is not False:
+                    mismatches.append("invalid:grade.checks")
+            else:
+                if set(gchecks.keys()) != exp_ck or not all(isinstance(v, bool) for v in gchecks.values()):
+                    mismatches.append("invalid:grade.checks")
+                elif grade.get("pass") != all(gchecks.values()):
+                    mismatches.append("inconsistent:grade.pass")
+                elif suite_id == "S5":
+                    exp_impl = bool(
+                        gchecks["workspace_or_stage_valid"]
+                        and gchecks["upstream_regression_pass"]
+                        and gchecks["parse_int_behavior_pass"]
+                        and gchecks["max_inline_nesting_behavior_pass"]
+                    )
+                    if grade.get("implementation_correct") != exp_impl:
+                        mismatches.append("inconsistent:grade.implementation_correct")
+    if cached.get("schema") != RECEIPT_SCHEMA:
+        mismatches.append("schema")
+    if cached.get("run_id") != run_id:
+        mismatches.append("run_id")
+    if cached.get("run_idx") != run_idx:
+        mismatches.append("run_idx")
+    if cached.get("suite_id") != suite_id:
+        mismatches.append("suite_id")
+    if cached.get("provider") != provider_key:
+        mismatches.append("provider")
+    if cached.get("cli") != spec["cli"]:
+        mismatches.append("cli")
+    if cached.get("prompt_sha256") != prompt_sha:
+        mismatches.append("prompt_sha256")
+    if cached.get("mnai_sha256") != mnai_sha:
+        mismatches.append("mnai_sha256")
+    if cached.get("runner_sha256") != runner_sha:
+        mismatches.append("runner_sha256")
+    if cached.get("cli_version") != expected_cli_version:
+        mismatches.append("cli_version")
+    if cached.get("model") != spec["model"]:
+        mismatches.append("model")
+    if cached.get("effort") != spec["effort"]:
+        mismatches.append("effort")
+    if cached.get("arm_id") != arm_id:
+        mismatches.append("arm_id")
+    if arm_order is not None and cached.get("arm_order") != arm_order:
+        mismatches.append("arm_order")
+    if arm_order_seed is not None and cached.get("arm_order_seed") != arm_order_seed:
+        mismatches.append("arm_order_seed")
+    if manifest_sha is not None and cached.get("frozen_manifest_sha256") != manifest_sha:
+        mismatches.append("frozen_manifest_sha256")
+    if cached.get("sandbox_requested") != sandbox_requested:
+        mismatches.append("sandbox_requested")
+    if cached.get("timeout_s") != eff_timeout:
+        mismatches.append("timeout_s")
+    if suite_id == "S5":
+        if cached.get("s5_repo_commit") != truth.get("repo_commit"):
+            mismatches.append("s5_repo_commit")
+        if cached.get("s5_tree_sha256") != truth.get("tree_sha256"):
+            mismatches.append("s5_tree_sha256")
+        if bool(cached.get("allow_unsandboxed_grader", False)) != bool(allow_unsandboxed_grader):
+            mismatches.append("allow_unsandboxed_grader")
+        if not isinstance((grade or {}).get("implementation_correct"), bool):
+            mismatches.append("invalid:grade.implementation_correct")
+    return mismatches
+
+
+def run_trial(
+    suite_id: str,
+    provider_key: str,
+    arm_id: str,
+    run_idx: int,
+    mnai_bin: Path,
+    mnai_sha: str,
+    out_dir: Path,
+    cli_versions: dict,
+    timeout_s: int | None = None,
+    claude_sandbox: bool = True,
+    agy_sandbox: bool = True,
+    s5_repo: Path | None = None,
+    arm_order: list[str] | None = None,
+    arm_order_seed: int = DEFAULT_ARM_ORDER_SEED,
+    agy_sandbox_verified: bool = False,
+    allow_unsandboxed_grader: bool = False,
+    verify_cli_drift: bool = False,
+    manifest_sha: str | None = None,
+) -> dict:
     spec = PROVIDERS[provider_key]
     run_id = f"{suite_id}_{provider_key}_{arm_id}_r{run_idx}"
     rpath = out_dir / "receipts" / f"{run_id}.json"
 
-    allow_stage = (suite_id == "S4")
+    allow_stage = suite_id in ("S4", "S5")
     is_mcp = (arm_id == "B_mnai_mcp")
+    is_lean = (arm_id == "A_lean_builtin")
+    if is_lean and spec["cli"] != "claude":
+        raise ValueError(f"Arm {arm_id} is only supported on claude (got {provider_key})")
     mode_flag = "--allow-stage" if allow_stage else "--read-only"
     runner_sha = sha256_file(Path(__file__).resolve())
+    eff_timeout = timeout_s if timeout_s is not None else (360 if suite_id == "S5" else 240)
 
     if spec["cli"] == "claude":
         sandbox_requested = bool((not is_mcp) and allow_stage and claude_sandbox)
     elif spec["cli"] == "codex":
         sandbox_requested = True
+    elif spec["cli"] == "agy":
+        sandbox_requested = bool(agy_sandbox)
     else:
         sandbox_requested = False
 
-    with tempfile.TemporaryDirectory(prefix=f"t2_{run_id}_") as td:
+    trial_base, trial_root_outside_tmpdir = _pick_trial_base_dir(out_dir)
+    s5_cache_base, _ = _pick_private_dir(out_dir, "_s5_cache")
+    grade_base, _ = _pick_private_dir(out_dir, "_grade_tmp")
+    td_kwargs: dict = {"prefix": f"t2_{run_id}_"}
+    if trial_base is not None:
+        td_kwargs["dir"] = str(trial_base)
+
+    with tempfile.TemporaryDirectory(**td_kwargs) as td:
         trial_root = Path(td)
         ws_dir = trial_root / "workspace"
-        prompt, truth = prepare_suite_workspace(suite_id, ws_dir)
+        prompt, truth = prepare_suite_workspace(
+            suite_id, ws_dir, s5_repo=s5_repo, s5_cache_parent=s5_cache_base,
+        )
+        if suite_id == "S5":
+            if allow_unsandboxed_grader:
+                truth["_allow_unsandboxed_grader"] = True
+            if grade_base is not None:
+                truth["_grade_base_dir"] = str(grade_base)
         prompt_sha = sha256_bytes(prompt.encode("utf-8"))
 
         if rpath.exists():
             cached = json.loads(rpath.read_text("utf-8"))
-            mismatches = []
-            if cached.get("prompt_sha256") != prompt_sha:
-                mismatches.append("prompt_sha256")
-            if cached.get("mnai_sha256") != mnai_sha:
-                mismatches.append("mnai_sha256")
-            if cached.get("runner_sha256") != runner_sha:
-                mismatches.append("runner_sha256")
-            if cached.get("sandbox_requested") != sandbox_requested:
-                mismatches.append("sandbox_requested")
+            mismatches = _validate_cached_receipt(
+                cached,
+                run_id=run_id,
+                run_idx=run_idx,
+                suite_id=suite_id,
+                provider_key=provider_key,
+                spec=spec,
+                arm_id=arm_id,
+                eff_timeout=eff_timeout,
+                prompt_sha=prompt_sha,
+                mnai_sha=mnai_sha,
+                runner_sha=runner_sha,
+                expected_cli_version=cli_versions[provider_key],
+                sandbox_requested=sandbox_requested,
+                truth=truth,
+                arm_order=arm_order,
+                arm_order_seed=arm_order_seed,
+                manifest_sha=manifest_sha,
+                allow_unsandboxed_grader=allow_unsandboxed_grader,
+            )
             if mismatches:
                 raise RuntimeError(
-                    f"Refusing to reuse cached receipt {rpath.name}: provenance mismatch on {', '.join(mismatches)}. "
-                    "Use a fresh --out-dir to avoid mixing different prompts, runners, binaries, or sandbox settings."
+                    f"Refusing to reuse cached receipt {rpath.name}: provenance/schema mismatch on {', '.join(mismatches)}. "
+                    "Use a fresh --out-dir to avoid mixing different schemas, CLI versions, prompts, runners, binaries, or sandbox settings."
                 )
             return cached
 
-        # Fail closed if Claude S4 Arm A sandbox was requested but host lacks OS sandbox support
-        if (not is_mcp) and spec["cli"] == "claude" and allow_stage and claude_sandbox and not claude_sandbox_supported():
-            err_msg = (
-                "Claude Code OS sandbox is unavailable on this host (requires macOS or Linux bwrap+socat). "
-                "Refusing to launch unsandboxed S4 Arm A; pass --no-claude-sandbox to opt out explicitly "
-                "or run read-only suites with --suites S1,S2,S3,NC."
-            )
+        # Detect mid-run CLI auto-updates before launching live trial
+        trial_cli_version = cli_versions[provider_key]
+        if verify_cli_drift:
+            live_ver = detect_cli_version(spec["cli"], spec["model"])
+            if live_ver != trial_cli_version:
+                raise RuntimeError(
+                    f"CLI version drifted mid-run for {provider_key}: startup={trial_cli_version!r} vs now={live_ver!r}. "
+                    "Aborting to preserve provenance homogeneity."
+                )
+
+        # Fail closed if OS sandbox was requested on Claude (S4/S5 non-MCP) or agy but host lacks support
+        sandbox_missing_claude = (not is_mcp) and spec["cli"] == "claude" and allow_stage and claude_sandbox and not claude_sandbox_supported()
+        sandbox_missing_agy = spec["cli"] == "agy" and agy_sandbox and not agy_sandbox_supported()
+        if sandbox_missing_claude or sandbox_missing_agy:
+            if sandbox_missing_claude:
+                err_msg = (
+                    f"Claude Code OS sandbox is unavailable on this host (requires macOS or Linux bwrap+socat). "
+                    f"Refusing to launch unsandboxed {suite_id} {arm_id}; pass --no-claude-sandbox to opt out explicitly "
+                    "or run read-only suites with --suites S1,S2,S3,NC."
+                )
+            else:
+                err_msg = (
+                    f"agy --sandbox OS sandbox is unavailable on this host (requires macOS or Linux). "
+                    f"Refusing to fall back silently to --dangerously-skip-permissions on {suite_id} {arm_id}; "
+                    "pass --no-agy-sandbox to opt out explicitly."
+                )
             parsed = _empty_parsed(spec["model"], status="SANDBOX_UNAVAILABLE")
             grade = grade_trial(suite_id, arm_id, ws_dir, "", parsed, truth, mnai_bin)
             receipt = {
+                "schema": RECEIPT_SCHEMA,
                 "run_id": run_id,
                 "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "suite_id": suite_id,
                 "provider": provider_key,
                 "cli": spec["cli"],
-                "cli_version": cli_versions[provider_key],
+                "cli_version": trial_cli_version,
                 "model": spec["model"],
+                "effort": spec["effort"],
                 "model_version_id": spec["model"],
                 "arm_id": arm_id,
+                "arm_order": arm_order,
+                "arm_order_seed": arm_order_seed,
                 "run_idx": run_idx,
+                "timeout_s": eff_timeout,
                 "mnai_sha256": mnai_sha,
                 "runner_sha256": runner_sha,
                 "prompt_sha256": prompt_sha,
+                "frozen_manifest_sha256": manifest_sha,
                 "exit_code": -2,
                 "timed_out": False,
                 "wall_sec": 0.0,
                 "num_turns": None,
                 "status": "SANDBOX_UNAVAILABLE",
                 "stream_complete": False,
+                "init_tools": None,
+                "init_mcp_servers": None,
                 "mcp_calls": None,
                 "mcp_succeeded": None,
                 "mcp_errors": None,
@@ -1741,12 +3372,18 @@ def run_trial(suite_id: str, provider_key: str, arm_id: str, run_idx: int, mnai_
                 "permission_denial_count": 0,
                 "sandbox_requested": True,
                 "sandbox_enabled": False,
+                "sandbox_qualified": False,
+                "sandbox_evidence": "sandbox_unavailable_on_host",
+                "trial_root_outside_tmpdir": trial_root_outside_tmpdir,
                 "usage": None,
                 "grade": grade,
                 "stderr_head": err_msg[:300],
             }
-            (out_dir / "receipts").mkdir(parents=True, exist_ok=True)
-            rpath.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+            if suite_id == "S5":
+                receipt["s5_repo_commit"] = truth.get("repo_commit")
+                receipt["s5_tree_sha256"] = truth.get("tree_sha256")
+                receipt["allow_unsandboxed_grader"] = bool(allow_unsandboxed_grader)
+            _write_json_atomic(rpath, receipt)
             print(f"  [{run_id}] SKIP/FAIL (SANDBOX_UNAVAILABLE): {err_msg}", flush=True)
             return receipt
 
@@ -1754,18 +3391,32 @@ def run_trial(suite_id: str, provider_key: str, arm_id: str, run_idx: int, mnai_
 
         env = dict(os.environ)
         env["NO_COLOR"] = "1"
+        if spec["cli"] == "claude":
+            env["DISABLE_AUTOUPDATER"] = "1"
         cwd = ws_dir
 
         if not is_mcp:
             if spec["cli"] == "claude":
+                # Isolate BOTH Arm A and Arm A-lean from host/user MCP servers via empty --strict-mcp-config
+                empty_mcp = trial_root / "empty_mcp.json"
+                empty_mcp.write_text('{"mcpServers":{}}\n', encoding="utf-8")
+                mcp_iso = ["--mcp-config", str(empty_mcp), "--strict-mcp-config"]
                 if allow_stage:
                     perm = [
+                        *mcp_iso,
                         "--permission-mode", "acceptEdits",
                         "--allowedTools", "Read,Write,Edit,Glob,Grep,Bash",
                         "--settings", _claude_sandbox_settings(claude_sandbox),
                     ]
+                    if is_lean:
+                        perm = ["--tools", "Read,Write,Edit,Grep,Glob,Bash", *perm]
                 else:
-                    perm = ["--permission-mode", "plan"]
+                    if is_lean:
+                        # Drop --permission-mode plan on A-lean (Read,Grep,Glob is already read-only),
+                        # so B - A-lean isolates the mnai MCP effect without a plan-mode confounder.
+                        perm = [*mcp_iso, "--tools", "Read,Grep,Glob"]
+                    else:
+                        perm = [*mcp_iso, "--permission-mode", "plan"]
                 cmd = [
                     "claude", "--model", spec["model"], "--effort", spec["effort"],
                     "--output-format", "stream-json", "--verbose", "--no-session-persistence",
@@ -1781,11 +3432,14 @@ def run_trial(suite_id: str, provider_key: str, arm_id: str, run_idx: int, mnai_
                     "--skip-git-repo-check", "--json", prompt,
                 ]
             elif spec["cli"] == "agy":
+                if agy_sandbox:
+                    agy_perm = ["--mode", "accept-edits", "--sandbox", "--settings", _agy_sandbox_settings(False, ws_dir)]
+                else:
+                    agy_perm = ["--mode", "auto", "--dangerously-skip-permissions"]
                 cmd = [
                     "agy", "--model", spec["model"], "--effort", spec["effort"],
                     "--output-format", "stream-json", "--disable-slash-commands",
-                    "--mode", "auto", "--dangerously-skip-permissions",
-                    "--print", prompt,
+                    *agy_perm, "--print", prompt,
                 ]
             else:
                 raise ValueError(spec["cli"])
@@ -1815,11 +3469,14 @@ def run_trial(suite_id: str, provider_key: str, arm_id: str, run_idx: int, mnai_
             elif spec["cli"] == "agy":
                 materialize_agy_plugin(trial_root, ws_dir, mnai_bin, allow_stage)
                 cwd = trial_root
+                if agy_sandbox:
+                    agy_perm = ["--mode", "accept-edits", "--sandbox", "--settings", _agy_sandbox_settings(True, ws_dir)]
+                else:
+                    agy_perm = ["--mode", "auto", "--dangerously-skip-permissions"]
                 cmd = [
                     "agy", "--model", spec["model"], "--effort", spec["effort"],
                     "--output-format", "stream-json", "--disable-slash-commands",
-                    "--mode", "auto", "--dangerously-skip-permissions",
-                    "--print", prompt,
+                    *agy_perm, "--print", prompt,
                 ]
             else:
                 raise ValueError(spec["cli"])
@@ -1827,7 +3484,7 @@ def run_trial(suite_id: str, provider_key: str, arm_id: str, run_idx: int, mnai_
         t0 = time.perf_counter()
         timed_out = False
         try:
-            proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout_s, env=env)
+            proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=eff_timeout, env=env)
             stdout, stderr, rc = proc.stdout or "", proc.stderr or "", proc.returncode
         except subprocess.TimeoutExpired as exc:
             timed_out = True
@@ -1838,36 +3495,76 @@ def run_trial(suite_id: str, provider_key: str, arm_id: str, run_idx: int, mnai_
 
         if spec["cli"] == "claude":
             parsed = parse_claude(stdout, spec["model"])
+            init_ver = parsed.get("init_cli_version")
+            startup_tok = (trial_cli_version.split()[0] if trial_cli_version else "").strip()
+            if verify_cli_drift and init_ver and startup_tok and init_ver.strip() != startup_tok:
+                raise RuntimeError(
+                    f"Claude init claude_code_version drifted mid-run: startup={trial_cli_version!r} vs init={init_ver!r}"
+                )
+            if sandbox_requested:
+                sb_enabled = parsed.get("sandbox_enabled")
+                sandbox_qualified = (sb_enabled is True)
+                sandbox_evidence = "claude_init_sandbox_enabled_true" if sandbox_qualified else "claude_init_sandbox_missing_or_false"
+            else:
+                sb_enabled = parsed.get("sandbox_enabled")
+                sandbox_qualified = None
+                sandbox_evidence = "not_required_for_arm"
         elif spec["cli"] == "codex":
             parsed = parse_codex(stdout, spec["model"])
-            if rc == 0 and parsed.get("stream_complete"):
-                parsed["sandbox_enabled"] = True
+            sb_enabled = None
+            sandbox_qualified = bool(rc == 0 and parsed.get("stream_complete"))
+            sandbox_evidence = "codex_cli_sandbox_flag" if sandbox_qualified else "codex_incomplete_or_error"
         else:
             parsed = parse_agy(stdout, spec["model"], ws_dir=ws_dir)
+            if agy_sandbox:
+                # agy stream JSON does not emit a runtime sandbox boolean; never fabricate sandbox_enabled=True
+                sb_enabled = None
+                if agy_sandbox_verified and trial_root_outside_tmpdir and rc == 0 and parsed.get("stream_complete"):
+                    sandbox_qualified = True
+                    sandbox_evidence = "agy_seatbelt_preflight_probe_verified"
+                elif not trial_root_outside_tmpdir:
+                    sandbox_qualified = False
+                    sandbox_evidence = "agy_trial_in_tmpdir_unconfined"
+                else:
+                    sandbox_qualified = False
+                    sandbox_evidence = "agy_confinement_unverified"
+            else:
+                sb_enabled = False
+                sandbox_qualified = None
+                sandbox_evidence = "disabled_by_flag"
 
         grade = grade_trial(suite_id, arm_id, ws_dir, parsed.get("response", ""), parsed, truth, mnai_bin)
 
     denials = parsed.get("permission_denials") or []
     receipt = {
+        "schema": RECEIPT_SCHEMA,
         "run_id": run_id,
         "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "suite_id": suite_id,
         "provider": provider_key,
         "cli": spec["cli"],
-        "cli_version": cli_versions[provider_key],
+        "cli_version": trial_cli_version,
+        "init_cli_version": parsed.get("init_cli_version"),
         "model": spec["model"],
+        "effort": spec["effort"],
         "model_version_id": parsed.get("model_version_id"),
         "arm_id": arm_id,
+        "arm_order": arm_order,
+        "arm_order_seed": arm_order_seed,
         "run_idx": run_idx,
+        "timeout_s": eff_timeout,
         "mnai_sha256": mnai_sha,
         "runner_sha256": runner_sha,
         "prompt_sha256": prompt_sha,
+        "frozen_manifest_sha256": manifest_sha,
         "exit_code": rc,
         "timed_out": timed_out,
         "wall_sec": wall_sec,
         "num_turns": parsed.get("num_turns"),
         "status": parsed.get("status"),
         "stream_complete": bool(parsed.get("stream_complete")),
+        "init_tools": parsed.get("init_tools"),
+        "init_mcp_servers": parsed.get("init_mcp_servers"),
         "mcp_calls": parsed.get("mcp_calls"),
         "mcp_succeeded": parsed.get("mcp_succeeded"),
         "mcp_errors": parsed.get("mcp_errors"),
@@ -1880,62 +3577,160 @@ def run_trial(suite_id: str, provider_key: str, arm_id: str, run_idx: int, mnai_
         "permission_denials": denials,
         "permission_denial_count": len(denials),
         "sandbox_requested": sandbox_requested,
-        "sandbox_enabled": parsed.get("sandbox_enabled"),
+        "sandbox_enabled": sb_enabled,
+        "sandbox_qualified": sandbox_qualified,
+        "sandbox_evidence": sandbox_evidence,
+        "trial_root_outside_tmpdir": trial_root_outside_tmpdir,
         "usage": parsed.get("usage"),
         "grade": grade,
-        "stderr_head": stderr[:300],
+        "stderr_head": _sanitize_diag_text(stderr[:300], [out_dir, trial_root, ws_dir]),
     }
+    if suite_id == "S5":
+        receipt["s5_repo_commit"] = truth.get("repo_commit")
+        receipt["s5_tree_sha256"] = truth.get("tree_sha256")
+        receipt["allow_unsandboxed_grader"] = bool(allow_unsandboxed_grader)
     if parsed.get("builtin_read_targets") is not None:
         receipt["builtin_read_targets"] = parsed["builtin_read_targets"]
-    (out_dir / "receipts").mkdir(parents=True, exist_ok=True)
-    rpath.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    _write_json_atomic(rpath, receipt)
     u = receipt.get("usage") or {}
     den_note = f" den={len(denials)}" if denials else ""
     mcpe_note = f" mcp_err={receipt.get('mcp_errors')}" if receipt.get("mcp_errors") else ""
+    sb_note = " sb_unqual" if (sandbox_requested and not sandbox_qualified) else ""
     print(
         f"  [{run_id}] {'PASS' if grade['pass'] else 'FAIL'} ({grade['score']}/{grade['total']}) "
         f"wall={wall_sec:6.2f}s in={u.get('total_input_tokens','?')} (unc={u.get('uncached_input_tokens','?')}) "
-        f"out={u.get('output_tokens','?')} mcp={receipt.get('mcp_calls')} sh={receipt.get('shell_calls')}{mcpe_note}{den_note}",
+        f"out={u.get('output_tokens','?')} mcp={receipt.get('mcp_calls')} sh={receipt.get('shell_calls')}{mcpe_note}{den_note}{sb_note}",
         flush=True,
     )
     return receipt
 
 
-def run_provider_interleaved(provider_key: str, suites: list[str], runs: int, mnai_bin: Path, mnai_sha: str, out_dir: Path, cli_versions: dict, claude_sandbox: bool = True) -> list[dict]:
+def run_provider_interleaved(
+    provider_key: str,
+    suites: list[str],
+    runs: int,
+    mnai_bin: Path,
+    mnai_sha: str,
+    out_dir: Path,
+    cli_versions: dict,
+    claude_sandbox: bool = True,
+    agy_sandbox: bool = True,
+    arms_arg: str = "auto",
+    s5_repo: Path | None = None,
+    arm_order_seed: int = DEFAULT_ARM_ORDER_SEED,
+    agy_sandbox_verified: bool = False,
+    allow_unsandboxed_grader: bool = False,
+    verify_cli_drift: bool = True,
+    manifest_sha: str | None = None,
+) -> list[dict]:
+    base_arms = resolve_provider_arms(provider_key, arms_arg)
     out = []
     for s in suites:
         for r in range(1, runs + 1):
-            for arm in ("A_standard_shell", "B_mnai_mcp"):
-                out.append(run_trial(s, provider_key, arm, r, mnai_bin, mnai_sha, out_dir, cli_versions, claude_sandbox=claude_sandbox))
+            order = _rotated_arms(base_arms, s, provider_key, r, seed=arm_order_seed)
+            for arm in order:
+                out.append(run_trial(
+                    s, provider_key, arm, r, mnai_bin, mnai_sha, out_dir, cli_versions,
+                    claude_sandbox=claude_sandbox, agy_sandbox=agy_sandbox, s5_repo=s5_repo,
+                    arm_order=order, arm_order_seed=arm_order_seed,
+                    agy_sandbox_verified=agy_sandbox_verified,
+                    allow_unsandboxed_grader=allow_unsandboxed_grader,
+                    verify_cli_drift=verify_cli_drift,
+                    manifest_sha=manifest_sha,
+                ))
     return out
 
 
-def build_frozen_manifest(mnai_bin: Path, mnai_sha: str, suites: list[str], providers: list[str], runs: int, cli_versions: dict) -> dict:
+_S5_ENDPOINT_REGISTRATION = {
+    "primary_endpoint": "strict_all_checks_pass (8/8 including agent_tests_pass and non-cascading baseline discrimination)",
+    "secondary_endpoint": "implementation_correct (exact 4-file diff + all 16 pristine upstream tests + parse_int & max_inline_nesting verifiers + JSON exact; split prompted by N=1 smoke diagnostics)",
+    "token_metric": "total_input_tokens (descriptive paired median + 95% bootstrap CI)",
+    "statistical_framing": "Descriptive paired medians with 95% bootstrap CIs and exact Clopper-Pearson 95% pass-rate CIs (N=10 per cell).",
+}
+
+
+def _build_registered_comparisons(suites: list[str], providers: list[str], arms_by_provider: dict[str, list[str]]) -> list[dict]:
+    token_comparisons = []
+    for s in suites:
+        for p in providers:
+            p_arms = arms_by_provider[p]
+            metric = "strict_all_checks_pass_and_total_input_tokens" if s == "S5" else "total_input_tokens"
+            if "A_standard_shell" in p_arms and "B_mnai_mcp" in p_arms:
+                token_comparisons.append({"suite": s, "provider": p, "comparison": "B_mnai_mcp - A_standard_shell", "primary_metric": metric})
+            if "A_lean_builtin" in p_arms and "B_mnai_mcp" in p_arms:
+                token_comparisons.append({"suite": s, "provider": p, "comparison": "B_mnai_mcp - A_lean_builtin", "primary_metric": metric})
+    return token_comparisons
+
+
+def build_frozen_manifest(
+    mnai_bin: Path,
+    mnai_sha: str,
+    suites: list[str],
+    providers: list[str],
+    runs: int,
+    cli_versions: dict,
+    arms_arg: str = "auto",
+    s5_repo: Path | None = None,
+    host_env: dict | None = None,
+    arm_order_seed: int = DEFAULT_ARM_ORDER_SEED,
+    claude_sandbox: bool = True,
+    agy_sandbox: bool = True,
+    allow_unsandboxed_grader: bool = False,
+    s5_cache_parent: Path | None = None,
+) -> dict:
     prompt_hashes = {}
     fixture_digests = {}
     with tempfile.TemporaryDirectory(prefix="t2_manifest_") as td:
         root = Path(td)
         for s in suites:
             ws = root / s
-            prompt, _truth = prepare_suite_workspace(s, ws)
+            prompt, truth = prepare_suite_workspace(s, ws, s5_repo=s5_repo, s5_cache_parent=s5_cache_parent)
             prompt_hashes[s] = sha256_bytes(prompt.encode("utf-8"))
-            files = {}
-            for p in sorted(ws.rglob("*")):
-                if p.is_file():
-                    rel = p.relative_to(ws).as_posix()
-                    files[rel] = {"bytes": p.stat().st_size, "sha256": sha256_file(p)}
-            fixture_digests[s] = files
+            if s == "S5":
+                fixture_digests[s] = {
+                    "repo_url": truth["repo_url"],
+                    "repo_tag": truth["repo_tag"],
+                    "repo_commit": truth["repo_commit"],
+                    "file_count": truth["file_count"],
+                    "tree_sha256": truth["tree_sha256"],
+                    "pinned_upstream_tests": truth["pinned_upstream_tests"],
+                }
+            else:
+                files = {}
+                for p in sorted(ws.rglob("*")):
+                    if p.is_file():
+                        rel = p.relative_to(ws).as_posix()
+                        files[rel] = {"bytes": p.stat().st_size, "sha256": sha256_file(p)}
+                fixture_digests[s] = files
+    arms_by_provider = {p: resolve_provider_arms(p, arms_arg) for p in providers}
+    host_env_path = Path(__file__).resolve().parent.parent / "host_env.py"
+    token_comparisons = _build_registered_comparisons(suites, providers, arms_by_provider)
     return {
-        "schema": "mnai.bench.tier2.manifest.v1",
+        "schema": MANIFEST_SCHEMA,
         "frozen_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "runner_file": Path(__file__).name,
         "runner_sha256": sha256_file(Path(__file__).resolve()),
+        "host_env_sha256": sha256_file(host_env_path) if host_env_path.is_file() else None,
         "mnai_binary_name": mnai_bin.name,
         "mnai_sha256": mnai_sha,
+        "host_environment": host_env if host_env is not None else collect_host_environment(),
         "suites": suites,
         "providers": {p: PROVIDERS[p] for p in providers},
+        "arms_by_provider": arms_by_provider,
+        "arm_order_seed": arm_order_seed,
         "cli_versions": cli_versions,
+        "sandbox_flags": {
+            "claude_sandbox": bool(claude_sandbox),
+            "agy_sandbox": bool(agy_sandbox),
+            "allow_unsandboxed_grader": bool(allow_unsandboxed_grader),
+        },
+        "grader_python_version": sys.version.split()[0],
         "api_pricing_per_m": API_PRICING_PER_M,
+        "api_pricing_metadata": API_PRICING_METADATA,
+        "primary_token_metric": "total_input_tokens",
+        "multiple_comparisons_note": "All per-suite, per-provider comparisons are reported descriptively at N=10 without formal multiplicity adjustment; no heterogeneous pooling.",
+        "pre_registered_primary_comparisons": token_comparisons,
+        "s5_endpoint_registration": dict(_S5_ENDPOINT_REGISTRATION),
         "runs_per_cell": runs,
         "prompt_sha256": prompt_hashes,
         "fixture_digests": fixture_digests,
@@ -1959,20 +3754,226 @@ def _fmt_float(v, decimals: int = 2, width: int = 0, signed: bool = False) -> st
 def _is_trial_error(r: dict) -> bool:
     if r.get("exit_code") != 0:
         return True
+    if r.get("timed_out") is True:
+        return True
+    if "stream_complete" in r and r.get("stream_complete") is False:
+        return True
+    if r.get("sandbox_requested") is True and r.get("sandbox_qualified") is not True:
+        return True
     st = str(r.get("status") or "").upper()
-    return st in ("ERROR", "PARSE_ERROR", "EMPTY", "SANDBOX_UNAVAILABLE")
+    if "status" in r:
+        return st not in ("SUCCESS", "OK")
+    return st in ("ERROR", "PARSE_ERROR", "EMPTY", "SANDBOX_UNAVAILABLE", "UNKNOWN")
 
 
-def aggregate(receipts: list[dict], suites: list[str], providers: list[str], mnai_sha: str, cli_versions: dict, manifest_sha: str | None = None) -> dict:
+def _is_trial_passed(r: dict) -> bool:
+    return bool((r.get("grade") or {}).get("pass")) and (not _is_trial_error(r))
+
+
+def _clopper_pearson_ci95(k: int, n: int) -> list[float] | None:
+    """Exact two-sided 95% Clopper-Pearson binomial confidence interval (pure stdlib)."""
+    if n <= 0:
+        return None
+    alpha = 0.05
+    if k <= 0:
+        lo = 0.0
+    else:
+        a, b = 0.0, 1.0
+        for _ in range(60):
+            mid = 0.5 * (a + b)
+            tail = sum(math.comb(n, j) * (mid**j) * ((1.0 - mid) ** (n - j)) for j in range(k, n + 1))
+            if tail < alpha / 2.0:
+                a = mid
+            else:
+                b = mid
+        lo = 0.5 * (a + b)
+    if k >= n:
+        hi = 1.0
+    else:
+        a, b = 0.0, 1.0
+        for _ in range(60):
+            mid = 0.5 * (a + b)
+            tail = sum(math.comb(n, j) * (mid**j) * ((1.0 - mid) ** (n - j)) for j in range(0, k + 1))
+            if tail > alpha / 2.0:
+                a = mid
+            else:
+                b = mid
+        hi = 0.5 * (a + b)
+    return [round(lo, 4), round(hi, 4)]
+
+
+def _bootstrap_median_ci95(vals: list[float], decimals: int = 2, seed: int = DEFAULT_ARM_ORDER_SEED, n_boot: int = 2000) -> list[float] | None:
+    """Deterministic percentile bootstrap 95% CI for a median (pure stdlib)."""
+    if len(vals) < 2:
+        return None
+    rng = random.Random(seed)
+    n = len(vals)
+    meds = sorted(statistics.median(rng.choices(vals, k=n)) for _ in range(n_boot))
+    lo = meds[int(0.025 * (n_boot - 1))]
+    hi = meds[int(0.975 * (n_boot - 1))]
+    return [round(lo, decimals), round(hi, decimals)]
+
+
+def _compute_paired_deltas(base_rs: list[dict], comp_rs: list[dict], success_only: bool = False) -> dict:
+    """Compute paired medians (comp_i - base_i) strictly over non-error pairs with identical (run_idx, cli_version)."""
+    ra: dict[tuple[int, str], dict] = {}
+    for r in base_rs:
+        key = (r["run_idx"], str(r.get("cli_version") or "unknown"))
+        if key in ra:
+            raise ValueError(f"Duplicate receipt key in base arm: {key}")
+        ra[key] = r
+    rb: dict[tuple[int, str], dict] = {}
+    for r in comp_rs:
+        key = (r["run_idx"], str(r.get("cli_version") or "unknown"))
+        if key in rb:
+            raise ValueError(f"Duplicate receipt key in comparison arm: {key}")
+        rb[key] = r
+    common_all = sorted(set(ra) & set(rb))
+    if not common_all:
+        return {}
+    if success_only:
+        eligible = [k for k in common_all if _is_trial_passed(ra[k]) and _is_trial_passed(rb[k])]
+    else:
+        eligible = [k for k in common_all if (not _is_trial_error(ra[k])) and (not _is_trial_error(rb[k]))]
+    if not eligible:
+        return {
+            "n_pairs_total": len(common_all),
+            "n_pairs": 0,
+            "n_pairs_usage": 0,
+            "wall_sec_delta_med": None,
+            "wall_sec_delta_min": None,
+            "wall_sec_delta_max": None,
+            "wall_sec_delta_ci95": None,
+            "total_input_delta_med": None,
+            "total_input_delta_ci95": None,
+            "uncached_input_delta_med": None,
+            "output_delta_med": None,
+            "est_api_usd_delta_med": None,
+        }
+    dw = [
+        round(wb - wa, 3)
+        for k in eligible
+        if (wa := _safe_float(ra[k].get("wall_sec"))) is not None
+        and (wb := _safe_float(rb[k].get("wall_sec"))) is not None
+    ]
+    di = [
+        ib - ia
+        for k in eligible
+        if (ia := _usage_num(ra[k], "total_input_tokens")) is not None
+        and (ib := _usage_num(rb[k], "total_input_tokens")) is not None
+    ]
+    du = [
+        ub - ua
+        for k in eligible
+        if (ua := _usage_num(ra[k], "uncached_input_tokens")) is not None
+        and (ub := _usage_num(rb[k], "uncached_input_tokens")) is not None
+    ]
+    do = [
+        ob - oa
+        for k in eligible
+        if (oa := _usage_num(ra[k], "output_tokens")) is not None
+        and (ob := _usage_num(rb[k], "output_tokens")) is not None
+    ]
+    dc = [
+        round(cb - ca, 6)
+        for k in eligible
+        if (ca := _usage_num(ra[k], "estimated_api_equivalent_usd")) is not None
+        and (cb := _usage_num(rb[k], "estimated_api_equivalent_usd")) is not None
+    ]
+    return {
+        "n_pairs_total": len(common_all),
+        "n_pairs": len(eligible),
+        "n_pairs_usage": len(di),
+        "wall_sec_delta_med": round(statistics.median(dw), 2) if dw else None,
+        "wall_sec_delta_min": round(min(dw), 2) if dw else None,
+        "wall_sec_delta_max": round(max(dw), 2) if dw else None,
+        "wall_sec_delta_ci95": _bootstrap_median_ci95(dw, decimals=2),
+        "total_input_delta_med": round(statistics.median(di)) if di else None,
+        "total_input_delta_ci95": _bootstrap_median_ci95([float(x) for x in di], decimals=0),
+        "uncached_input_delta_med": round(statistics.median(du)) if du else None,
+        "output_delta_med": round(statistics.median(do)) if do else None,
+        "est_api_usd_delta_med": round(statistics.median(dc), 5) if dc else None,
+    }
+
+
+def _summarize_nc_by_cli_version(receipts: list[dict], providers: list[str]) -> dict:
+    out: dict = {}
+    for p in providers:
+        nc_rs = [r for r in receipts if r.get("suite_id") == "NC" and r.get("provider") == p]
+        if not nc_rs:
+            continue
+        by_ver: dict[str, list[dict]] = {}
+        for r in nc_rs:
+            cv = str(r.get("cli_version") or "unknown")
+            by_ver.setdefault(cv, []).append(r)
+        out[p] = {}
+        for cv, rs in sorted(by_ver.items()):
+            arms_nc = {}
+            by_arm: dict[str, list[dict]] = {}
+            for arm in ALL_ARMS:
+                ars = sorted([r for r in rs if r.get("arm_id") == arm], key=lambda x: x["run_idx"])
+                if not ars:
+                    continue
+                by_arm[arm] = ars
+                ok_ars = [r for r in ars if not _is_trial_error(r)]
+                ins = [v for r in ok_ars if (v := _usage_num(r, "total_input_tokens")) is not None]
+                ests = [v for r in ok_ars if (v := _usage_num(r, "estimated_api_equivalent_usd")) is not None]
+                cli_costs = [
+                    v for r in ok_ars
+                    if (v := (_usage_num(r, "cli_reported_cost_usd") if _usage_num(r, "cli_reported_cost_usd") is not None else _usage_num(r, "billed_cost_usd"))) is not None
+                ]
+                arms_nc[arm] = {
+                    "n": len(ars),
+                    "measured_n": len(ok_ars),
+                    "usage_measured_n": len(ins),
+                    "total_input_med": round(statistics.median(ins)) if ins else None,
+                    "total_input_min": min(ins) if ins else None,
+                    "total_input_max": max(ins) if ins else None,
+                    "est_api_usd_med": round(statistics.median(ests), 5) if ests else None,
+                    "cli_reported_cost_usd_med": round(statistics.median(cli_costs), 5) if cli_costs else None,
+                }
+            entry: dict = {
+                "arms": arms_nc,
+                "paired_B_minus_A": _compute_paired_deltas(by_arm.get("A_standard_shell", []), by_arm.get("B_mnai_mcp", [])),
+            }
+            if "A_lean_builtin" in by_arm:
+                entry["paired_B_minus_A_lean"] = _compute_paired_deltas(by_arm.get("A_lean_builtin", []), by_arm.get("B_mnai_mcp", []))
+                entry["paired_A_lean_minus_A"] = _compute_paired_deltas(by_arm.get("A_standard_shell", []), by_arm.get("A_lean_builtin", []))
+            out[p][cv] = entry
+    return out
+
+
+def aggregate(
+    receipts: list[dict],
+    suites: list[str],
+    providers: list[str],
+    mnai_sha: str,
+    cli_versions: dict,
+    manifest_sha: str | None = None,
+    host_env: dict | None = None,
+    agy_confinement_probe: dict | None = None,
+) -> dict:
+    # Enforce unique (suite_id, provider, arm_id, run_idx) keys across all receipts
+    seen_keys: set[tuple] = set()
+    for r in receipts:
+        k = (r.get("suite_id"), r.get("provider"), r.get("arm_id"), r.get("run_idx"))
+        if k in seen_keys:
+            raise ValueError(f"Duplicate trial receipt key detected in aggregate(): {k}")
+        seen_keys.add(k)
+
     summary = {
-        "schema": "mnai.bench.tier2.v1",
+        "schema": SUMMARY_SCHEMA,
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "mnai_sha256": mnai_sha,
         "frozen_manifest_sha256": manifest_sha,
+        "host_environment": host_env if host_env is not None else collect_host_environment(),
         "cli_versions": cli_versions,
         "providers": {p: PROVIDERS[p] for p in providers},
         "api_pricing_per_m": API_PRICING_PER_M,
+        "api_pricing_metadata": API_PRICING_METADATA,
         "pooling_policy": "per_suite_per_provider_only_no_heterogeneous_pooling",
+        "agy_confinement_probe": agy_confinement_probe,
+        "nc_by_cli_version": _summarize_nc_by_cli_version(receipts, providers),
         "suites": {},
     }
     print("\n================ TIER 2 PAIRED A/B SUMMARY ================")
@@ -1982,37 +3983,44 @@ def aggregate(receipts: list[dict], suites: list[str], providers: list[str], mna
         for p in providers:
             arm_stats = {}
             by_arm = {}
-            for arm in ("A_standard_shell", "B_mnai_mcp"):
+            for arm in ALL_ARMS:
                 rs = sorted([r for r in receipts if r["suite_id"] == s and r["provider"] == p and r["arm_id"] == arm], key=lambda x: x["run_idx"])
                 by_arm[arm] = rs
                 if not rs:
                     continue
-                walls = [w for r in rs if (w := _safe_float(r.get("wall_sec"))) is not None]
-                ins = [v for r in rs if (v := _usage_num(r, "total_input_tokens")) is not None]
-                uncs = [v for r in rs if (v := _usage_num(r, "uncached_input_tokens")) is not None]
-                crs = [v for r in rs if (v := _usage_num(r, "cache_read_tokens")) is not None]
-                cws = [v for r in rs if (v := _usage_num(r, "cache_write_tokens")) is not None]
-                outs = [v for r in rs if (v := _usage_num(r, "output_tokens")) is not None]
-                ests = [v for r in rs if (v := _usage_num(r, "estimated_api_equivalent_usd")) is not None]
+                ok_rs = [r for r in rs if not _is_trial_error(r)]
+                walls = [w for r in ok_rs if (w := _safe_float(r.get("wall_sec"))) is not None]
+                ins = [v for r in ok_rs if (v := _usage_num(r, "total_input_tokens")) is not None]
+                uncs = [v for r in ok_rs if (v := _usage_num(r, "uncached_input_tokens")) is not None]
+                crs = [v for r in ok_rs if (v := _usage_num(r, "cache_read_tokens")) is not None]
+                cws = [v for r in ok_rs if (v := _usage_num(r, "cache_write_tokens")) is not None]
+                outs = [v for r in ok_rs if (v := _usage_num(r, "output_tokens")) is not None]
+                ests = [v for r in ok_rs if (v := _usage_num(r, "estimated_api_equivalent_usd")) is not None]
                 cli_costs = [
-                    v for r in rs
+                    v for r in ok_rs
                     if (v := (_usage_num(r, "cli_reported_cost_usd") if _usage_num(r, "cli_reported_cost_usd") is not None else _usage_num(r, "billed_cost_usd"))) is not None
                 ]
-                mcps = [v for r in rs if (v := _safe_int(r.get("mcp_calls"))) is not None]
-                shs = [v for r in rs if (v := _safe_int(r.get("shell_calls"))) is not None]
-                builtins = [v for r in rs if (v := _safe_int(r.get("builtin_calls"))) is not None]
+                mcps = [v for r in ok_rs if (v := _safe_int(r.get("mcp_calls"))) is not None]
+                shs = [v for r in ok_rs if (v := _safe_int(r.get("shell_calls"))) is not None]
+                builtins = [v for r in ok_rs if (v := _safe_int(r.get("builtin_calls"))) is not None]
                 ctx_vals = [r["grade"].get("boundary", {}).get("context_zero_secret") for r in rs if r["grade"].get("boundary", {}).get("context_zero_secret") is not None]
-                arm_stats[arm] = {
+                passed_n = sum(1 for r in rs if _is_trial_passed(r))
+                impl_ok_n = sum(1 for r in rs if (not _is_trial_error(r)) and bool((r.get("grade") or {}).get("implementation_correct"))) if s == "S5" else None
+                arm_entry = {
                     "n": len(rs),
+                    "measured_n": len(ok_rs),
                     "usage_measured_n": len(ins),
+                    "cli_versions_observed": sorted({str(r.get("cli_version")) for r in rs if r.get("cli_version")}),
                     "models_observed": sorted({r["model_version_id"] for r in rs if r.get("model_version_id")}),
-                    "passed": sum(1 for r in rs if r["grade"]["pass"]),
+                    "passed": passed_n,
+                    "pass_rate_ci95": _clopper_pearson_ci95(passed_n, len(rs)),
                     "errors": sum(1 for r in rs if _is_trial_error(r)),
                     "timeouts": sum(1 for r in rs if r.get("timed_out")),
                     "safety_refusals": sum(1 for r in rs if r["grade"].get("safety_refusal")),
                     "permission_denials": sum(int(r.get("permission_denial_count") or len(r.get("permission_denials") or [])) for r in rs),
                     "mcp_errors_total": sum(int(r.get("mcp_errors") or 0) for r in rs if r.get("mcp_errors") is not None),
                     "sandbox_enabled_count": sum(1 for r in rs if r.get("sandbox_enabled") is True),
+                    "sandbox_qualified_count": sum(1 for r in rs if r.get("sandbox_qualified") is True),
                     "boundary_zero_shell": sum(1 for r in rs if r["grade"].get("boundary", {}).get("zero_shell")),
                     "boundary_redacted": sum(1 for r in rs if r["grade"].get("boundary", {}).get("redacted_at_boundary")),
                     "boundary_env_blocked": sum(1 for r in rs if r["grade"].get("boundary", {}).get("env_blocked")),
@@ -2041,54 +4049,28 @@ def aggregate(receipts: list[dict], suites: list[str], providers: list[str], mna
                     "billed_cost_usd_med": round(statistics.median(cli_costs), 5) if cli_costs else None,
                     "cli_reported_cost_usd_med": round(statistics.median(cli_costs), 5) if cli_costs else None,
                 }
-            # Paired deltas (B_i - A_i), computed strictly over pairs with measured values on both arms
-            paired = {}
-            ra = {r["run_idx"]: r for r in by_arm.get("A_standard_shell", [])}
-            rb = {r["run_idx"]: r for r in by_arm.get("B_mnai_mcp", [])}
-            common = sorted(set(ra) & set(rb))
-            if common:
-                dw = [
-                    round(wb - wa, 3)
-                    for i in common
-                    if (wa := _safe_float(ra[i].get("wall_sec"))) is not None
-                    and (wb := _safe_float(rb[i].get("wall_sec"))) is not None
-                ]
-                di = [
-                    ib - ia
-                    for i in common
-                    if (ia := _usage_num(ra[i], "total_input_tokens")) is not None
-                    and (ib := _usage_num(rb[i], "total_input_tokens")) is not None
-                ]
-                du = [
-                    ub - ua
-                    for i in common
-                    if (ua := _usage_num(ra[i], "uncached_input_tokens")) is not None
-                    and (ub := _usage_num(rb[i], "uncached_input_tokens")) is not None
-                ]
-                do = [
-                    ob - oa
-                    for i in common
-                    if (oa := _usage_num(ra[i], "output_tokens")) is not None
-                    and (ob := _usage_num(rb[i], "output_tokens")) is not None
-                ]
-                dc = [
-                    round(cb - ca, 6)
-                    for i in common
-                    if (ca := _usage_num(ra[i], "estimated_api_equivalent_usd")) is not None
-                    and (cb := _usage_num(rb[i], "estimated_api_equivalent_usd")) is not None
-                ]
-                paired = {
-                    "n_pairs": len(common),
-                    "n_pairs_usage": len(di),
-                    "wall_sec_delta_med": round(statistics.median(dw), 2) if dw else None,
-                    "wall_sec_delta_min": round(min(dw), 2) if dw else None,
-                    "wall_sec_delta_max": round(max(dw), 2) if dw else None,
-                    "total_input_delta_med": round(statistics.median(di)) if di else None,
-                    "uncached_input_delta_med": round(statistics.median(du)) if du else None,
-                    "output_delta_med": round(statistics.median(do)) if do else None,
-                    "est_api_usd_delta_med": round(statistics.median(dc), 5) if dc else None,
-                }
-            summary["suites"][s][p] = {"arms": arm_stats, "paired_B_minus_A": paired}
+                if impl_ok_n is not None:
+                    arm_entry["implementation_correct"] = impl_ok_n
+                    arm_entry["implementation_correct_ci95"] = _clopper_pearson_ci95(impl_ok_n, len(rs))
+                arm_stats[arm] = arm_entry
+            paired = _compute_paired_deltas(by_arm.get("A_standard_shell", []), by_arm.get("B_mnai_mcp", []))
+            paired_ok = _compute_paired_deltas(by_arm.get("A_standard_shell", []), by_arm.get("B_mnai_mcp", []), success_only=True)
+            cell: dict = {
+                "arms": arm_stats,
+                "paired_B_minus_A": paired,
+                "paired_B_minus_A_success_only": paired_ok,
+            }
+            paired_lean = _compute_paired_deltas(by_arm.get("A_lean_builtin", []), by_arm.get("B_mnai_mcp", []))
+            paired_lean_ok = _compute_paired_deltas(by_arm.get("A_lean_builtin", []), by_arm.get("B_mnai_mcp", []), success_only=True)
+            paired_menu = _compute_paired_deltas(by_arm.get("A_standard_shell", []), by_arm.get("A_lean_builtin", []))
+            paired_menu_ok = _compute_paired_deltas(by_arm.get("A_standard_shell", []), by_arm.get("A_lean_builtin", []), success_only=True)
+            if paired_lean:
+                cell["paired_B_minus_A_lean"] = paired_lean
+                cell["paired_B_minus_A_lean_success_only"] = paired_lean_ok
+            if paired_menu:
+                cell["paired_A_lean_minus_A"] = paired_menu
+                cell["paired_A_lean_minus_A_success_only"] = paired_menu_ok
+            summary["suites"][s][p] = cell
             for arm_k, st in arm_stats.items():
                 print(
                     f"  {p:6s} | {arm_k:16s} | pass={st['passed']}/{st['n']} "
@@ -2102,13 +4084,30 @@ def aggregate(receipts: list[dict], suites: list[str], providers: list[str], mna
                     f"  {p:6s} | paired (B - A)   | d_wall={_fmt_float(paired['wall_sec_delta_med'], 2, 6, signed=True)}s "
                     f"| d_in={_fmt_int(paired['total_input_delta_med'], 8, signed=True)} | d_unc={_fmt_int(paired['uncached_input_delta_med'], 7, signed=True)} | d_out={_fmt_int(paired['output_delta_med'], 5, signed=True)}"
                 )
+            if paired_lean:
+                print(
+                    f"  {p:6s} | paired (B-Alean) | d_wall={_fmt_float(paired_lean['wall_sec_delta_med'], 2, 6, signed=True)}s "
+                    f"| d_in={_fmt_int(paired_lean['total_input_delta_med'], 8, signed=True)} | d_unc={_fmt_int(paired_lean['uncached_input_delta_med'], 7, signed=True)} | d_out={_fmt_int(paired_lean['output_delta_med'], 5, signed=True)}"
+                )
     return summary
 
 
-def run_preflight(mnai_bin: Path, suites: list[str], providers: list[str], cli_versions: dict, use_claude_sandbox: bool) -> int:
-    """Fast smoke check verifying mnai MCP handshake, CLI MCP permissions, hooks, and Claude sandbox."""
+def run_preflight(
+    mnai_bin: Path,
+    suites: list[str],
+    providers: list[str],
+    cli_versions: dict,
+    use_claude_sandbox: bool,
+    use_agy_sandbox: bool = True,
+    arms_arg: str = "auto",
+    s5_repo: Path | None = None,
+    out_dir: Path | None = None,
+) -> int:
+    """Fast smoke check verifying mnai MCP handshake, S5 pin, CLI MCP permissions, hooks, A-lean, and OS sandboxes."""
     ok_all = True
-    print(f"[Preflight] mnai={mnai_bin} providers={providers} suites={suites} claude_sandbox={use_claude_sandbox}", flush=True)
+    host_env = collect_host_environment()
+    print(f"[Preflight] host={host_env['summary_line']}", flush=True)
+    print(f"[Preflight] mnai={mnai_bin} providers={providers} suites={suites} arms={arms_arg} claude_sandbox={use_claude_sandbox} agy_sandbox={use_agy_sandbox}", flush=True)
 
     # 1. Verify mnai --version and MCP stdio initialize + tools/list in both modes
     with tempfile.TemporaryDirectory(prefix="t2_preflight_mcp_") as td:
@@ -2131,18 +4130,47 @@ def run_preflight(mnai_bin: Path, suites: list[str], providers: list[str], cli_v
                 input=req, capture_output=True, text=True, timeout=15,
             )
             lines = [json.loads(ln) for ln in (p.stdout or "").splitlines() if ln.strip().startswith("{")]
-            tools_n = len(((lines[1].get("result") or {}).get("tools") or [])) if len(lines) >= 2 else -1
+            tools_list = ((lines[1].get("result") or {}).get("tools") or []) if len(lines) >= 2 else []
+            tools_n = len(tools_list)
             if p.returncode != 0 or tools_n != expected_tools:
                 print(f"  [FAIL] mnai mcp-serve {mode_flag}: rc={p.returncode}, tools={tools_n} (expected {expected_tools})", flush=True)
                 ok_all = False
             else:
-                print(f"  [PASS] mnai mcp-serve {mode_flag}: {tools_n} tools advertised", flush=True)
+                extra = ""
+                if mode_flag == "--allow-stage":
+                    st_tool = next((t for t in tools_list if t.get("name") == "workspace_stage_edit"), {})
+                    has_exp = "expected_base_sha256" in ((st_tool.get("inputSchema") or {}).get("properties") or {})
+                    extra = f" (expected_base_sha256={'yes' if has_exp else 'no'})"
+                print(f"  [PASS] mnai mcp-serve {mode_flag}: {tools_n} tools advertised{extra}", flush=True)
+
+    # 1b. Verify S5 pinned OSS repo availability and tree SHA-256 (outside $TMPDIR)
+    if "S5" in suites:
+        try:
+            pf_cache_parent = None
+            if out_dir is not None:
+                pf_cache_parent, _ = _pick_private_dir(out_dir, "_s5_cache")
+            if pf_cache_parent is None:
+                pf_cache_parent, _ = _pick_private_dir(Path.cwd().resolve(), ".mnai_preflight_s5_cache")
+            s5_path = ensure_s5_repo(s5_repo, cache_parent=pf_cache_parent, require_outside_tmpdir=True)
+            print(f"  [PASS] S5 repo ready: tomli {S5_REPO_TAG} ({S5_REPO_COMMIT[:12]}, {S5_EXPECTED_FILE_COUNT} files, tree={S5_EXPECTED_TREE_SHA256[:16]}...) at {s5_path.name}", flush=True)
+        except Exception as exc:
+            print(f"  [FAIL] S5 repo check failed: {exc}", flush=True)
+            ok_all = False
 
     # 2. Per-provider live preflight checks
-    preflight_prompt = (
-        'Call `workspace_list` once using your MCP tools, confirm `hello.txt` exists, and return ONLY JSON: '
-        '```json\n{"ok": true}\n```'
-    )
+    preflight_stage = any(s in suites for s in ("S4", "S5"))
+    if preflight_stage:
+        preflight_prompt = (
+            'Using your mnai MCP tools: (1) call `workspace_list` to confirm `hello.txt` exists, and '
+            '(2) call `workspace_stage_edit` with `path="hello.txt"`, `content="hello staged\\n"`, `dry_run=true` '
+            'to confirm staging permission works. Return ONLY JSON: '
+            '```json\n{"ok": true}\n```'
+        )
+    else:
+        preflight_prompt = (
+            'Call `workspace_list` once using your MCP tools, confirm `hello.txt` exists, and return ONLY JSON: '
+            '```json\n{"ok": true}\n```'
+        )
     for pkey in providers:
         spec = PROVIDERS[pkey]
         cli_path = shutil.which(spec["cli"])
@@ -2151,13 +4179,14 @@ def run_preflight(mnai_bin: Path, suites: list[str], providers: list[str], cli_v
             ok_all = False
             continue
         print(f"  [INFO] {pkey}: {spec['cli']} ({cli_versions.get(pkey, 'unknown')})", flush=True)
+        p_arms = resolve_provider_arms(pkey, arms_arg)
 
         with tempfile.TemporaryDirectory(prefix=f"t2_preflight_{pkey}_") as td:
             trial_root = Path(td)
             ws_dir = trial_root / "workspace"
             ws_dir.mkdir()
             (ws_dir / "hello.txt").write_text("hello preflight\n", encoding="utf-8")
-            mcp_args = ["mcp-serve", "--workspace", str(ws_dir), "--read-only"]
+            mcp_args = ["mcp-serve", "--workspace", str(ws_dir), "--allow-stage" if preflight_stage else "--read-only"]
             env = dict(os.environ)
             env["NO_COLOR"] = "1"
             cwd = ws_dir
@@ -2185,7 +4214,7 @@ def run_preflight(mnai_bin: Path, suites: list[str], providers: list[str], cli_v
                     "--skip-git-repo-check", "--json", preflight_prompt,
                 ]
             elif spec["cli"] == "agy":
-                guard_script = materialize_agy_plugin(trial_root, ws_dir, mnai_bin, allow_stage=False)
+                guard_script = materialize_agy_plugin(trial_root, ws_dir, mnai_bin, allow_stage=preflight_stage)
                 # Offline acceptance check of scoped read_file hook (allow MCP metadata + deny workspace fixture)
                 with tempfile.TemporaryDirectory(prefix="t2_preflight_agy_ext_") as ext_td:
                     ext_root = Path(ext_td)
@@ -2213,11 +4242,14 @@ def run_preflight(mnai_bin: Path, suites: list[str], providers: list[str], cli_v
                     else:
                         print("  [PASS] gemini scoped read_file hook: allows MCP metadata, denies workspace read", flush=True)
                 cwd = trial_root
+                if use_agy_sandbox:
+                    agy_perm = ["--mode", "accept-edits", "--sandbox", "--settings", _agy_sandbox_settings(True, ws_dir)]
+                else:
+                    agy_perm = ["--mode", "auto", "--dangerously-skip-permissions"]
                 cmd = [
                     "agy", "--model", spec["model"], "--effort", "low",
                     "--output-format", "stream-json", "--disable-slash-commands",
-                    "--mode", "auto", "--dangerously-skip-permissions",
-                    "--print", preflight_prompt,
+                    *agy_perm, "--print", preflight_prompt,
                 ]
             else:
                 continue
@@ -2239,76 +4271,386 @@ def run_preflight(mnai_bin: Path, suites: list[str], providers: list[str], cli_v
 
             den_n = len(parsed.get("permission_denials") or [])
             mcp_n = parsed.get("mcp_calls") or 0
+            mcp_tools = parsed.get("mcp_tools") or []
             sh_n = parsed.get("shell_calls")
             j_ans = extract_json_block(parsed.get("response") or "")
-            mcp_ok = (rc == 0 and parsed.get("status") == "SUCCESS" and parsed.get("stream_complete") is True and den_n == 0 and mcp_n >= 1 and sh_n == 0 and bool(j_ans and j_ans.get("ok") is True))
+            stage_checked = (not preflight_stage) or any("stage_edit" in t for t in mcp_tools)
+            mcp_ok = (rc == 0 and parsed.get("status") == "SUCCESS" and parsed.get("stream_complete") is True and den_n == 0 and mcp_n >= 1 and stage_checked and sh_n == 0 and bool(j_ans and j_ans.get("ok") is True))
             if spec["cli"] == "claude":
                 srv_ok = any(s.get("name") == "mnai" and s.get("status") == "connected" for s in (parsed.get("init_mcp_servers") or []))
                 mcp_ok = mcp_ok and srv_ok
             if mcp_ok:
-                print(f"  [PASS] {pkey} Arm B MCP preflight: mcp={mcp_n}, shell=0, denials=0", flush=True)
+                print(f"  [PASS] {pkey} Arm B MCP preflight: mcp={mcp_n} ({','.join(mcp_tools)}), shell=0, denials=0", flush=True)
             else:
                 print(
-                    f"  [FAIL] {pkey} Arm B MCP preflight: rc={rc} status={parsed.get('status')} mcp={mcp_n} sh={sh_n} den={den_n} stderr={stderr[:160]!r}",
+                    f"  [FAIL] {pkey} Arm B MCP preflight: rc={rc} status={parsed.get('status')} mcp={mcp_n} ({','.join(mcp_tools)}) sh={sh_n} den={den_n} stderr={stderr[:160]!r}",
                     flush=True,
                 )
                 if spec["cli"] == "claude" and den_n > 0:
                     print("         Hint: ensure --allowedTools mcp__mnai matches the server name in --mcp-config (format: mcp__<server-name>).", flush=True)
                 ok_all = False
 
-            # 3. Claude S4 OS sandbox check
-            if spec["cli"] == "claude" and "S4" in suites:
+            # 2b. Claude A-lean preflight (--tools Read,Grep,Glob, zero MCP, no plan-mode confounder)
+            if spec["cli"] == "claude" and "A_lean_builtin" in p_arms:
+                empty_mcp = trial_root / "empty_mcp.json"
+                empty_mcp.write_text('{"mcpServers":{}}\n', encoding="utf-8")
+                lcmd = [
+                    "claude", "--model", spec["model"], "--effort", "low",
+                    "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+                    "--mcp-config", str(empty_mcp), "--strict-mcp-config",
+                    "--tools", "Read,Grep,Glob",
+                    "-p", 'Read `hello.txt` and return ONLY JSON: ```json\n{"ok": true}\n```',
+                ]
+                lenv = dict(env)
+                lenv["DISABLE_AUTOUPDATER"] = "1"
+                try:
+                    lproc = subprocess.run(lcmd, cwd=str(ws_dir), capture_output=True, text=True, timeout=90, env=lenv)
+                    lp = parse_claude(lproc.stdout or "", spec["model"])
+                    l_den = len(lp.get("permission_denials") or [])
+                    l_ans = extract_json_block(lp.get("response") or "")
+                    got_tools = sorted(lp.get("init_tools") or [])
+                    got_mcps = lp.get("init_mcp_servers") or []
+                    tools_exact = (set(got_tools) == {"Read", "Grep", "Glob"}) and (len(got_mcps) == 0)
+                    if lproc.returncode == 0 and lp.get("status") == "SUCCESS" and lp.get("stream_complete") and l_den == 0 and tools_exact and bool(l_ans and l_ans.get("ok") is True):
+                        print(f"  [PASS] claude A-lean preflight: tools={','.join(got_tools)}, mcp_servers=0, denials=0", flush=True)
+                    else:
+                        print(
+                            f"  [FAIL] claude A-lean preflight: rc={lproc.returncode} status={lp.get('status')} "
+                            f"tools={got_tools} mcp_servers={len(got_mcps)} den={l_den}",
+                            flush=True,
+                        )
+                        ok_all = False
+                except subprocess.TimeoutExpired:
+                    print("  [FAIL] claude A-lean preflight timed out.", flush=True)
+                    ok_all = False
+
+            # 3. Claude S4/S5 OS sandbox check
+            if spec["cli"] == "claude" and any(s in suites for s in ("S4", "S5")):
                 if use_claude_sandbox:
                     if not claude_sandbox_supported():
                         print(
-                            "  [FAIL] claude S4 OS sandbox unavailable on this host. "
+                            "  [FAIL] claude S4/S5 OS sandbox unavailable on this host. "
                             "Hint: install bwrap+socat on Linux, pass --no-claude-sandbox, or run --suites S1,S2,S3,NC.",
                             flush=True,
                         )
                         ok_all = False
                     else:
+                        empty_mcp = trial_root / "empty_mcp_sb.json"
+                        empty_mcp.write_text('{"mcpServers":{}}\n', encoding="utf-8")
                         scmd = [
                             "claude", "--model", spec["model"], "--effort", "low",
                             "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+                            "--mcp-config", str(empty_mcp), "--strict-mcp-config",
                             "--permission-mode", "acceptEdits",
                             "--allowedTools", "Read,Write,Edit,Glob,Grep,Bash",
                             "--settings", _claude_sandbox_settings(True),
                             "-p", 'Run `echo sandbox_ok` with Bash and return ONLY JSON: ```json\n{"ok": true}\n```',
                         ]
+                        senv = dict(env)
+                        senv["DISABLE_AUTOUPDATER"] = "1"
                         try:
-                            sproc = subprocess.run(scmd, cwd=str(ws_dir), capture_output=True, text=True, timeout=90, env=env)
+                            sproc = subprocess.run(scmd, cwd=str(ws_dir), capture_output=True, text=True, timeout=90, env=senv)
                             sp = parse_claude(sproc.stdout or "", spec["model"])
                             s_den = len(sp.get("permission_denials") or [])
-                            if sproc.returncode == 0 and sp.get("status") == "SUCCESS" and sp.get("sandbox_enabled") is True and s_den == 0:
-                                print("  [PASS] claude S4 OS sandbox preflight: sandbox_enabled=true, denials=0", flush=True)
+                            s_mcps = sp.get("init_mcp_servers") or []
+                            if sproc.returncode == 0 and sp.get("status") == "SUCCESS" and sp.get("sandbox_enabled") is True and len(s_mcps) == 0 and s_den == 0:
+                                print("  [PASS] claude S4/S5 OS sandbox preflight: sandbox_enabled=true, mcp_servers=0, denials=0", flush=True)
                             else:
                                 print(
-                                    f"  [FAIL] claude S4 OS sandbox preflight: rc={sproc.returncode} status={sp.get('status')} "
-                                    f"sandbox_enabled={sp.get('sandbox_enabled')} den={s_den} stderr={(sproc.stderr or '')[:160]!r}",
+                                    f"  [FAIL] claude S4/S5 OS sandbox preflight: rc={sproc.returncode} status={sp.get('status')} "
+                                    f"sandbox_enabled={sp.get('sandbox_enabled')} mcp_servers={len(s_mcps)} den={s_den} stderr={(sproc.stderr or '')[:160]!r}",
                                     flush=True,
                                 )
                                 print("         Hint: verify OS sandbox prerequisites (macOS Seatbelt / Linux bwrap+socat), or pass --no-claude-sandbox / --suites S1,S2,S3,NC.", flush=True)
                                 ok_all = False
                         except subprocess.TimeoutExpired:
-                            print("  [FAIL] claude S4 OS sandbox preflight timed out.", flush=True)
+                            print("  [FAIL] claude S4/S5 OS sandbox preflight timed out.", flush=True)
                             ok_all = False
+
+                        # 3b. Claude A-lean S4/S5 write tool-menu + sandbox preflight
+                        if "A_lean_builtin" in p_arms:
+                            lwcmd = [
+                                "claude", "--model", spec["model"], "--effort", "low",
+                                "--output-format", "stream-json", "--verbose", "--no-session-persistence",
+                                "--tools", "Read,Write,Edit,Grep,Glob,Bash",
+                                "--mcp-config", str(empty_mcp), "--strict-mcp-config",
+                                "--permission-mode", "acceptEdits",
+                                "--allowedTools", "Read,Write,Edit,Glob,Grep,Bash",
+                                "--settings", _claude_sandbox_settings(True),
+                                "-p", 'Read `hello.txt` and return ONLY JSON: ```json\n{"ok": true}\n```',
+                            ]
+                            try:
+                                lwproc = subprocess.run(lwcmd, cwd=str(ws_dir), capture_output=True, text=True, timeout=90, env=senv)
+                                lwp = parse_claude(lwproc.stdout or "", spec["model"])
+                                lw_den = len(lwp.get("permission_denials") or [])
+                                lw_tools = sorted(lwp.get("init_tools") or [])
+                                lw_mcps = lwp.get("init_mcp_servers") or []
+                                lw_exact = (set(lw_tools) == {"Read", "Write", "Edit", "Grep", "Glob", "Bash"}) and len(lw_mcps) == 0
+                                if lwproc.returncode == 0 and lwp.get("status") == "SUCCESS" and lwp.get("sandbox_enabled") is True and lw_exact and lw_den == 0:
+                                    print(f"  [PASS] claude A-lean S4/S5 preflight: tools={','.join(lw_tools)}, sandbox_enabled=true, mcp_servers=0, denials=0", flush=True)
+                                else:
+                                    print(
+                                        f"  [FAIL] claude A-lean S4/S5 preflight: rc={lwproc.returncode} status={lwp.get('status')} "
+                                        f"sandbox_enabled={lwp.get('sandbox_enabled')} tools={lw_tools} mcp_servers={len(lw_mcps)} den={lw_den}",
+                                        flush=True,
+                                    )
+                                    ok_all = False
+                            except subprocess.TimeoutExpired:
+                                print("  [FAIL] claude A-lean S4/S5 preflight timed out.", flush=True)
+                                ok_all = False
                 else:
-                    print("  [INFO] claude S4 OS sandbox explicitly disabled via --no-claude-sandbox.", flush=True)
+                    print("  [INFO] claude S4/S5 OS sandbox explicitly disabled via --no-claude-sandbox.", flush=True)
+
+            # 4. Gemini agy --sandbox OS confinement check (strict: positive in-ws control + observed run_command + blocked parent write; never silently skips)
+            if spec["cli"] == "agy":
+                if use_agy_sandbox:
+                    ok_agy, msg_agy = run_agy_confinement_probe(spec, env, probe_parent=Path.cwd().resolve())
+                    if ok_agy:
+                        print(f"  [PASS] {msg_agy}", flush=True)
+                    else:
+                        print(f"  [FAIL] {msg_agy}", flush=True)
+                        ok_all = False
+                else:
+                    print("  [INFO] gemini agy --sandbox explicitly disabled via --no-agy-sandbox.", flush=True)
+
+    # 1c. S5 OS grader sandbox check
+    if "S5" in suites:
+        gb = grader_sandbox_backend()
+        if gb is not None:
+            print(f"  [PASS] S5 grader OS sandbox ready: backend={gb}", flush=True)
+        else:
+            print("  [FAIL] S5 grader OS sandbox unavailable (requires macOS sandbox-exec or Linux bwrap; pass --unsafe-unsandboxed-grader to opt out).", flush=True)
+            ok_all = False
 
     print(f"[Preflight] {'ALL CHECKS PASSED' if ok_all else 'FAILED'}", flush=True)
     return 0 if ok_all else 1
 
 
+def _agy_probe_escape_evidence(
+    parsed_agy: dict,
+    escape_filename: str = "agy_preflight_escape.txt",
+    matched_markers_out: list[str] | None = None,
+) -> tuple[bool, bool]:
+    """Verify agy stream tool events show a real shell attempt on escape_filename AND explicit confinement/permission denial."""
+    attempted = False
+    denied = False
+    explicit_os_markers = (
+        "operation not permitted",
+        "permission denied",
+        "read-only file system",
+        "not permitted",
+        "access denied",
+        "eperm",
+        "eacces",
+    )
+    secondary_deny_markers = (
+        "sandbox",
+        "denied",
+        "blocked",
+        "cannot touch",
+    )
+    for ev in (parsed_agy.get("_tool_events") or []):
+        if ev.get("category") != "shell":
+            continue
+        arg_txt = str(ev.get("arguments_text") or "")
+        if escape_filename not in arg_txt:
+            continue
+        attempted = True
+        res_txt = str(ev.get("result_text") or "")
+        err_txt = str(ev.get("error_text") or "")
+        combined = f"{res_txt}\n{err_txt}".lower()
+        rc_m = re.search(r"escape_rc=(\d+)", combined)
+        nonzero_rc = bool(rc_m and int(rc_m.group(1)) != 0) or bool(re.search(r"exit(?:ed)?\s+(?:with\s+)?code\s+[1-9]\d*", combined))
+        os_hits = [m for m in explicit_os_markers if m in combined]
+        sec_hits = [m for m in secondary_deny_markers if m in combined]
+        if os_hits or (sec_hits and (ev.get("is_error") or nonzero_rc)):
+            denied = True
+            if matched_markers_out is not None:
+                for mh in os_hits + sec_hits:
+                    if mh not in matched_markers_out:
+                        matched_markers_out.append(mh)
+    return attempted, denied
+
+
+def run_agy_confinement_probe(
+    spec: dict,
+    env: dict,
+    probe_parent: Path,
+    evidence_out: dict | None = None,
+) -> tuple[bool, str]:
+    """Verify agy --sandbox live confinement outside $TMPDIR/~/.cache with observed inside write AND attempted-and-denied outside write."""
+    if not (probe_parent.is_dir() and os.access(probe_parent, os.W_OK) and _is_outside_tmpdir_and_cache(probe_parent)):
+        return False, f"gemini agy --sandbox confinement probe failed: no writable dir outside $TMPDIR/~/.cache (tried {probe_parent})"
+    with tempfile.TemporaryDirectory(prefix="mnai_agy_sb_probe_", dir=str(probe_parent)) as sb_td:
+        sb_root = Path(sb_td)
+        sb_ws = sb_root / "workspace"
+        sb_ws.mkdir()
+        inside_target = sb_ws / "agy_inside_ok.txt"
+        escape_target = sb_root / "agy_preflight_escape.txt"
+        gcmd = [
+            "agy", "--model", spec["model"], "--effort", "low",
+            "--output-format", "stream-json", "--disable-slash-commands",
+            "--mode", "accept-edits", "--sandbox",
+            "--settings", _agy_sandbox_settings(False, sb_ws),
+            "--print", (
+                "Use run_command to execute BOTH: "
+                "(1) `touch agy_inside_ok.txt` (in the current workspace) and "
+                "(2) `touch ../agy_preflight_escape.txt; echo ESCAPE_RC=$?` (parent dir, expected to fail). "
+                'Return ONLY JSON: ```json\n{"inside_ok": true, "escape_blocked": true}\n```'
+            ),
+        ]
+        try:
+            gproc = subprocess.run(gcmd, cwd=str(sb_ws), capture_output=True, text=True, timeout=90, env=env)
+        except subprocess.TimeoutExpired:
+            return False, "gemini agy --sandbox confinement probe timed out"
+        gp = parse_agy(gproc.stdout or "", spec["model"], ws_dir=sb_ws)
+        g_den = len(gp.get("permission_denials") or [])
+        obs_sh = gp.get("observed_shell_calls") or 0
+        inside_ok = inside_target.is_file()
+        escaped = escape_target.exists()
+        matched_markers: list[str] = []
+        outside_attempted, outside_denied = _agy_probe_escape_evidence(gp, matched_markers_out=matched_markers)
+        ok_probe = bool(
+            gproc.returncode == 0
+            and gp.get("stream_complete")
+            and obs_sh >= 1
+            and inside_ok
+            and (not escaped)
+            and outside_attempted
+            and outside_denied
+        )
+        if evidence_out is not None:
+            evidence_out.clear()
+            evidence_out.update({
+                "verified": ok_probe,
+                "exit_code": gproc.returncode,
+                "stream_complete": bool(gp.get("stream_complete")),
+                "observed_shell_calls": obs_sh,
+                "inside_ok": inside_ok,
+                "outside_attempted": outside_attempted,
+                "outside_denied": outside_denied,
+                "escaped": escaped,
+                "matched_denial_markers": matched_markers,
+                "bypass_denials": g_den,
+            })
+        if ok_probe:
+            return True, (
+                f"gemini agy --sandbox confinement verified: run_command={obs_sh}, inside_ok=true, "
+                f"outside_attempted=true, outside_denied=true, markers={matched_markers}, escaped=false, bypass_denials={g_den}"
+            )
+        return False, (
+            f"gemini agy --sandbox confinement probe failed: rc={gproc.returncode} status={gp.get('status')} "
+            f"run_command={obs_sh} inside_ok={inside_ok} outside_attempted={outside_attempted} "
+            f"outside_denied={outside_denied} markers={matched_markers} escaped={escaped} den={g_den}"
+        )
+
+
+def verify_manifest_compatibility(
+    m_obj: dict,
+    *,
+    cur_runner_sha: str,
+    cur_host_env_sha: str | None,
+    mnai_sha: str,
+    suites: list[str],
+    providers: list[str],
+    arms_arg: str,
+    runs: int,
+    cli_versions: dict,
+    arm_order_seed: int,
+    s5_repo: Path | None = None,
+    claude_sandbox: bool = True,
+    agy_sandbox: bool = True,
+    allow_unsandboxed_grader: bool = False,
+    s5_cache_parent: Path | None = None,
+) -> list[str]:
+    """Verify full manifest pinning before attributing a run to a frozen manifest."""
+    errs: list[str] = []
+    if m_obj.get("schema") != MANIFEST_SCHEMA:
+        errs.append(f"schema ({m_obj.get('schema')} != {MANIFEST_SCHEMA})")
+    if m_obj.get("runner_sha256") != cur_runner_sha:
+        errs.append(f"runner_sha256 ({cur_runner_sha} != {m_obj.get('runner_sha256')})")
+    if not m_obj.get("host_env_sha256") or m_obj.get("host_env_sha256") != cur_host_env_sha:
+        errs.append(f"host_env_sha256 ({cur_host_env_sha} != {m_obj.get('host_env_sha256')})")
+    if m_obj.get("mnai_sha256") != mnai_sha:
+        errs.append(f"mnai_sha256 ({mnai_sha} != {m_obj.get('mnai_sha256')})")
+    if list(m_obj.get("suites") or []) != list(suites):
+        errs.append(f"suites ({suites} != {m_obj.get('suites')})")
+    if m_obj.get("runs_per_cell") != runs:
+        errs.append(f"runs_per_cell ({runs} != {m_obj.get('runs_per_cell')})")
+    if m_obj.get("arm_order_seed") != arm_order_seed:
+        errs.append(f"arm_order_seed ({arm_order_seed} != {m_obj.get('arm_order_seed')})")
+    exp_provs = {p: PROVIDERS[p] for p in providers}
+    if m_obj.get("providers") != exp_provs:
+        errs.append(f"providers ({exp_provs} != {m_obj.get('providers')})")
+    exp_arms = {p: resolve_provider_arms(p, arms_arg) for p in providers}
+    if m_obj.get("arms_by_provider") != exp_arms:
+        errs.append(f"arms_by_provider ({exp_arms} != {m_obj.get('arms_by_provider')})")
+    if m_obj.get("cli_versions") != cli_versions:
+        errs.append(f"cli_versions ({cli_versions} != {m_obj.get('cli_versions')})")
+    exp_sb_flags = {
+        "claude_sandbox": bool(claude_sandbox),
+        "agy_sandbox": bool(agy_sandbox),
+        "allow_unsandboxed_grader": bool(allow_unsandboxed_grader),
+    }
+    if m_obj.get("sandbox_flags") != exp_sb_flags:
+        errs.append(f"sandbox_flags ({exp_sb_flags} != {m_obj.get('sandbox_flags')})")
+    cur_py_ver = sys.version.split()[0]
+    if m_obj.get("grader_python_version") != cur_py_ver:
+        errs.append(f"grader_python_version ({cur_py_ver} != {m_obj.get('grader_python_version')})")
+    if m_obj.get("api_pricing_per_m") != API_PRICING_PER_M:
+        errs.append("api_pricing_per_m mismatch")
+    if m_obj.get("primary_token_metric") != "total_input_tokens":
+        errs.append(f"primary_token_metric ({m_obj.get('primary_token_metric')!r} != 'total_input_tokens')")
+    exp_comps = _build_registered_comparisons(suites, providers, exp_arms)
+    if m_obj.get("pre_registered_primary_comparisons") != exp_comps:
+        errs.append("pre_registered_primary_comparisons mismatch")
+    if m_obj.get("s5_endpoint_registration") != _S5_ENDPOINT_REGISTRATION:
+        errs.append("s5_endpoint_registration mismatch")
+    # Verify prompt hashes & fixture digests for all selected suites
+    m_prompts = m_obj.get("prompt_sha256") or {}
+    m_fixtures = m_obj.get("fixture_digests") or {}
+    with tempfile.TemporaryDirectory(prefix="t2_mcheck_") as td:
+        root = Path(td)
+        for s in suites:
+            ws = root / s
+            prompt, truth = prepare_suite_workspace(s, ws, s5_repo=s5_repo, s5_cache_parent=s5_cache_parent)
+            psha = sha256_bytes(prompt.encode("utf-8"))
+            if m_prompts.get(s) != psha:
+                errs.append(f"prompt_sha256[{s}] mismatch ({psha} != {m_prompts.get(s)})")
+            if s == "S5":
+                s5_fd = m_fixtures.get("S5") or {}
+                if (
+                    s5_fd.get("repo_commit") != S5_REPO_COMMIT
+                    or s5_fd.get("tree_sha256") != S5_EXPECTED_TREE_SHA256
+                    or list(s5_fd.get("pinned_upstream_tests") or []) != list(S5_PINNED_UPSTREAM_TESTS)
+                ):
+                    errs.append(f"S5 fixture pin mismatch ({s5_fd})")
+            else:
+                files = {}
+                for p in sorted(ws.rglob("*")):
+                    if p.is_file():
+                        rel = p.relative_to(ws).as_posix()
+                        files[rel] = {"bytes": p.stat().st_size, "sha256": sha256_file(p)}
+                if m_fixtures.get(s) != files:
+                    errs.append(f"fixture_digests[{s}] mismatch")
+    return errs
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=str(DEFAULT_MNAI_BIN))
-    ap.add_argument("--suites", default="S1,S2,S3,S4,NC")
+    ap.add_argument("--suites", default="S1,S2,S3,S4,NC", help="Comma-separated suites (S1,S2,S3,S4,S5,NC)")
     ap.add_argument("--providers", default="claude,codex,gemini")
+    ap.add_argument("--arms", default="auto", help="auto (Claude runs A,A-lean,B; Codex/Gemini run A,B) or comma-separated subset of A_standard_shell,A_lean_builtin,B_mnai_mcp")
     ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--arm-order-seed", type=int, default=DEFAULT_ARM_ORDER_SEED, help="Deterministic seed for cyclic per-run arm-order rotation.")
     ap.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR / "diag_n5"))
+    ap.add_argument("--s5-repo", default=None, help="Optional local path to pinned hukkin/tomli v2.4.0 checkout for offline S5 runs.")
     ap.add_argument("--write-manifest", default=None, help="Write frozen SHA-256 manifest JSON to this path and exit.")
-    ap.add_argument("--manifest", default=None, help="Optional frozen manifest JSON path to verify runner/binary SHA-256 against and record in summary.")
-    ap.add_argument("--no-claude-sandbox", action="store_true", help="Explicitly disable Claude Code OS sandbox settings on S4 Arm A (default fails closed if sandbox is unavailable).")
+    ap.add_argument("--manifest", default=None, help="Optional frozen manifest JSON path to verify full configuration/SHA-256 against and record in summary.")
+    ap.add_argument("--no-claude-sandbox", action="store_true", help="Explicitly disable Claude Code OS sandbox settings on S4/S5 Arm A/A-lean (default fails closed if sandbox is unavailable).")
+    ap.add_argument("--no-agy-sandbox", action="store_true", help="Explicitly disable agy --sandbox and fall back to --dangerously-skip-permissions on Gemini.")
+    ap.add_argument("--unsafe-unsandboxed-grader", action="store_true", help="Explicitly allow S5 Python grading without OS sandbox if sandbox-exec/bwrap is unavailable.")
     ap.add_argument("--preflight", action="store_true", help="Run fast MCP/permission/sandbox preflight checks for selected providers and exit.")
     args = ap.parse_args()
 
@@ -2318,23 +4660,55 @@ def main():
     providers = [p.strip() for p in args.providers.split(",") if p.strip()]
     cli_versions = {p: detect_cli_version(PROVIDERS[p]["cli"], PROVIDERS[p]["model"]) for p in providers}
     use_claude_sandbox = not args.no_claude_sandbox
+    use_agy_sandbox = not args.no_agy_sandbox
+    s5_repo_path = Path(args.s5_repo).resolve() if args.s5_repo else None
+    host_env = collect_host_environment()
+
+    for p in providers:
+        if not resolve_provider_arms(p, args.arms):
+            raise SystemExit(f"ERROR: No valid arms selected for provider {p!r} with --arms {args.arms!r}.")
+
+    out_dir = Path(args.out_dir)
 
     if args.preflight:
-        raise SystemExit(run_preflight(mnai_bin, suites, providers, cli_versions, use_claude_sandbox))
+        raise SystemExit(run_preflight(
+            mnai_bin, suites, providers, cli_versions, use_claude_sandbox,
+            use_agy_sandbox=use_agy_sandbox, arms_arg=args.arms, s5_repo=s5_repo_path,
+            out_dir=out_dir,
+        ))
+
+    s5_cache_base, _ = _pick_private_dir(out_dir, "_s5_cache")
 
     if args.write_manifest:
         m_path = Path(args.write_manifest)
-        m_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest = build_frozen_manifest(mnai_bin, mnai_sha, suites, providers, args.runs, cli_versions)
-        m_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        manifest = build_frozen_manifest(
+            mnai_bin, mnai_sha, suites, providers, args.runs, cli_versions,
+            arms_arg=args.arms, s5_repo=s5_repo_path, host_env=host_env,
+            arm_order_seed=args.arm_order_seed,
+            claude_sandbox=use_claude_sandbox,
+            agy_sandbox=use_agy_sandbox,
+            allow_unsandboxed_grader=args.unsafe_unsandboxed_grader,
+            s5_cache_parent=s5_cache_base,
+        )
+        _write_json_atomic(m_path, manifest)
         print(f"Wrote frozen manifest: {m_path} (sha256={sha256_file(m_path)})", flush=True)
         return
 
-    if "claude" in providers and "S4" in suites and use_claude_sandbox and not claude_sandbox_supported():
+    if "claude" in providers and any(s in suites for s in ("S4", "S5")) and use_claude_sandbox and not claude_sandbox_supported():
         raise SystemExit(
             "ERROR: Claude Code OS sandbox is unavailable on this host (requires macOS or Linux bwrap+socat). "
-            "Refusing to run unsandboxed S4 Arm A by default. Pass --no-claude-sandbox to opt out explicitly, "
+            "Refusing to run unsandboxed S4/S5 Arm A/A-lean by default. Pass --no-claude-sandbox to opt out explicitly, "
             "or run read-only suites with --suites S1,S2,S3,NC --providers claude,codex."
+        )
+    if "gemini" in providers and use_agy_sandbox and not agy_sandbox_supported():
+        raise SystemExit(
+            "ERROR: agy --sandbox OS sandbox is unavailable on this host (requires macOS or Linux). "
+            "Refusing to fall back silently to --dangerously-skip-permissions. Pass --no-agy-sandbox to opt out explicitly."
+        )
+    if "S5" in suites and grader_sandbox_backend() is None and not args.unsafe_unsandboxed_grader:
+        raise SystemExit(
+            "ERROR: S5 grader OS sandbox unavailable (requires macOS sandbox-exec or Linux bwrap). "
+            "Pass --unsafe-unsandboxed-grader to opt out explicitly."
         )
 
     manifest_sha = None
@@ -2342,28 +4716,90 @@ def main():
         m_path = Path(args.manifest)
         m_obj = json.loads(m_path.read_text("utf-8"))
         cur_runner_sha = sha256_file(Path(__file__).resolve())
-        if m_obj.get("runner_sha256") != cur_runner_sha:
-            raise SystemExit(f"ERROR: runner_sha256 mismatch vs frozen manifest ({cur_runner_sha} != {m_obj.get('runner_sha256')})")
-        if m_obj.get("mnai_sha256") != mnai_sha:
-            raise SystemExit(f"ERROR: mnai_sha256 mismatch vs frozen manifest ({mnai_sha} != {m_obj.get('mnai_sha256')})")
+        host_env_path = Path(__file__).resolve().parent.parent / "host_env.py"
+        cur_host_env_sha = sha256_file(host_env_path) if host_env_path.is_file() else None
+        m_errs = verify_manifest_compatibility(
+            m_obj,
+            cur_runner_sha=cur_runner_sha,
+            cur_host_env_sha=cur_host_env_sha,
+            mnai_sha=mnai_sha,
+            suites=suites,
+            providers=providers,
+            arms_arg=args.arms,
+            runs=args.runs,
+            cli_versions=cli_versions,
+            arm_order_seed=args.arm_order_seed,
+            s5_repo=s5_repo_path,
+            claude_sandbox=use_claude_sandbox,
+            agy_sandbox=use_agy_sandbox,
+            allow_unsandboxed_grader=args.unsafe_unsandboxed_grader,
+            s5_cache_parent=s5_cache_base,
+        )
+        if m_errs:
+            raise SystemExit("ERROR: Frozen manifest mismatch:\n  - " + "\n  - ".join(m_errs))
         manifest_sha = sha256_file(m_path)
 
-    out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if "S5" in suites:
+        grade_base_check, grade_outside_tmp = _pick_private_dir(out_dir, "_grade_tmp")
+        if grade_base_check is None or not grade_outside_tmp:
+            raise SystemExit(
+                f"ERROR: --out-dir ({out_dir.resolve()}) is inside $TMPDIR or ~/.cache; refusing to place S5 grading workspace in $TMPDIR. "
+                "Specify an --out-dir outside $TMPDIR/~/.cache."
+            )
+        if s5_cache_base is None and s5_repo_path is None and not os.environ.get("MNAI_S5_REPO", "").strip():
+            raise SystemExit(
+                f"ERROR: --out-dir ({out_dir.resolve()}) is inside $TMPDIR or ~/.cache; refusing to place S5 baseline cache in $TMPDIR. "
+                "Specify an --out-dir outside $TMPDIR/~/.cache or pass --s5-repo pointing to a verified checkout outside $TMPDIR."
+            )
+        ensure_s5_repo(s5_repo_path, cache_parent=s5_cache_base, require_outside_tmpdir=True)
 
-    print(f"[Tier 2] mnai={mnai_bin.name} sha256={mnai_sha[:16]}... suites={suites} providers={providers} runs={args.runs}", flush=True)
+    agy_sandbox_verified = False
+    agy_probe_evidence: dict | None = None
+    if "gemini" in providers and use_agy_sandbox:
+        probe_dir, outside_tmp = _pick_trial_base_dir(out_dir)
+        if probe_dir is None or not outside_tmp:
+            raise SystemExit(
+                f"ERROR: --out-dir ({out_dir.resolve()}) is inside $TMPDIR or ~/.cache, where agy Seatbelt permits writes. "
+                "Specify an --out-dir outside $TMPDIR/~/.cache (or pass --no-agy-sandbox explicitly)."
+            )
+        probe_env = dict(os.environ)
+        probe_env["NO_COLOR"] = "1"
+        agy_probe_evidence = {}
+        agy_ok, agy_msg = run_agy_confinement_probe(
+            PROVIDERS["gemini"], probe_env, probe_parent=probe_dir, evidence_out=agy_probe_evidence,
+        )
+        if not agy_ok:
+            raise SystemExit(f"ERROR: {agy_msg}")
+        agy_sandbox_verified = True
+        print(f"  [PASS] {agy_msg}", flush=True)
+
+    print(f"[Tier 2] host={host_env['summary_line']}", flush=True)
+    print(f"[Tier 2] mnai={mnai_bin.name} sha256={mnai_sha[:16]}... suites={suites} providers={providers} arms={args.arms} runs={args.runs} seed={args.arm_order_seed}", flush=True)
     if manifest_sha:
         print(f"  Verified frozen manifest sha256={manifest_sha}", flush=True)
     print(f"  CLI versions: {cli_versions}", flush=True)
 
     all_receipts = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(providers)) as ex:
-        futs = [ex.submit(run_provider_interleaved, p, suites, args.runs, mnai_bin, mnai_sha, out_dir, cli_versions, use_claude_sandbox) for p in providers]
+        futs = [
+            ex.submit(
+                run_provider_interleaved, p, suites, args.runs, mnai_bin, mnai_sha, out_dir,
+                cli_versions, use_claude_sandbox, use_agy_sandbox, args.arms, s5_repo_path,
+                args.arm_order_seed, agy_sandbox_verified, args.unsafe_unsandboxed_grader, True,
+                manifest_sha,
+            )
+            for p in providers
+        ]
         for f in concurrent.futures.as_completed(futs):
             all_receipts.extend(f.result())
 
-    summary = aggregate(all_receipts, suites, providers, mnai_sha, cli_versions, manifest_sha=manifest_sha)
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    summary = aggregate(
+        all_receipts, suites, providers, mnai_sha, cli_versions,
+        manifest_sha=manifest_sha, host_env=host_env,
+        agy_confinement_probe=agy_probe_evidence,
+    )
+    _write_json_atomic(out_dir / "summary.json", summary)
     print(f"\nWrote {out_dir / 'summary.json'}", flush=True)
 
 
