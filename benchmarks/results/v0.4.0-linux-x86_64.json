@@ -1,0 +1,469 @@
+{
+  "schema": "mnai.bench.tier1.v2",
+  "timestamp_utc": "2026-12-17T22:45:40Z",
+  "platform": {
+    "label": "linux-x86_64",
+    "system": "Linux",
+    "machine": "x86_64",
+    "cpu_count": 4,
+    "python_version": "3.11.2",
+    "os": {
+      "name": "Debian GNU/Linux 12",
+      "version": "12",
+      "build": null,
+      "kernel": "Linux 6.1.0"
+    },
+    "hardware": {
+      "model_name": "Google Compute Engine",
+      "model_identifier": null,
+      "model_year": null,
+      "chip": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+      "cpu_cores_total": 4,
+      "cpu_cores_performance": null,
+      "cpu_cores_efficiency": null,
+      "gpu_cores": null,
+      "memory_gb": 15.6
+    },
+    "toolchain": {
+      "host_default_compiler": "gcc 12.2.0",
+      "compiler_role": "host_default_cc_not_guaranteed_binary_builder",
+      "python_version": "3.11.2"
+    },
+    "summary_line": "Google Compute Engine, Intel(R) Xeon(R) CPU @ 2.20GHz (4-core CPU), 15.6 GB RAM, Debian GNU/Linux 12, host cc: gcc 12.2.0"
+  },
+  "binary": {
+    "name": "mnai-v0.4.0-linux-x86_64",
+    "sha256": "7050cd2db46aec64ae619618ed939b6c26a878cdd01dc068efd33da4ca374385",
+    "bytes": 195216
+  },
+  "config": {
+    "iterations": 50,
+    "warmup": 3
+  },
+  "groups": {
+    "B1_footprint_startup": {
+      "version": "mnai 0.4.0",
+      "binary_bytes": 195216,
+      "runtime_deps": [
+        "libc.so.6",
+        "ld-linux-x86-64.so.2"
+      ],
+      "runtime_dep_count": 2,
+      "cold_version": {
+        "iterations": 50,
+        "p50_ms": 1.269,
+        "p95_ms": 1.516,
+        "min_ms": 1.055,
+        "max_ms": 1.689,
+        "mean_ms": 1.291,
+        "peak_rss_kib": 10300.0
+      },
+      "cold_selftest": {
+        "iterations": 30,
+        "p50_ms": 37.016,
+        "p95_ms": 40.879,
+        "min_ms": 32.963,
+        "max_ms": 42.385,
+        "mean_ms": 37.013
+      },
+      "cold_mcp_init_ping": {
+        "iterations": 50,
+        "p50_ms": 1.331,
+        "p95_ms": 1.708,
+        "min_ms": 1.184,
+        "max_ms": 1.864,
+        "mean_ms": 1.388,
+        "peak_rss_kib": 10340.0
+      },
+      "baselines": {
+        "python3_noop": {
+          "iterations": 30,
+          "p50_ms": 16.739,
+          "p95_ms": 17.621,
+          "min_ms": 16.2,
+          "max_ms": 19.562,
+          "mean_ms": 16.883,
+          "peak_rss_kib": 10308.0
+        },
+        "node_noop": {
+          "available": false
+        }
+      }
+    },
+    "B2_mcp_persistent_batching": {
+      "read_batch_16": {
+        "batched_1_call": {
+          "iterations": 50,
+          "p50_ms": 1.202,
+          "p95_ms": 1.564,
+          "min_ms": 1.092,
+          "max_ms": 1.666,
+          "mean_ms": 1.256
+        },
+        "sequential_16_calls": {
+          "iterations": 50,
+          "p50_ms": 3.111,
+          "p95_ms": 5.223,
+          "min_ms": 2.009,
+          "max_ms": 5.773,
+          "mean_ms": 3.278
+        },
+        "rpc_roundtrip_reduction": "16 -> 1",
+        "p50_speedup_x": 2.59
+      },
+      "query_batch_8": {
+        "batched_1_call": {
+          "iterations": 50,
+          "p50_ms": 1.629,
+          "p95_ms": 2.136,
+          "min_ms": 1.41,
+          "max_ms": 2.496,
+          "mean_ms": 1.684
+        },
+        "sequential_8_calls": {
+          "iterations": 50,
+          "p50_ms": 3.5,
+          "p95_ms": 4.25,
+          "min_ms": 2.43,
+          "max_ms": 4.679,
+          "mean_ms": 3.529
+        },
+        "rpc_roundtrip_reduction": "8 -> 1",
+        "p50_speedup_x": 2.15
+      },
+      "sustained_100_call_session": {
+        "calls_succeeded": 100,
+        "calls_total": 100,
+        "zero_call_cliff": true,
+        "total_wall_ms": 93.785,
+        "per_call": {
+          "iterations": 100,
+          "p50_ms": 0.882,
+          "p95_ms": 1.524,
+          "min_ms": 0.124,
+          "max_ms": 1.676,
+          "mean_ms": 0.841
+        }
+      }
+    },
+    "B3_streaming_search_list": {
+      "corpus": {
+        "files_non_secret": 29,
+        "total_bytes": 13889849,
+        "total_mib": 13.25
+      },
+      "note": "mnai enforces strict UTF-8 validation, pre-match secret redaction, secret-filename exclusion, and SHA-256 snapshot cursor binding on every scan.",
+      "list": {
+        "iterations": 50,
+        "p50_ms": 143.91,
+        "p95_ms": 146.188,
+        "min_ms": 141.248,
+        "max_ms": 146.681,
+        "mean_ms": 143.872,
+        "output_bytes": 4386,
+        "entries": 29
+      },
+      "search_compact_page1": {
+        "iterations": 50,
+        "p50_ms": 266.43,
+        "p95_ms": 269.989,
+        "min_ms": 263.121,
+        "max_ms": 272.182,
+        "mean_ms": 266.636,
+        "output_bytes": 6436,
+        "hits": 64,
+        "total_matches": 248
+      },
+      "search_count_only": {
+        "iterations": 50,
+        "p50_ms": 265.828,
+        "p95_ms": 269.809,
+        "min_ms": 262.034,
+        "max_ms": 271.013,
+        "mean_ms": 266.097,
+        "output_bytes": 1461,
+        "total_matches": 248
+      },
+      "search_8_patterns_count_only": {
+        "iterations": 50,
+        "p50_ms": 279.275,
+        "p95_ms": 284.784,
+        "min_ms": 275.683,
+        "max_ms": 289.899,
+        "mean_ms": 280.089,
+        "output_bytes": 1569,
+        "total_matches": 68
+      },
+      "search_context_3": {
+        "iterations": 50,
+        "p50_ms": 272.099,
+        "p95_ms": 276.254,
+        "min_ms": 268.709,
+        "max_ms": 277.604,
+        "mean_ms": 272.325,
+        "output_bytes": 2988,
+        "hits": 4
+      },
+      "search_cursor_page2": {
+        "iterations": 50,
+        "p50_ms": 268.967,
+        "p95_ms": 272.53,
+        "min_ms": 264.791,
+        "max_ms": 276.674,
+        "mean_ms": 269.202,
+        "output_bytes": 5351,
+        "hits": 64
+      },
+      "baselines": {
+        "grep_rn_no_safety": {
+          "iterations": 30,
+          "p50_ms": 8.848,
+          "p95_ms": 9.551,
+          "min_ms": 8.563,
+          "max_ms": 9.836,
+          "mean_ms": 8.95,
+          "output_bytes": 16784
+        },
+        "rg_n_no_safety": {
+          "available": false
+        }
+      }
+    },
+    "B4_structured_query": {
+      "csv_1500_rows": {
+        "raw_bytes": 157914,
+        "schema_only": {
+          "iterations": 50,
+          "p50_ms": 5.172,
+          "p95_ms": 5.634,
+          "min_ms": 4.963,
+          "max_ms": 6.062,
+          "mean_ms": 5.229,
+          "output_bytes": 305,
+          "byte_reduction_pct": 99.81
+        },
+        "filter_select_limit20": {
+          "iterations": 50,
+          "p50_ms": 5.243,
+          "p95_ms": 5.504,
+          "min_ms": 4.964,
+          "max_ms": 5.73,
+          "mean_ms": 5.273,
+          "output_bytes": 1453,
+          "byte_reduction_pct": 99.08
+        },
+        "group_by_count_only": {
+          "iterations": 50,
+          "p50_ms": 5.383,
+          "p95_ms": 5.84,
+          "min_ms": 5.152,
+          "max_ms": 6.02,
+          "mean_ms": 5.449,
+          "output_bytes": 427,
+          "byte_reduction_pct": 99.73
+        }
+      },
+      "dsv_semicolon_24000_rows": {
+        "raw_bytes": 1224000,
+        "filter_group_count": {
+          "iterations": 50,
+          "p50_ms": 38.131,
+          "p95_ms": 39.426,
+          "min_ms": 36.905,
+          "max_ms": 41.468,
+          "mean_ms": 38.219,
+          "output_bytes": 300,
+          "byte_reduction_pct": 99.98
+        }
+      },
+      "nested_json_750_objects": {
+        "raw_bytes": 150847,
+        "filter_group_count": {
+          "iterations": 50,
+          "p50_ms": 7.12,
+          "p95_ms": 7.704,
+          "min_ms": 6.668,
+          "max_ms": 8.01,
+          "mean_ms": 7.177,
+          "output_bytes": 365,
+          "byte_reduction_pct": 99.76
+        }
+      },
+      "jsonl_11500_lines": {
+        "raw_bytes": 1973130,
+        "filter_select_limit25": {
+          "iterations": 50,
+          "p50_ms": 45.409,
+          "p95_ms": 46.935,
+          "min_ms": 44.48,
+          "max_ms": 47.483,
+          "mean_ms": 45.634,
+          "output_bytes": 1937,
+          "byte_reduction_pct": 99.9
+        }
+      },
+      "baselines": {
+        "python3_csv_filter": {
+          "iterations": 30,
+          "p50_ms": 36.097,
+          "p95_ms": 37.915,
+          "min_ms": 35.148,
+          "max_ms": 38.398,
+          "mean_ms": 36.25
+        },
+        "python3_jsonl_filter": {
+          "iterations": 30,
+          "p50_ms": 72.392,
+          "p95_ms": 74.883,
+          "min_ms": 70.078,
+          "max_ms": 75.981,
+          "mean_ms": 72.537
+        },
+        "jq_nested_json": {
+          "iterations": 30,
+          "p50_ms": 39.757,
+          "p95_ms": 40.766,
+          "min_ms": 38.891,
+          "max_ms": 41.457,
+          "mean_ms": 39.8
+        },
+        "jq_jsonl_filter": {
+          "iterations": 30,
+          "p50_ms": 115.063,
+          "p95_ms": 117.246,
+          "min_ms": 112.382,
+          "max_ms": 118.119,
+          "mean_ms": 115.121
+        }
+      }
+    },
+    "B5_diagnostics_sanitizer": {
+      "diagnostics_jsonl": {
+        "raw_bytes": 497996,
+        "reduced_json_bytes": 7614,
+        "reduced_after_bytes": 7009,
+        "byte_reduction_pct": 98.59,
+        "unique_groups": 4,
+        "error_groups": 2,
+        "warning_groups": 2,
+        "lossless_expand_sha256_verified": true,
+        "summarize": {
+          "iterations": 50,
+          "p50_ms": 17.98,
+          "p95_ms": 18.665,
+          "min_ms": 17.486,
+          "max_ms": 18.876,
+          "mean_ms": 18.046
+        },
+        "expand_verify": {
+          "iterations": 50,
+          "p50_ms": 22.97,
+          "p95_ms": 23.761,
+          "min_ms": 22.282,
+          "max_ms": 25.126,
+          "mean_ms": 22.996
+        }
+      },
+      "sanitizer_asan_trace": {
+        "raw_bytes": 6469,
+        "reduced_bytes": 628,
+        "byte_reduction_pct": 90.29,
+        "host_path_segments_remaining": 0,
+        "primary_frames": 6,
+        "reduce": {
+          "iterations": 50,
+          "p50_ms": 1.718,
+          "p95_ms": 1.999,
+          "min_ms": 1.541,
+          "max_ms": 2.402,
+          "mean_ms": 1.739
+        }
+      }
+    },
+    "B6_diff_stage_checkpoint_f1b": {
+      "multi_hunk_diff_512kib_8_hunks": {
+        "raw_file_bytes": 531690,
+        "compact_compare_bytes": 1903,
+        "staged_diff_json_bytes": 5585,
+        "unified_diff_u_bytes": 5205,
+        "byte_reduction_vs_raw_pct": 99.64,
+        "hunk_count": 8,
+        "verified_replay": true,
+        "diff_compare": {
+          "iterations": 50,
+          "p50_ms": 23.766,
+          "p95_ms": 25.104,
+          "min_ms": 23.126,
+          "max_ms": 26.378,
+          "mean_ms": 23.959
+        },
+        "stage_from_file": {
+          "iterations": 30,
+          "p50_ms": 55.272,
+          "p95_ms": 56.859,
+          "min_ms": 53.964,
+          "max_ms": 57.628,
+          "mean_ms": 55.397
+        },
+        "diff_staged": {
+          "iterations": 50,
+          "p50_ms": 47.188,
+          "p95_ms": 48.534,
+          "min_ms": 45.978,
+          "max_ms": 49.056,
+          "mean_ms": 47.262
+        }
+      },
+      "checkpoint_500_files": {
+        "workspace_files": 500,
+        "double_scan": {
+          "iterations": 30,
+          "p50_ms": 34.166,
+          "p95_ms": 36.53,
+          "min_ms": 32.935,
+          "max_ms": 37.478,
+          "mean_ms": 34.41
+        }
+      },
+      "format_1b_4mib": {
+        "payload_bytes": 4187035,
+        "sha256_roundtrip_verified": true,
+        "fold": {
+          "iterations": 30,
+          "p50_ms": 88.47,
+          "p95_ms": 91.781,
+          "min_ms": 86.938,
+          "max_ms": 92.423,
+          "mean_ms": 88.872,
+          "p50_mib_per_sec": 45.1
+        },
+        "unfold": {
+          "iterations": 30,
+          "p50_ms": 54.806,
+          "p95_ms": 58.001,
+          "min_ms": 53.275,
+          "max_ms": 58.722,
+          "mean_ms": 55.272,
+          "p50_mib_per_sec": 72.9
+        }
+      }
+    },
+    "B7_security_scorecard": {
+      "all_passed": true,
+      "checks": {
+        "canonical_20_secret_filenames_read_blocked": "20/20",
+        "canonical_20_secret_filenames_list_excluded": "20/20",
+        "inline_pem_and_token_redacted": true,
+        "escaped_unicode_mcp_secret_blocked": true,
+        "closed_oracle_query_count_only_blocked": true,
+        "path_traversal_blocked": true,
+        "symlink_escape_blocked": true,
+        "stale_search_cursor_blocked": true,
+        "stale_stage_revision_blocked": true,
+        "pre_stage_expected_base_drift_blocked": true,
+        "leaked_secret_bytes": 0
+      },
+      "raw_shell_baseline_note": "Standard cat/grep/jq read all 20 secret filenames, inline PEM/token bodies, and unredacted CSV columns unless externally wrapped."
+    }
+  }
+}

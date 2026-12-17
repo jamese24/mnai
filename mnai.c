@@ -815,7 +815,9 @@ static int mnai_publish(const char *p, const uint8_t *d, size_t n, bool replace)
     return -1;
 #endif
 }
+#ifndef _WIN32
 static int mnai_raw_write_nofollow(const char *p, const uint8_t *d, size_t n) { return mnai_publish(p, d, n, true); }
+#endif
 static uint8_t *mnai_read_file(const char *p, size_t *out_n) {
     if (mnai_is_path_denied(p) || mnai_is_internal_rel(p)) { return NULL; }
     return mnai_raw_read_nofollow(p, MNAI_PAYLOAD_MAX, out_n);

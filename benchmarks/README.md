@@ -47,7 +47,8 @@ python3 benchmarks/run_bench.py \
 
 **`v0.4.0`:**
 
-- `benchmarks/results/v0.4.0-darwin-arm64.json` — `MacBook Pro (14-inch, M4 Pro, 2024; Mac16,8), Apple M4 Pro (14-core CPU: 10P+4E, 20-core GPU), 48 GB RAM, macOS 27.2.1 (26B131), host cc: Apple clang 21.0.0` (`mnai` `v0.4.0`, `224,024 B`, SHA-256 `bcb6d2f84c54999c...`, `7/7` groups PASS, `0` leaked secret bytes). Linux `x86_64` `v0.4.0` Tier 1 results will be added alongside the Linux release build.
+- `benchmarks/results/v0.4.0-darwin-arm64.json` — `MacBook Pro (14-inch, M4 Pro, 2024; Mac16,8), Apple M4 Pro (14-core CPU: 10P+4E, 20-core GPU), 48 GB RAM, macOS 27.2.1 (26B131), host cc: Apple clang 21.0.0` (`mnai` `v0.4.0`, `224,024 B`, SHA-256 `bcb6d2f84c54999c...`, `7/7` groups PASS, `0` leaked secret bytes).
+- `benchmarks/results/v0.4.0-linux-x86_64.json` — `Google Compute Engine, Intel(R) Xeon(R) CPU @ 2.20GHz (4-core CPU), 15.6 GB RAM, Debian GNU/Linux 12, host cc: gcc 12.2.0` (`mnai-v0.4.0-linux-x86_64`, `195,216 B`, SHA-256 `7050cd2db46aec64...`, `7/7` groups PASS, `0` leaked secret bytes).
 
 **Immutable `v0.3.0` archive** (matching `v0.3.0` `SHA256SUMS.txt`):
 
