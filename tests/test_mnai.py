@@ -2890,7 +2890,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     assert {g["match"] for g in u8_em["match_groups"]} == {"\U0001f6f8", "z"}, u8_em
 
     # 7. F-P1-07: max_bytes minimum floor (>= 256) & strict <= 256 inner JSON budget across all diff modes
-    mb_ws = ws / "mb_ws"
+    mb_ws = ws / "m"
     mb_ws.mkdir()
     mb_base = "".join(f"line_{i:03d}_original_padding_text_abcdef\n" for i in range(60))
     mb_new = "".join(f"line_{i:03d}_MODIFIED_padding_text_abcdef\n" for i in range(60))
@@ -4840,7 +4840,7 @@ def check_22_v060_unicode_casefold_and_apple_fgetpath(mnai_bin, ws):
 
 def main():
     t_start = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="mnai-test-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="mt-") as tmp:
         root = pathlib.Path(tmp)
         build_dir = root / "build"
         build_dir.mkdir()
@@ -4873,8 +4873,8 @@ def main():
             ("21_v060_batch_compound_stage_and_compact_mcp", check_21_v060_batch_compound_stage_and_compact_mcp),
             ("22_v060_unicode_casefold_and_apple_fgetpath", check_22_v060_unicode_casefold_and_apple_fgetpath),
         ]
-        for name, fn in cases:
-            ws = root / f"ws_{name}"
+        for idx, (name, fn) in enumerate(cases, start=2):
+            ws = root / f"w{idx:02d}"
             ws.mkdir()
             detail = fn(mnai_bin, ws)
             results.append((name, detail))

@@ -177,7 +177,7 @@ jobs:
         shell: bash
         run: |
           ./mnai.exe selftest
-          MNAI_BIN="./mnai.exe" python tests/test_mnai.py
+          TMP="${RUNNER_TEMP:-$TMP}" TEMP="${RUNNER_TEMP:-$TEMP}" MNAI_BIN="./mnai.exe" python tests/test_mnai.py
 
       - name: Stage Windows x86_64 binary artifact
         shell: bash
