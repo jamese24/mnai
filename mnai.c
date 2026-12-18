@@ -6954,7 +6954,7 @@ typedef BY_HANDLE_FILE_INFORMATION mnai_file_id;
 static bool mnai_file_identity(const char *p, mnai_file_id *id) {
     wchar_t wp[1024];
     if (!mnai_u8_to_w(p, wp, 1024U)) { return false; }
-    HANDLE fd = CreateFileW(wp, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+    HANDLE fd = CreateFileW(wp, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                             OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (fd == INVALID_HANDLE_VALUE) { return false; }
     bool ok = GetFileInformationByHandle(fd, id) != 0;
@@ -7202,7 +7202,7 @@ static bool mnai_win_ensure_stage_subdir(const char *sub_dir, DWORD exp_vol) {
     }
     wchar_t wsub[1024];
     if (!mnai_u8_to_w(sub_dir, wsub, 1024U)) { return false; }
-    HANDLE sh = CreateFileW(wsub, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    HANDLE sh = CreateFileW(wsub, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (sh == INVALID_HANDLE_VALUE) { return false; }
     BY_HANDLE_FILE_INFORMATION sfi;
@@ -7220,7 +7220,7 @@ static HANDLE mnai_win_open_prev_dir(DWORD exp_vol, BY_HANDLE_FILE_INFORMATION *
             return INVALID_HANDLE_VALUE;
         }
     }
-    HANDLE h = CreateFileW(L".mnai-stage\\.prev", FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    HANDLE h = CreateFileW(L".mnai-stage\\.prev", FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) { return INVALID_HANDLE_VALUE; }
     BY_HANDLE_FILE_INFORMATION fi;
@@ -7245,7 +7245,7 @@ static bool mnai_win_verify_prev_dir(HANDLE prev_h, const BY_HANDLE_FILE_INFORMA
         hfi.nFileIndexLow != exp_fi->nFileIndexLow) {
         return false;
     }
-    HANDLE ch = CreateFileW(L".mnai-stage\\.prev", FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    HANDLE ch = CreateFileW(L".mnai-stage\\.prev", FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (ch == INVALID_HANDLE_VALUE) { return false; }
     BY_HANDLE_FILE_INFORMATION cfi;
@@ -8115,7 +8115,7 @@ static int mnai_commit_stage(const char *rel, const char *sp, const char *conten
     const char *sp_leaf = sp + 12U;
     const char *meta_leaf = metadata + 12U;
 #ifdef _WIN32
-    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE, FILE_SHARE_READ, NULL,
+    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL,
                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (dirh == INVALID_HANDLE_VALUE) { return (GetLastError() == ERROR_SHARING_VIOLATION) ? MNAI_STALE : -1; }
     BY_HANDLE_FILE_INFORMATION dinfo;
@@ -9162,7 +9162,7 @@ static int mnai_op_diff_ex(const char *rel, size_t max_bytes, bool compact_revie
         if (rc == 0 && (mnai_pal_is_symlink(".mnai-stage") || mnai_pal_is_dir(".mnai-stage"))) { return MNAI_STALE; }
         return rc;
     }
-    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (dirh == INVALID_HANDLE_VALUE) { return -1; }
     BY_HANDLE_FILE_INFORMATION dinfo;
@@ -9216,7 +9216,7 @@ static int mnai_op_diff_batch_ex(const char *const *paths, size_t n_paths, size_
     if (!mnai_pal_is_dir(".mnai-stage")) {
         stage_absent = true;
     } else {
-        dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+        dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (dirh == INVALID_HANDLE_VALUE) { return -1; }
         BY_HANDLE_FILE_INFORMATION dinfo;
@@ -9438,7 +9438,7 @@ static int mnai_op_checkpoint_raw(const char *scope_dir, const char *exclude_seg
     if (mnai_pal_is_symlink(".mnai-stage")) { mnai_coverage_t ec = {0}; mnai_ckpt_err_json(eb, "stage_symlink", &ec); return -2; }
     if (!mnai_ensure_stage_dir()) { mnai_coverage_t ec = {0}; mnai_ckpt_err_json(eb, "stage_write_failed", &ec); return -1; }
 #ifdef _WIN32
-    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE, FILE_SHARE_READ, NULL,
+    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL,
                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (dirh == INVALID_HANDLE_VALUE) {
         if (GetLastError() == ERROR_SHARING_VIOLATION) { return MNAI_STALE; }
@@ -9845,7 +9845,7 @@ static int mnai_op_stage_ex(const char *rel, const char *content, size_t clen, b
         ov.remove = false;
         int dry_rc = 0;
 #ifdef _WIN32
-        HANDLE dirh_ro = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY, FILE_SHARE_READ, NULL,
+        HANDLE dirh_ro = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL,
                                      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (dirh_ro != INVALID_HANDLE_VALUE) {
             BY_HANDLE_FILE_INFORMATION dinfo;
@@ -10305,7 +10305,7 @@ static int mnai_op_stage_batch(const mnai_stage_file_req_t *reqs, size_t n_files
             mnai_stage_prep_free(prep, n_files); return -1;
         }
 #ifdef _WIN32
-        HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE, FILE_SHARE_READ, NULL,
+        HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL,
                                   OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (dirh == INVALID_HANDLE_VALUE) {
             DWORD derr = GetLastError();
@@ -10805,7 +10805,7 @@ static int mnai_op_stage_batch(const mnai_stage_file_req_t *reqs, size_t n_files
     } else {
         int dry_rc = 0;
 #ifdef _WIN32
-        HANDLE dirh_ro = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY, FILE_SHARE_READ, NULL,
+        HANDLE dirh_ro = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL,
                                      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
         if (dirh_ro != INVALID_HANDLE_VALUE) {
             BY_HANDLE_FILE_INFORMATION dinfo;
@@ -12985,7 +12985,7 @@ static int mnai_op_stage_status(mnai_buf_t *jb) {
     }
     mnai_slist_t leaves = {0};
 #ifdef _WIN32
-    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE, FILE_SHARE_READ, NULL,
+    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL,
                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (dirh == INVALID_HANDLE_VALUE) { return (GetLastError() == ERROR_SHARING_VIOLATION) ? MNAI_STALE : -1; }
     BY_HANDLE_FILE_INFORMATION dinfo;
@@ -13334,7 +13334,7 @@ static int mnai_op_apply(const char *const *paths, size_t n_paths, bool apply_al
     if (!S_ISDIR(stg_st.st_mode)) { return -2; }
 #endif
 #ifdef _WIN32
-    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE, FILE_SHARE_READ, NULL,
+    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL,
                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (dirh == INVALID_HANDLE_VALUE) { return (GetLastError() == ERROR_SHARING_VIOLATION) ? MNAI_STALE : -1; }
     BY_HANDLE_FILE_INFORMATION dinfo;
@@ -14199,7 +14199,7 @@ static int mnai_op_discard(const char *const *paths, size_t n_paths, bool discar
         return jb->bad ? -1 : 0;
     }
 #ifdef _WIN32
-    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE, FILE_SHARE_READ, NULL,
+    HANDLE dirh = CreateFileW(L".mnai-stage", FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, NULL,
                               OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (dirh == INVALID_HANDLE_VALUE) { return (GetLastError() == ERROR_SHARING_VIOLATION) ? MNAI_STALE : -1; }
     BY_HANDLE_FILE_INFORMATION dinfo;
