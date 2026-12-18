@@ -12,6 +12,7 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import statistics
 import subprocess
@@ -1285,11 +1286,257 @@ def bench_b8(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
     }
 
 
+def parse_mnai_semver(mnai: Path) -> tuple[int, int, int]:
+    p = subprocess.run([str(mnai), "version"], capture_output=True, text=True, timeout=10)
+    txt = (p.stdout or "").strip()
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", txt)
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def bench_b9(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    """B9: v0.6.0 heterogeneous batch + $ref piping, compound stage_edit(diff+checkpoint), and --compact-mcp facade."""
+    ver = parse_mnai_semver(mnai)
+    if ver < (0, 6, 0):
+        return {
+            "skipped": True,
+            "reason": f"requires mnai >= 0.6.0 (detected {ver[0]}.{ver[1]}.{ver[2]})",
+        }
+
+    ws = base_ws / "b9_v060"
+    ws.mkdir(parents=True, exist_ok=True)
+    src = ws / "src"
+    src.mkdir(exist_ok=True)
+    for i in range(16):
+        (src / f"unit_{i:02d}.c").write_text(
+            f"#include <stdint.h>\n/* tag_marker_{i:02d} */\nint op_{i:02d}(int v) {{ return v + {i}; }}\n",
+            encoding="utf-8",
+        )
+    (ws / ".env").write_text("SECRET_TOKEN=not_for_agents\n", encoding="utf-8")
+    (ws / "v1.c").write_text("int a = 1;\nint b = 2;\nint c = 3;\n", encoding="utf-8")
+    (ws / "v2.c").write_text("int a = 10;\nint b = 2;\nint c = 30;\n", encoding="utf-8")
+    (ws / "diag.log").write_text(
+        "src/unit_01.c:3:12: error: type mismatch [-Wtype]\n"
+        "src/unit_02.c:3:12: warning: unused value [-Wunused]\n",
+        encoding="utf-8",
+    )
+    (ws / "asan.log").write_text(
+        "==1234==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000014\n"
+        "READ of size 4 at 0x602000000014 thread T0\n"
+        "    #0 0x401234 in op_01 src/unit_01.c:3\n"
+        "    #1 0x401500 in main src/unit_00.c:3\n",
+        encoding="utf-8",
+    )
+
+    # 1. MCP Schema budgets across all 4 surfaces (default 11/9 vs compact 2/1)
+    surfaces = {}
+    for label, flags in (
+        ("default_11", ["--allow-stage"]),
+        ("readonly_9", ["--read-only"]),
+        ("compact_2", ["--allow-stage", "--compact-mcp"]),
+        ("compact_ro_1", ["--read-only", "--compact-mcp"]),
+    ):
+        proc = subprocess.Popen(
+            [str(mnai), "mcp-serve", "--workspace", str(ws), *flags],
+            cwd=str(ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            r_init, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+            r_list, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+            tools = r_list["result"]["tools"]
+            tl_line_bytes = len(json.dumps(r_list, separators=(",", ":")).encode("utf-8"))
+            tl_arr_bytes = len(json.dumps(tools, separators=(",", ":")).encode("utf-8"))
+            instr_bytes = len(r_init["result"].get("instructions", "").encode("utf-8"))
+            surfaces[label] = {
+                "tool_count": len(tools),
+                "tools_list_envelope_bytes": tl_line_bytes,
+                "tools_array_bytes": tl_arr_bytes,
+                "instructions_bytes": instr_bytes,
+                "combined_bytes": tl_line_bytes + instr_bytes,
+            }
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            proc.wait(timeout=10)
+    assert surfaces["default_11"]["tool_count"] == 11 and surfaces["readonly_9"]["tool_count"] == 9
+    assert surfaces["compact_2"]["tool_count"] == 2 and surfaces["compact_ro_1"]["tool_count"] == 1
+    assert surfaces["default_11"]["combined_bytes"] <= 7000
+    assert surfaces["compact_ro_1"]["combined_bytes"] < surfaces["readonly_9"]["combined_bytes"]
+
+    # 2. S3-style 3-op batch ([diagnostics, sanitizer, diff]) vs 3 sequential MCP calls,
+    #    plus S1-style 4-op $ref pipeline ([list, search, read(reads_from), guard_scan(paths_from)])
+    n_run = min(iters, 30)
+    proc = subprocess.Popen(
+        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only"],
+        cwd=str(ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+        req_id = 2
+
+        s3_batch_samples = []
+        s3_seq_samples = []
+        s1_pipe_samples = []
+
+        s3_ops = [
+            {"id": "d", "op": "diagnostics", "path": "diag.log"},
+            {"id": "s", "op": "sanitizer", "path": "asan.log"},
+            {"id": "f", "op": "diff", "path": "v1.c", "target_path": "v2.c"},
+        ]
+        s1_ops = [
+            {"id": "l", "op": "list", "path": "src"},
+            {"id": "s", "op": "search", "pattern": "tag_marker_0[0-3]", "regex": True, "path": "src"},
+            {"id": "r", "op": "read", "reads_from": {"ref": "s.match_ranges", "max_items": 4, "context_lines": 1}},
+            {"id": "g", "op": "guard_scan", "paths_from": {"ref": "l.files", "max_items": 8}},
+        ]
+
+        for it in range(warmup + n_run):
+            # 1-call S3 batch
+            rb, dt_b = mcp_send_recv(proc, {
+                "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                "params": {"name": "workspace_batch", "arguments": {"ops": s3_ops}},
+            })
+            req_id += 1
+            scb = rb["result"]["structuredContent"]
+            assert scb["status"] == "ALLOW" and len(scb["results"]) == 3
+            assert all(r["status"] == "ALLOW" for r in scb["results"])
+
+            # 3-call sequential S3 baseline
+            t0 = time.perf_counter()
+            r1, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {"path": "diag.log"}}}); req_id += 1
+            r2, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "workspace_sanitizer", "arguments": {"path": "asan.log"}}}); req_id += 1
+            r3, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {"name": "workspace_diff", "arguments": {"path": "v1.c", "target_path": "v2.c"}}}); req_id += 1
+            dt_seq = (time.perf_counter() - t0) * 1000.0
+            assert "result" in r1 and "result" in r2 and "result" in r3
+
+            # 4-op S1 $ref pipeline
+            rp, dt_p = mcp_send_recv(proc, {
+                "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                "params": {"name": "workspace_batch", "arguments": {"ops": s1_ops}},
+            })
+            req_id += 1
+            scp = rp["result"]["structuredContent"]
+            assert scp["status"] == "ALLOW" and len(scp["results"]) == 4
+            assert scp["results"][2]["status"] == "ALLOW" and scp["results"][3]["status"] == "ALLOW"
+
+            if it >= warmup:
+                s3_batch_samples.append(dt_b)
+                s3_seq_samples.append(dt_seq)
+                s1_pipe_samples.append(dt_p)
+
+        # Verify zero-oracle mixed secret batch vs all-secret hard -32001 DENY
+        r_mix, _ = mcp_send_recv(proc, {
+            "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+            "params": {"name": "workspace_batch", "arguments": {"ops": [
+                {"id": "ok", "op": "read", "path": "v1.c"},
+                {"id": "sec", "op": "read", "path": ".env"},
+            ]}},
+        })
+        req_id += 1
+        sc_mix = r_mix["result"]["structuredContent"]
+        assert sc_mix["status"] == "ALLOW" and sc_mix["results"][0]["status"] == "ALLOW" and sc_mix["results"][1]["status"] == "DENY"
+
+        r_allsec, _ = mcp_send_recv(proc, {
+            "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+            "params": {"name": "workspace_batch", "arguments": {"ops": [
+                {"id": "sec", "op": "read", "path": ".env"},
+            ]}},
+        })
+        assert r_allsec["error"]["code"] == -32001
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=10)
+
+    # 3. CLI `mnai batch --json` timing
+    cli_batch_spec = json.dumps({"ops": s3_ops})
+    cli_batch_st, cli_batch_out, _ = timed_run([str(mnai), "batch", "--json", cli_batch_spec], ws, min(iters, 30), warmup)
+    assert json.loads(cli_batch_out.decode("utf-8"))["status"] == "ALLOW"
+
+    # 4. Pillar 2: Compound workspace_stage_edit(files[4], include_diff=true, checkpoint=true) vs 3-call v0.5.0 workflow
+    st_ws = base_ws / "b9_stage"
+    st_ws.mkdir(parents=True, exist_ok=True)
+    for k in range(4):
+        (st_ws / f"c{k}.txt").write_text(f"orig {k}\n", encoding="utf-8")
+    proc_st = subprocess.Popen(
+        [str(mnai), "mcp-serve", "--workspace", str(st_ws), "--allow-stage", "--compact-mcp"],
+        cwd=str(st_ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        mcp_send_recv(proc_st, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+        req_id = 2
+        cmp_samples = []
+        last_rcpt = ""
+        files_arg = [{"path": f"c{k}.txt", "content": f"updated {k}\n"} for k in range(4)]
+        for it in range(warmup + n_run):
+            rc_resp, dt_cmp = mcp_send_recv(proc_st, {
+                "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                "params": {"name": "workspace_stage_edit", "arguments": {
+                    "dry_run": False, "files": files_arg, "include_diff": True, "checkpoint": True,
+                }},
+            })
+            req_id += 1
+            sc = rc_resp["result"]["structuredContent"]
+            assert sc["staged"] is True and sc["checkpoint_recorded"] is True
+            assert len(sc["stage_receipt"]) == 64 and sc["workspace_sha256"] == sc["checkpoint"]["workspace_sha256"]
+            last_rcpt = sc["stage_receipt"]
+            if it >= warmup:
+                cmp_samples.append(dt_cmp)
+    finally:
+        if proc_st.stdin:
+            proc_st.stdin.close()
+        proc_st.wait(timeout=10)
+    p_app = subprocess.run([str(mnai), "apply", "--receipt", last_rcpt, "--all"], cwd=str(st_ws), capture_output=True, check=True)
+    assert json.loads(p_app.stdout.decode("utf-8"))["applied_count"] == 4
+
+    # 5. Pillar 3: Compact-MCP reroute hook latency (--claude and --agy)
+    cl_read = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "v1.c"}, "cwd": str(ws)}).encode("utf-8")
+    agy_read = json.dumps({"toolCall": {"name": "read_file", "args": {"Path": "v1.c"}}, "cwd": str(ws)}).encode("utf-8")
+    hk_cl_cmp, hk_cl_out, _ = timed_run([str(mnai), "hook", "--claude", "--reroute", "--compact-mcp"], ws, iters, warmup, stdin_bytes=cl_read, expected_rc=0)
+    hk_agy_cmp, hk_agy_out, _ = timed_run([str(mnai), "hook", "--agy", "--reroute", "--compact-mcp"], ws, iters, warmup, stdin_bytes=agy_read, expected_rc=0)
+    assert "workspace_batch" in json.loads(hk_cl_out.decode("utf-8"))["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "workspace_batch" in json.loads(hk_agy_out.decode("utf-8"))["reason"]
+
+    return {
+        "mcp_surfaces": surfaces,
+        "compact_schema_reduction_pct": {
+            "readonly_9_to_1": reduction_pct(surfaces["readonly_9"]["combined_bytes"], surfaces["compact_ro_1"]["combined_bytes"]),
+            "stage_11_to_2": reduction_pct(surfaces["default_11"]["combined_bytes"], surfaces["compact_2"]["combined_bytes"]),
+        },
+        "s3_heterogeneous_batch_3ops": {
+            "round_trips_batch": 1,
+            "round_trips_sequential": 3,
+            "batch_1call_timing": stats_ms(s3_batch_samples),
+            "sequential_3call_timing": stats_ms(s3_seq_samples),
+        },
+        "s1_ref_pipeline_4ops": {
+            "round_trips": 1,
+            "timing": stats_ms(s1_pipe_samples),
+            "mixed_secret_zero_oracle_ok": True,
+            "all_secret_hard_deny_ok": True,
+        },
+        "cli_batch_3ops": {
+            "timing": cli_batch_st,
+        },
+        "compound_stage_edit_4files_diff_ckpt": {
+            "round_trips": 1,
+            "timing": stats_ms(cmp_samples),
+            "apply_receipt_verified": True,
+        },
+        "cli_hook_compact_reroute": {
+            "claude_reroute_compact": hk_cl_cmp,
+            "agy_reroute_compact_exit0": hk_agy_cmp,
+        },
+    }
+
+
 def main():
-    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B8)")
+    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B9)")
     ap.add_argument("--bin", required=True, help="Path to compiled mnai binary")
     ap.add_argument("--iterations", type=int, default=50, help="Timed iterations per group (default: 50)")
     ap.add_argument("--warmup", type=int, default=3, help="Warmup iterations (default: 3)")
+    ap.add_argument("--groups", default="all", help="Comma-separated group IDs (default: all)")
     ap.add_argument("--out", default="", help="Optional path to write JSON results")
     args = ap.parse_args()
 
@@ -1315,12 +1562,13 @@ def main():
             "config": {
                 "iterations": args.iterations,
                 "warmup": args.warmup,
+                "groups": args.groups,
             },
             "groups": {},
         }
         print(f"[mnai Tier 1] host={host_env['summary_line']}", flush=True)
         print(f"[mnai Tier 1] platform={plat} bin={mnai.name} sha256={bin_sha[:16]}... iters={args.iterations}", flush=True)
-        for gid, fn in [
+        all_groups = [
             ("B1_footprint_startup", lambda: bench_b1(mnai, ws, args.iterations, args.warmup)),
             ("B2_mcp_persistent_batching", lambda: bench_b2(mnai, ws, args.iterations, args.warmup)),
             ("B3_streaming_search_list", lambda: bench_b3(mnai, ws, args.iterations, args.warmup)),
@@ -1329,7 +1577,12 @@ def main():
             ("B6_diff_stage_checkpoint_f1b", lambda: bench_b6(mnai, ws, args.iterations, args.warmup)),
             ("B7_security_scorecard", lambda: bench_b7(mnai, ws)),
             ("B8_v050_capabilities", lambda: bench_b8(mnai, ws, args.iterations, args.warmup)),
-        ]:
+            ("B9_v060_batch_pipeline", lambda: bench_b9(mnai, ws, args.iterations, args.warmup)),
+        ]
+        wanted = None if args.groups.strip().lower() == "all" else {g.strip() for g in args.groups.split(",") if g.strip()}
+        for gid, fn in all_groups:
+            if wanted is not None and gid not in wanted:
+                continue
             t0 = time.perf_counter()
             results["groups"][gid] = fn()
             dt = time.perf_counter() - t0

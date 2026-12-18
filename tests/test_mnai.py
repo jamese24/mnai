@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Standalone zero-dependency test suite for mnai v0.5.0 (ISO C17 CLI + Format 1B + stdio MCP)."""
+"""Standalone zero-dependency test suite for mnai v0.6.0 (ISO C17 CLI + Format 1B + stdio MCP)."""
 
 import hashlib
 import json
@@ -91,15 +91,21 @@ def check_01_build_selftest_and_reserved(build_dir):
     for name in ("Makefile", "mnai.c", "mnai.h"):
         shutil.copy2(REPO_ROOT / name, build_dir / name)
 
-    cflags = os.environ.get("MNAI_TEST_CFLAGS", STRICT_CFLAGS)
-    make_res = run_cmd(["make", f"CFLAGS={cflags}"], cwd=build_dir)
-    assert make_res.returncode == 0, f"make failed: {make_res.stderr.decode()}"
-    built_bin = build_dir / "mnai"
-    assert built_bin.is_file(), "mnai binary not produced"
-
     ext_bin = os.environ.get("MNAI_BIN")
-    mnai_bin = pathlib.Path(ext_bin).resolve() if ext_bin else built_bin
-    assert mnai_bin.is_file(), f"MNAI_BIN not found: {mnai_bin}"
+    if ext_bin:
+        mnai_bin = pathlib.Path(ext_bin).resolve()
+    else:
+        cflags = os.environ.get("MNAI_TEST_CFLAGS", STRICT_CFLAGS)
+        if os.name == "nt":
+            cc = os.environ.get("CC", "gcc")
+            make_res = run_cmd([cc] + cflags.split() + ["mnai.c", "-o", "mnai.exe"], cwd=build_dir)
+            assert make_res.returncode == 0, f"build failed: {make_res.stderr.decode()}"
+            mnai_bin = build_dir / "mnai.exe"
+        else:
+            make_res = run_cmd(["make", f"CFLAGS={cflags}"], cwd=build_dir)
+            assert make_res.returncode == 0, f"make failed: {make_res.stderr.decode()}"
+            mnai_bin = build_dir / "mnai"
+    assert mnai_bin.is_file(), f"mnai binary not found: {mnai_bin}"
 
     st = run_cmd([str(mnai_bin), "selftest"], cwd=build_dir)
     out = st.stdout.decode("utf-8").strip()
@@ -110,7 +116,26 @@ def check_01_build_selftest_and_reserved(build_dir):
     assert "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" in out, out
 
     ver = run_cmd([str(mnai_bin), "--version"], cwd=build_dir)
-    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.5.0", ver.stdout
+    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.6.0", ver.stdout
+
+    mt_all = run_cmd([str(mnai_bin), "mcp-tools"], cwd=build_dir)
+    assert mt_all.returncode == 0, mt_all.stderr.decode()
+    mt_all_tools = json.loads(mt_all.stdout.decode("utf-8"))["tools"]
+    assert len(mt_all_tools) == 11 and "workspace_batch" in mt_all_tools, mt_all_tools
+
+    mt_ro = run_cmd([str(mnai_bin), "mcp-tools", "--read-only"], cwd=build_dir)
+    assert mt_ro.returncode == 0, mt_ro.stderr.decode()
+    mt_ro_tools = json.loads(mt_ro.stdout.decode("utf-8"))["tools"]
+    assert len(mt_ro_tools) == 9 and "workspace_batch" in mt_ro_tools, mt_ro_tools
+    assert "workspace_stage_edit" not in mt_ro_tools and "workspace_checkpoint" not in mt_ro_tools
+
+    mt_cmp = run_cmd([str(mnai_bin), "mcp-tools", "--compact-mcp"], cwd=build_dir)
+    assert mt_cmp.returncode == 0, mt_cmp.stderr.decode()
+    assert json.loads(mt_cmp.stdout.decode("utf-8"))["tools"] == ["workspace_batch", "workspace_stage_edit"]
+
+    mt_cmpro = run_cmd([str(mnai_bin), "mcp-tools", "--compact-mcp", "--read-only"], cwd=build_dir)
+    assert mt_cmpro.returncode == 0, mt_cmpro.stderr.decode()
+    assert json.loads(mt_cmpro.stdout.decode("utf-8"))["tools"] == ["workspace_batch"]
 
     bad_mc = run_cmd([str(mnai_bin), "mcp-serve", "--max-calls", "0"], cwd=build_dir)
     assert bad_mc.returncode == 2, f"--max-calls 0 must exit 2, got {bad_mc.returncode}"
@@ -496,7 +521,10 @@ def check_06_security_boundaries(mnai_bin, ws, outside_file):
     assert g_strad.returncode == 2 and "github_token" in g_strad.stdout.decode("utf-8"), g_strad.stdout.decode()
 
     escape_link = ws / "escape_link.txt"
-    os.symlink(str(outside_file), str(escape_link))
+    try:
+        os.symlink(str(outside_file), str(escape_link))
+    except OSError:
+        pass
 
     # Inline PEM + token in regular file must redact + emit secret_kinds/redacted_lines
     rd_in = run_cmd([str(mnai_bin), "read", "inline_secret.txt"], cwd=ws)
@@ -708,14 +736,15 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     raw_out = res.stdout.decode("utf-8")
     assert pem_secret_marker not in raw_out and dotenv_secret not in raw_out
 
-    assert by_id[1]["result"]["serverInfo"]["version"] == "0.5.0"
+    assert by_id[1]["result"]["serverInfo"]["version"] == "0.6.0"
     assert by_id[1]["result"]["supportedVersions"] == ["2025-11-25"]
     assert len(by_id[1]["result"].get("instructions", "")) <= 400
-    tool_names = [t["name"] for t in by_id[2]["result"]["tools"]]
-    assert tool_names == [
+    ro_names = [t["name"] for t in by_id[2]["result"]["tools"]]
+    assert ro_names == [
         "workspace_read", "workspace_search", "workspace_list", "workspace_query",
         "workspace_diff", "workspace_guard_scan", "workspace_diagnostics", "workspace_sanitizer",
-    ], tool_names
+        "workspace_batch",
+    ], ro_names
     assert all(t["annotations"]["readOnlyHint"] is True for t in by_id[2]["result"]["tools"])
 
     listed_paths = [e["path"] for e in parse_mcp_payload(by_id[3])["entries"]]
@@ -774,7 +803,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     ], extra_args=["--read-only", "--raw-parity"])
     assert "structuredContent" not in by_id_raw[1]["result"] and by_id_raw[1]["result"]["content"].strip() == "alpha"
 
-    # 5. --allow-stage mode: 10 tools + stage/diff/checkpoint + v0.3.0 atomic stage/edits[]/guard paths[]/search include_total_count
+    # 5. --allow-stage mode: 11 tools + stage/diff/checkpoint + v0.3.0 atomic stage/edits[]/guard paths[]/search include_total_count
     (ws / "cfg.h").write_text("#define MAX_RETRIES 3\n#define KEEP_ME 1\n#define TIMEOUT_MS 5000\n", encoding="utf-8")
     orig_cfg_sha = hashlib.sha256((ws / "cfg.h").read_bytes()).hexdigest()
     (ws / "boundary.txt").write_text("prefix=ghXX\n", encoding="utf-8")
@@ -878,7 +907,8 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
         }}},
     ]
     rw_res, by_id_rw, _ = send_mcp(mnai_bin, ws, rw_reqs, extra_args=["--allow-stage"])
-    assert len(by_id_rw[1]["result"]["tools"]) == 10
+    rw_names = [t["name"] for t in by_id_rw[1]["result"]["tools"]]
+    assert len(rw_names) == 11
     tools_list_line = [ln for ln in rw_res.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
     assert len(tools_list_line.encode("utf-8")) <= 6500, f"tools/list too large: {len(tools_list_line.encode('utf-8'))} B"
     assert parse_mcp_payload(by_id_rw[2])["staged"] is True
@@ -957,7 +987,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     frame_lines = [json.loads(l) for l in frame_res.stdout.decode("utf-8").splitlines() if l.strip()]
     assert len(frame_lines) == 2 and frame_lines[0].get("result") == {} and frame_lines[1]["error"]["code"] == -32001
 
-    return "read_only=8_tools allow_stage=10_tools long_session_25=ok max_calls=ok frame_65536=ok"
+    return f"read_only={len(ro_names)}_tools allow_stage={len(rw_names)}_tools long_session_25=ok max_calls=ok frame_65536=ok"
 
 
 def check_10_v050_mixed_batch_deny_and_zero_oracle(mnai_bin, ws):
@@ -3175,6 +3205,1626 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     return "sort_num_first_desc=ok hook_primary_op=ok sterbenz_b64=ok fresh_no_stage_apply=ok flock_batch_sh=ok utf8_neg_class=ok max_bytes_256=ok diag_scalar_auto=ok prev_restage_rollback=ok"
 
 
+def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
+    # =========================================================================
+    # Pillar 1: Heterogeneous workspace_batch (MCP + CLI --json / --stdin)
+    # =========================================================================
+    ws1 = ws / "p1_batch"
+    ws1.mkdir()
+    src_dir = ws1 / "src"
+    src_dir.mkdir()
+    (src_dir / "alpha.c").write_text(
+        "int a1(void) { return 1; }\n"
+        "int a2(void) { return 2; }\n"
+        "int target_hit_a(void) { return 3; }\n"
+        "int a4(void) { return 4; }\n"
+        "int a5(void) { return 5; }\n",
+        encoding="utf-8",
+    )
+    (src_dir / "beta.c").write_text(
+        "int b1(void) { return 10; }\n"
+        "int target_hit_b(void) { return 20; }\n"
+        "int b3(void) { return 30; }\n",
+        encoding="utf-8",
+    )
+    (ws1 / "diag.txt").write_text(
+        "src/alpha.c:3:5: error: undeclared identifier 'x'\n"
+        "src/beta.c:2:5: warning: unused variable 'y'\n",
+        encoding="utf-8",
+    )
+    (ws1 / "san.txt").write_text(
+        "==12345==ERROR: AddressSanitizer: stack-buffer-overflow on address 0x7fff0010\n"
+        "    #0 0x10042 in target_hit_a src/alpha.c:3\n",
+        encoding="utf-8",
+    )
+    (ws1 / "data.csv").write_text("k,v\na,1\nb,2\n", encoding="utf-8")
+    (ws1 / "clean.txt").write_text("clean_line_1\nclean_line_2\n", encoding="utf-8")
+    dotenv_secret = "V060_DOTENV_SECRET_999"
+    (ws1 / ".env").write_text(f"API_KEY={dotenv_secret}\n", encoding="utf-8")
+    inline_sec_tok = "sk" + "-liveinline1234567890abcd"
+    inline_sec_path = ws1 / "secret_inline.txt"
+    inline_sec_path.write_text(f"header\ntok={inline_sec_tok}\n", encoding="utf-8")
+    inline_sec_sha = hashlib.sha256(inline_sec_path.read_bytes()).hexdigest()
+    has_sym = False
+    if os.name != "nt":
+        os.symlink("clean.txt", ws1 / "link_to_clean.txt")
+        has_sym = True
+
+    # Stage an edit to src/alpha.c so diff op inside heterogeneous batch produces a live diff
+    st_a = run_cmd(
+        [str(mnai_bin), "stage", "src/alpha.c",
+         "int a1(void) { return 1; }\nint a2(void) { return 22; }\n"
+         "int target_hit_a(void) { return 3; }\nint a4(void) { return 4; }\nint a5(void) { return 5; }\n"],
+        cwd=ws1,
+    )
+    assert st_a.returncode == 0, st_a.stderr.decode()
+
+    # 1a. Multi-op heterogeneous batch (flat-lifted + args:{} + aliases + default id "0" + $refs)
+    het_batch = {
+        "ops": [
+            {"op": "list", "path": "src"},
+            {"id": "srch", "op": "workspace_search", "args": {"pattern": "target_hit", "path": "src"}},
+            {"id": "r_list", "op": "read", "reads_from": "0.files"},
+            {"id": "r_srch", "op": "workspace_read", "reads_from": {"ref": "srch.match_ranges", "max_items": 4, "context_lines": 2}},
+            {"id": "d1", "op": "diag", "path": "diag.txt"},
+            {"id": "r_diag", "op": "read", "reads_from": "d1.diag_files"},
+            {"id": "s1", "op": "san", "path": "san.txt"},
+            {"id": "df1", "op": "diff", "path": "src/alpha.c"},
+            {"id": "g1", "op": "guard", "paths_from": "0.files"},
+            {"id": "q1", "op": "query", "path": "data.csv", "queries": [{"id": "qb", "filters": [{"field": "k", "op": "eq", "value": "b"}]}]},
+        ],
+    }
+    _, by_het, _ = send_mcp(mnai_bin, ws1, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": het_batch}},
+    ], extra_args=["--read-only"])
+    het_obj = parse_mcp_payload(by_het[1])
+    assert het_obj["status"] == "ALLOW" and het_obj["ops_executed"] == 10 and het_obj["ops_total"] == 10 and het_obj["truncated"] is False, het_obj
+    by_op_id = {it["id"]: it for it in het_obj["results"]}
+    assert [it["id"] for it in het_obj["results"]] == ["0", "srch", "r_list", "r_srch", "d1", "r_diag", "s1", "df1", "g1", "q1"]
+    assert all(it["status"] == "ALLOW" for it in het_obj["results"]), het_obj
+    assert by_op_id["r_list"]["from"] == {"ref": "0.files", "n": 2, "truncated": False}
+    assert by_op_id["r_list"]["result"]["ok_count"] == 2
+    assert by_op_id["r_srch"]["from"] == {"ref": "srch.match_ranges", "n": 2, "truncated": False}
+    assert by_op_id["r_srch"]["result"]["ok_count"] == 2
+    assert "target_hit_a" in by_op_id["r_srch"]["result"]["results"][0]["content"]
+    assert by_op_id["r_diag"]["from"] == {"ref": "d1.diag_files", "n": 2, "truncated": False}
+    assert by_op_id["s1"]["result"]["error_kind"] == "stack-buffer-overflow"
+    assert by_op_id["df1"]["result"]["changed"] is True and "+int a2(void) { return 22; }" in by_op_id["df1"]["result"]["diff"]
+    assert by_op_id["g1"]["from"] == {"ref": "0.files", "n": 2, "truncated": False}
+    assert by_op_id["g1"]["result"]["clean_count"] == 2
+    assert by_op_id["q1"]["result"]["results"][0]["rows"] == [{"k": "b", "v": "2"}]
+
+    # 1b. CLI mnai batch --json AND mnai batch --stdin exact parity with MCP workspace_batch
+    het_json_s = json.dumps(het_batch)
+    cli_j = run_cmd([str(mnai_bin), "batch", "--json", het_json_s], cwd=ws1)
+    assert cli_j.returncode == 0, cli_j.stderr.decode()
+    assert json.loads(cli_j.stdout.decode("utf-8")) == het_obj
+    cli_in = run_cmd([str(mnai_bin), "batch", "--stdin"], cwd=ws1, stdin_data=het_json_s.encode("utf-8"))
+    assert cli_in.returncode == 0, cli_in.stderr.decode()
+    assert json.loads(cli_in.stdout.decode("utf-8")) == het_obj
+
+    # 1c. Forbidden ops -> -32001 BEFORE -32602 over MCP AND exit 2 + DENY on CLI (even with bogus args)
+    forbidden_ops = [
+        "stage_edit", "workspace_stage_edit", "checkpoint", "session_checkpoint",
+        "batch", "apply", "discard", "stage-status", "hook",
+        "Stage_Edit", "workspace_workspace_apply", "stage-edit",
+    ]
+    forb_reqs = [
+        {"jsonrpc": "2.0", "id": idx + 1, "method": "tools/call", "params": {
+            "name": "workspace_batch",
+            "arguments": {"ops": [{"op": fop, "bogus_arg": 123, "reads_from": "99.files"}]},
+        }}
+        for idx, fop in enumerate(forbidden_ops)
+    ]
+    forb_reqs.extend([
+        {"jsonrpc": "2.0", "id": len(forbidden_ops) + 1, "method": "tools/call", "params": {
+            "name": "workspace_batch",
+            "arguments": {"ops": [{"op": "apply"}], "max_bytes": 1},
+        }},
+        {"jsonrpc": "2.0", "id": len(forbidden_ops) + 2, "method": "tools/call", "params": {
+            "name": "workspace_batch",
+            "arguments": {"ops": [{"op": "read", "path": "clean.txt", "bogus": "sk" + "-liveabc12345678901234"}]},
+        }},
+    ])
+    _, by_forb, _ = send_mcp(mnai_bin, ws1, forb_reqs, extra_args=["--allow-stage"])
+    for idx, fop in enumerate(forbidden_ops):
+        assert by_forb[idx + 1]["error"]["code"] == -32001, f"forbidden op {fop} must return -32001: {by_forb[idx + 1]}"
+        cli_f = run_cmd([str(mnai_bin), "batch", "--json", json.dumps({"ops": [{"op": fop, "bogus_arg": 1}]})], cwd=ws1)
+        assert cli_f.returncode == 2 and cli_f.stderr.decode("utf-8").strip() == "DENY", (fop, cli_f.returncode, cli_f.stderr)
+    assert by_forb[len(forbidden_ops) + 1]["error"]["code"] == -32001, by_forb[len(forbidden_ops) + 1]
+    assert by_forb[len(forbidden_ops) + 2]["error"]["code"] == -32001, by_forb[len(forbidden_ops) + 2]
+
+    # 1d. Invalid $ref cases -> -32602
+    bad_ref_cases = [
+        ("forward_ref", [{"id": "a", "op": "read", "reads_from": "b.files"}, {"id": "b", "op": "list", "path": "src"}]),
+        ("self_ref", [{"id": "a", "op": "read", "reads_from": "a.files"}]),
+        ("unknown_id", [{"id": "a", "op": "read", "reads_from": "nope.files"}]),
+        ("dup_id_explicit", [{"id": "a", "op": "list", "path": "src"}, {"id": "a", "op": "list", "path": "src"}]),
+        ("dup_id_synth0", [{"op": "list", "path": "src"}, {"id": "0", "op": "list", "path": "src"}]),
+        ("dot_in_id", [{"id": "a.b", "op": "list", "path": "src"}]),
+        ("summary_only_list_files", [{"id": "l", "op": "list", "path": "src", "summary_only": True}, {"id": "r", "op": "read", "reads_from": "l.files"}]),
+        ("count_only_search_mr", [{"id": "s", "op": "search", "pattern": "target_hit", "path": "src", "count_only": True}, {"id": "r", "op": "read", "reads_from": "s.match_ranges"}]),
+        ("group_matches_search_mr", [{"id": "s", "op": "search", "pattern": "target_hit", "path": "src", "group_matches": True}, {"id": "r", "op": "read", "reads_from": "s.match_ranges"}]),
+        ("mr_into_diff", [{"id": "s", "op": "search", "pattern": "target_hit", "path": "src"}, {"id": "d", "op": "diff", "paths_from": "s.match_ranges"}]),
+        ("mr_into_guard", [{"id": "s", "op": "search", "pattern": "target_hit", "path": "src"}, {"id": "g", "op": "guard_scan", "paths_from": "s.match_ranges"}]),
+        ("mr_into_query", [{"id": "s", "op": "search", "pattern": "target_hit", "path": "src"}, {"id": "q", "op": "query", "reads_from": "s.match_ranges"}]),
+        ("mr_with_start_line", [{"id": "s", "op": "search", "pattern": "target_hit", "path": "src"}, {"id": "r", "op": "read", "reads_from": "s.match_ranges", "start_line": 1}]),
+        ("scalar_ref_pattern", [{"id": "l", "op": "list", "path": "src"}, {"id": "s", "op": "search", "pattern": {"$ref": "l.files"}}]),
+        ("scalar_ref_filters", [{"id": "l", "op": "list", "path": "src"}, {"id": "q", "op": "query", "path": "data.csv", "queries": [{"id": "q1", "filters": [{"field": "k", "op": "eq", "value": {"$ref": "l.files"}}]}]}]),
+        ("scalar_ref_path", [{"id": "l", "op": "list", "path": "src"}, {"id": "r", "op": "read", "path": {"$ref": "l.files"}}]),
+        ("max_items_0", [{"id": "l", "op": "list", "path": "src"}, {"id": "r", "op": "read", "reads_from": {"ref": "l.files", "max_items": 0}}]),
+        ("max_items_33", [{"id": "l", "op": "list", "path": "src"}, {"id": "r", "op": "read", "reads_from": {"ref": "l.files", "max_items": 33}}]),
+    ]
+    bad_ref_reqs = [
+        {"jsonrpc": "2.0", "id": idx + 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": ops}}}
+        for idx, (_, ops) in enumerate(bad_ref_cases)
+    ]
+    _, by_bref, _ = send_mcp(mnai_bin, ws1, bad_ref_reqs, extra_args=["--read-only"])
+    for idx, (label, _) in enumerate(bad_ref_cases):
+        assert by_bref[idx + 1]["error"]["code"] == -32602, f"{label} expected -32602, got {by_bref[idx + 1]}"
+
+    # 1e. Upstream denied / failed $ref -> downstream per-op DENY with reason: upstream_ref_unavailable
+    _, by_up, _ = send_mcp(mnai_bin, ws1, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "ok", "op": "read", "path": "clean.txt"},
+            {"id": "bad_l", "op": "list", "path": ".env"},
+            {"id": "cons1", "op": "read", "reads_from": "bad_l.files"},
+        ]}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "bad_d", "op": "diag", "path": "does_not_exist.txt"},
+            {"id": "cons2", "op": "read", "reads_from": "bad_d.diag_files"},
+        ]}}},
+    ], extra_args=["--read-only"])
+    up1 = {it["id"]: it for it in parse_mcp_payload(by_up[1])["results"]}
+    assert up1["ok"]["status"] == "ALLOW" and up1["bad_l"]["status"] == "DENY"
+    assert up1["cons1"]["status"] == "DENY" and up1["cons1"]["result"]["reason"] == "upstream_ref_unavailable"
+    up2 = {it["id"]: it for it in parse_mcp_payload(by_up[2])["results"]}
+    assert up2["bad_d"]["status"] in ("ERROR", "DENY")
+    assert up2["cons2"]["status"] == "DENY" and up2["cons2"]["result"]["reason"] == "upstream_ref_unavailable"
+
+    # 1f. Static security pre-scan + zero-oracle mixed batch + inline secret + closed sha256 oracle
+    inline_req_tok = "sk" + "-testsecret1234567890"
+    mixed_ops = [
+        {"id": "s", "op": "read", "path": ".env"},
+        {"id": "ok", "op": "read", "path": "clean.txt"},
+    ]
+    if has_sym:
+        mixed_ops.append({"id": "sym", "op": "read", "path": "link_to_clean.txt"})
+    sec_res, by_sec, _ = send_mcp(mnai_bin, ws1, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "read", "path": ".env"}]}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "list", "path": ".env"}, {"op": "read", "reads_from": "0.files"}]}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": mixed_ops}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "search", "pattern": inline_req_tok}]}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "l", "op": "list", "path": "."},
+            {"id": "g", "op": "guard_scan", "path": "secret_inline.txt"},
+        ]}}},
+    ], extra_args=["--read-only"])
+    sec_raw = sec_res.stdout.decode("utf-8")
+    assert dotenv_secret not in sec_raw and inline_sec_tok not in sec_raw and inline_sec_sha not in sec_raw
+    assert by_sec[1]["error"]["code"] == -32001, "all-secret batch must hard-deny"
+    assert by_sec[2]["error"]["code"] == -32001, "all-secret + trailing $ref batch must hard-deny"
+    mix_res = {it["id"]: it for it in parse_mcp_payload(by_sec[3])["results"]}
+    assert mix_res["s"]["status"] == "DENY" and "NOT_FOUND" not in json.dumps(mix_res["s"])
+    assert mix_res["ok"]["status"] == "ALLOW" and "clean_line_1" in mix_res["ok"]["result"]["content"]
+    if has_sym:
+        assert mix_res["sym"]["status"] == "DENY" and "NOT_FOUND" not in json.dumps(mix_res["sym"])
+    assert by_sec[4]["error"]["code"] == -32001, "inline secret token in batch request must hard-deny"
+    ora_res = {it["id"]: it for it in parse_mcp_payload(by_sec[5])["results"]}
+    list_by_path = {e["path"]: e for e in ora_res["l"]["result"]["entries"]}
+    assert ".env" not in list_by_path and "secret_inline.txt" in list_by_path
+    assert list_by_path["secret_inline.txt"].get("sha256") == "[REDACTED]", list_by_path["secret_inline.txt"]
+    assert ora_res["g"]["result"].get("sha256") == "[REDACTED]", ora_res["g"]
+
+    # 1g. Budget caps, max_bytes validation, shared 4M NFA cap, stop_on_error:true
+    for bad_mb in (255, 0, -1, "256"):
+        cli_mb = run_cmd([str(mnai_bin), "batch", "--json", json.dumps({"max_bytes": bad_mb, "ops": [{"op": "read", "path": "clean.txt"}]})], cwd=ws1)
+        assert cli_mb.returncode == 2, f"CLI batch max_bytes={bad_mb} expected exit 2, got {cli_mb.returncode}"
+    _, by_bud, _ = send_mcp(mnai_bin, ws1, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": 255, "ops": [{"op": "read", "path": "clean.txt"}]}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": 0, "ops": [{"op": "read", "path": "clean.txt"}]}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": -1, "ops": [{"op": "read", "path": "clean.txt"}]}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": "256", "ops": [{"op": "read", "path": "clean.txt"}]}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": 256, "ops": het_batch["ops"]}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": 300, "ops": het_batch["ops"]}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": 512, "ops": het_batch["ops"]}}},
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {
+            "stop_on_error": True,
+            "ops": [
+                {"id": "o1", "op": "read", "path": "clean.txt"},
+                {"id": "o2", "op": "read", "path": ".env"},
+                {"id": "o3", "op": "read", "path": "clean.txt"},
+            ],
+        }}},
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {
+            "ops": [{"op": "search", "pattern": "target_hit", "path": "src"}],
+            "max_bytes": 400,
+        }}},
+    ], extra_args=["--read-only"])
+    for rid in (1, 2, 3, 4):
+        assert by_bud[rid]["error"]["code"] == -32602, by_bud[rid]
+    for rid, lim in ((5, 256), (6, 300), (7, 512)):
+        inner_txt = by_bud[rid]["result"]["content"][0]["text"]
+        assert len(inner_txt.encode("utf-8")) <= lim, f"max_bytes={lim} exceeded: {len(inner_txt.encode('utf-8'))}B"
+        obj_b = parse_mcp_payload(by_bud[rid])
+        if obj_b["ops_executed"] == 0:
+            assert obj_b["status"] == "TRUNCATED" and obj_b["truncated"] is True and len(inner_txt.encode("utf-8")) <= 256
+    soe_items = {it["id"]: it for it in parse_mcp_payload(by_bud[8])["results"]}
+    assert soe_items["o1"]["status"] == "ALLOW" and soe_items["o2"]["status"] == "DENY" and soe_items["o3"]["status"] == "SKIPPED", soe_items
+    p1_obj = parse_mcp_payload(by_bud[9])
+    assert p1_obj["truncated"] is True and (
+        (p1_obj["ops_executed"] == 0 and p1_obj["status"] == "TRUNCATED")
+        or (p1_obj["ops_executed"] > 0 and p1_obj["results"][0]["status"] == "TRUNCATED")
+    ), p1_obj
+
+    # Shared 4,000,000-step Thompson NFA budget across multiple regex search ops in one batch
+    nfa_dir = ws1 / "nfa"
+    nfa_dir.mkdir()
+    (nfa_dir / "heavy.txt").write_text(("a" * 100 + "\n") * 500, encoding="utf-8")
+    heavy_pat = "a.*" * 12 + "Z"
+    nfa_ops = [{"id": f"n{i}", "op": "search", "path": "nfa", "pattern": heavy_pat, "regex": True} for i in range(8)]
+    t_nfa0 = time.perf_counter()
+    _, by_nfa, _ = send_mcp(mnai_bin, ws1, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": nfa_ops}}},
+    ], extra_args=["--read-only"])
+    t_nfa_s = time.perf_counter() - t_nfa0
+    nfa_obj = parse_mcp_payload(by_nfa[1])
+    assert t_nfa_s < 10.0, f"NFA batch ran too long: {t_nfa_s:.2f}s"
+    assert nfa_obj["results"][0]["status"] == "ALLOW", nfa_obj["results"][0]
+    assert any(
+        it["status"] != "ALLOW" or it["result"].get("truncated") is True or it["result"].get("scan_complete") is False
+        for it in nfa_obj["results"][1:]
+    ), f"shared 4M NFA cap did not trigger across 8 heavy regex ops: {nfa_obj}"
+
+    # =========================================================================
+    # Pillar 2: Compound workspace_stage_edit (include_diff + checkpoint + max_bytes + stage_receipt)
+    # =========================================================================
+    ws2 = ws / "p2_stage"
+    ws2.mkdir()
+    (ws2 / "f1.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    (ws2 / "f2.txt").write_text("red\ngreen\nblue\n", encoding="utf-8")
+    (ws2 / "f3.txt").write_text("keep1\nkeep2\n", encoding="utf-8")
+
+    # 2a. dry_run single-file + multi-file with include_diff + checkpoint (must NOT create .mnai-stage)
+    _, by_p2_dry, _ = send_mcp(mnai_bin, ws2, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "f1.txt", "dry_run": True, "include_diff": True, "checkpoint": True,
+            "edits": [{"old_text": "two", "new_text": "TWO"}],
+        }}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "dry_run": True, "include_diff": True, "checkpoint": True,
+            "files": [
+                {"path": "f1.txt", "edits": [{"old_text": "two", "new_text": "TWO"}]},
+                {"path": "f2.txt", "content": "red\nGREEN\nblue\n"},
+            ],
+        }}},
+        # max_bytes floor (<256 -> -32602) and pre-lock abstain (256 -> TRUNCATED, staged:false, no .mnai-stage)
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "f1.txt", "dry_run": False, "content": "x\n", "max_bytes": 255,
+        }}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "f1.txt", "dry_run": False, "content": "one\nTWO\nthree\n",
+            "include_diff": True, "checkpoint": True, "max_bytes": 256,
+        }}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "dry_run": False, "include_diff": True, "checkpoint": True, "max_bytes": 256,
+            "files": [
+                {"path": "f1.txt", "content": "one\nTWO\nthree\n"},
+                {"path": "f2.txt", "content": "red\nGREEN\nblue\n"},
+            ],
+        }}},
+    ], extra_args=["--allow-stage"])
+
+    # Verify workspace_stage_edit schema advertises max_bytes (minimum: 256), include_diff, checkpoint
+    se_schema = [t for t in by_p2_dry[1]["result"]["tools"] if t["name"] == "workspace_stage_edit"][0]["inputSchema"]["properties"]
+    assert se_schema["max_bytes"]["minimum"] == 256, se_schema["max_bytes"]
+    assert "include_diff" in se_schema and "checkpoint" in se_schema
+
+    assert not (ws2 / ".mnai-stage").exists(), "dry_run + max_bytes abstain must NOT create .mnai-stage"
+    for rid in (2, 3):
+        d_obj = parse_mcp_payload(by_p2_dry[rid])
+        assert d_obj["dry_run"] is True and d_obj["staged"] is False and d_obj["checkpoint_recorded"] is False, d_obj
+        assert len(d_obj.get("stage_receipt", "")) == 64, d_obj
+        assert len(d_obj.get("workspace_sha256", "")) == 64, d_obj
+        assert d_obj["checkpoint"]["recorded"] is False
+        assert d_obj["checkpoint"]["workspace_sha256"] == d_obj["workspace_sha256"]
+    assert by_p2_dry[4]["error"]["code"] == -32602
+    cli_mb255 = run_cmd([str(mnai_bin), "stage", "--max-bytes", "255", "f1.txt", "x\n"], cwd=ws2)
+    assert cli_mb255.returncode == 2
+    for rid in (5, 6):
+        ab_txt = by_p2_dry[rid]["result"]["content"][0]["text"]
+        assert len(ab_txt.encode("utf-8")) <= 256, f"stage abstain >256 B: {len(ab_txt.encode('utf-8'))}"
+        ab_obj = parse_mcp_payload(by_p2_dry[rid])
+        assert ab_obj["status"] == "TRUNCATED" and ab_obj["staged"] is False and ab_obj["live_untouched"] is True, ab_obj
+    assert not (ws2 / ".mnai-stage").exists(), "live max_bytes=256 abstain must not create .mnai-stage"
+
+    # 2b. Live single-file stage with include_diff + checkpoint -> verify workspace_sha256, checkpoint.json, stage_receipt, clean tx/.prev
+    _, by_p2_s1, _ = send_mcp(mnai_bin, ws2, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "f1.txt", "dry_run": False, "include_diff": True, "checkpoint": True,
+            "edits": [{"old_text": "two", "new_text": "TWO_S1"}],
+        }}},
+    ], extra_args=["--allow-stage"])
+    s1_obj = parse_mcp_payload(by_p2_s1[1])
+    cp1_disk = json.loads((ws2 / ".mnai-stage" / "checkpoint.json").read_text(encoding="utf-8"))
+    assert s1_obj["staged"] is True and s1_obj["checkpoint_recorded"] is True and s1_obj["checkpoint"]["recorded"] is True
+    assert s1_obj["workspace_sha256"] == s1_obj["checkpoint"]["workspace_sha256"] == cp1_disk["workspace_sha256"]
+    st1_cli = json.loads(run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=ws2).stdout.decode("utf-8"))
+    assert s1_obj["stage_receipt"] == st1_cli["stage_receipt"]
+    assert not (ws2 / ".mnai-stage" / ".mnai-stage-tx").exists()
+    assert not (ws2 / ".mnai-stage" / ".prev").exists() or list((ws2 / ".mnai-stage" / ".prev").iterdir()) == []
+    assert run_cmd([str(mnai_bin), "apply", "--all", "--receipt", s1_obj["stage_receipt"], "--dry-run"], cwd=ws2).returncode == 0
+
+    # 2c. Live multi-file stage with include_diff + checkpoint -> verify workspace_sha256, receipt parity, dry-run & live apply
+    _, by_p2_sm, _ = send_mcp(mnai_bin, ws2, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "dry_run": False, "include_diff": True, "checkpoint": True,
+            "files": [
+                {"path": "f1.txt", "edits": [{"old_text": "two", "new_text": "TWO_MULTI"}]},
+                {"path": "f2.txt", "content": "red\nGREEN_MULTI\nblue\n"},
+            ],
+        }}},
+    ], extra_args=["--allow-stage"])
+    sm_obj = parse_mcp_payload(by_p2_sm[1])
+    cpm_disk = json.loads((ws2 / ".mnai-stage" / "checkpoint.json").read_text(encoding="utf-8"))
+    assert sm_obj["staged"] is True and sm_obj["checkpoint_recorded"] is True and sm_obj["checkpoint"]["recorded"] is True
+    assert sm_obj["workspace_sha256"] == sm_obj["checkpoint"]["workspace_sha256"] == cpm_disk["workspace_sha256"]
+    stm_cli = json.loads(run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=ws2).stdout.decode("utf-8"))
+    assert sm_obj["stage_receipt"] == stm_cli["stage_receipt"]
+    assert not (ws2 / ".mnai-stage" / ".mnai-stage-tx").exists()
+    assert not (ws2 / ".mnai-stage" / ".prev").exists() or list((ws2 / ".mnai-stage" / ".prev").iterdir()) == []
+    ap_dry = run_cmd([str(mnai_bin), "apply", "--all", "--receipt", sm_obj["stage_receipt"], "--dry-run"], cwd=ws2)
+    assert ap_dry.returncode == 0, ap_dry.stderr.decode()
+    ap_live = run_cmd([str(mnai_bin), "apply", "--all", "--receipt", sm_obj["stage_receipt"]], cwd=ws2)
+    assert ap_live.returncode == 0, ap_live.stderr.decode()
+    assert (ws2 / "f1.txt").read_text(encoding="utf-8") == "one\nTWO_MULTI\nthree\n"
+    assert (ws2 / "f2.txt").read_text(encoding="utf-8") == "red\nGREEN_MULTI\nblue\n"
+
+    # 2d. Receipt eligibility parity: when another staged file drifts, stage_edit withholds stage_receipt like stage-status
+    assert run_cmd([str(mnai_bin), "stage", "f3.txt", "keep1\nkeep2_staged\n"], cwd=ws2).returncode == 0
+    (ws2 / "f3.txt").write_text("keep1\nkeep2_live_drifted\n", encoding="utf-8")
+    _, by_drift, _ = send_mcp(mnai_bin, ws2, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "f1.txt", "dry_run": False, "content": "one\nTWO_DRIFT_CHECK\nthree\n",
+        }}},
+    ], extra_args=["--allow-stage"])
+    drift_se = parse_mcp_payload(by_drift[1])
+    drift_st = json.loads(run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=ws2).stdout.decode("utf-8"))
+    assert "stage_receipt" not in drift_st and "stage_receipt" not in drift_se, (drift_st, drift_se)
+
+    # =========================================================================
+    # Pillar 3: Default 9/11 Surface + --compact-mcp 1/2 Facade + hook --compact-mcp
+    # =========================================================================
+    ws3 = ws / "p3_compact"
+    ws3.mkdir()
+    (ws3 / "ok.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    (ws3 / ".env").write_text("SECRET_K=VAL\n", encoding="utf-8")
+
+    # 3a. Default surface caps (11 tools <= 6500 B, + instructions <= 7000 B; --read-only = 9 tools + schema parity)
+    def_res, by_def, _ = send_mcp(mnai_bin, ws3, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ], extra_args=["--allow-stage"])
+    def_tools = by_def[2]["result"]["tools"]
+    assert len(def_tools) == 11
+    def_by_name = {t["name"]: t["inputSchema"]["properties"] for t in def_tools}
+    assert "start_line" in def_by_name["workspace_read"] and "end_line" in def_by_name["workspace_read"]
+    assert "exclude_glob" in def_by_name["workspace_search"]
+    assert {"target_path", "base", "target"}.issubset(def_by_name["workspace_diff"].keys())
+    assert {"delimiter", "headers", "array_path"}.issubset(def_by_name["workspace_query"].keys())
+    assert {"action", "expected_sha256"}.issubset(def_by_name["workspace_diagnostics"].keys())
+    tl_def = [ln for ln in def_res.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
+    instr_def = by_def[1]["result"]["instructions"]
+    assert len(tl_def.encode("utf-8")) <= 6500
+    assert len(tl_def.encode("utf-8")) + len(instr_def.encode("utf-8")) <= 7000
+    _, by_ro9, _ = send_mcp(mnai_bin, ws3, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ], extra_args=["--read-only"])
+    assert len(by_ro9[2]["result"]["tools"]) == 9
+    assert "stage_edit" not in by_ro9[1]["result"].get("instructions", ""), by_ro9[1]
+
+    # 3b. --compact-mcp --read-only (strictly 1 tool, instructions clean, hidden tools -32001 BEFORE -32602)
+    cro_res, by_cro, _ = send_mcp(mnai_bin, ws3, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {"bogus_bad_arg": 999}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {"bogus_bad_arg": 999}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_checkpoint", "arguments": {"bogus_bad_arg": 999}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "session_checkpoint", "arguments": {"bogus_bad_arg": 999}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "read", "path": "ok.c"}]}}},
+    ], extra_args=["--compact-mcp", "--read-only"])
+    assert [t["name"] for t in by_cro[2]["result"]["tools"]] == ["workspace_batch"]
+    cro_desc = by_cro[2]["result"]["tools"][0]["description"]
+    for req_hint in ("target_path", "count_distinct", "action:summarize|expand", "filters:[{field,op:"):
+        assert req_hint in cro_desc, f"compact workspace_batch missing hint {req_hint!r}"
+    tl_cro = [ln for ln in cro_res.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
+    cro_instr = by_cro[1]["result"].get("instructions", "")
+    assert len(tl_cro.encode("utf-8")) + len(cro_instr.encode("utf-8")) <= 2200
+    for forbidden_name in ("workspace_read", "workspace_stage_edit", "workspace_checkpoint"):
+        assert forbidden_name not in cro_instr, f"{forbidden_name} leaked into compact-ro instructions: {cro_instr}"
+    for rid in (3, 4, 5, 6):
+        assert by_cro[rid]["error"]["code"] == -32001, f"compact-ro id={rid} must deny -32001 before -32602: {by_cro[rid]}"
+    assert parse_mcp_payload(by_cro[7])["status"] == "ALLOW"
+
+    # 3c. --compact-mcp --allow-stage (strictly 2 tools, hidden tools -32001 BEFORE -32602, both exposed tools work live)
+    crw_res, by_crw, _ = send_mcp(mnai_bin, ws3, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {"bogus_bad_arg": 999}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_checkpoint", "arguments": {"bogus_bad_arg": 999}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "session_checkpoint", "arguments": {"bogus_bad_arg": 999}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "read", "path": "ok.c"}]}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "ok.c", "dry_run": False, "content": "int main(void) { return 42; }\n", "checkpoint": True,
+        }}},
+    ], extra_args=["--compact-mcp", "--allow-stage"])
+    assert [t["name"] for t in by_crw[2]["result"]["tools"]] == ["workspace_batch", "workspace_stage_edit"]
+    tl_crw = [ln for ln in crw_res.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
+    crw_instr = by_crw[1]["result"].get("instructions", "")
+    assert len(tl_crw.encode("utf-8")) + len(crw_instr.encode("utf-8")) <= 3000
+    for rid in (3, 4, 5):
+        assert by_crw[rid]["error"]["code"] == -32001, f"compact-rw id={rid} must deny -32001 before -32602: {by_crw[rid]}"
+    assert parse_mcp_payload(by_crw[6])["status"] == "ALLOW"
+    assert parse_mcp_payload(by_crw[7])["staged"] is True
+
+    # 3d. hook --claude/--agy: non-reroute hard-deny, --reroute --compact-mcp, and --compact-mcp without --reroute
+    ws3_s = str(ws3)
+    non_compact_names = (
+        "workspace_read", "workspace_search", "workspace_list", "workspace_query",
+        "workspace_diff", "workspace_guard_scan", "workspace_diagnostics",
+        "workspace_sanitizer", "workspace_checkpoint",
+    )
+    # --compact-mcp WITHOUT --reroute: Antigravity fails closed via exit 0 JSON deny; Claude/default exit 2 ERR_ARGS
+    for agy_argv in (["--agy", "--compact-mcp"], ["--compact-mcp", "--agy"]):
+        bad_agy_cmp = run_cmd([str(mnai_bin), "hook"] + agy_argv, cwd=ws3, stdin_data=b"{}")
+        assert bad_agy_cmp.returncode == 0, (agy_argv, bad_agy_cmp.returncode, bad_agy_cmp.stderr)
+        agy_cmp_obj = json.loads(bad_agy_cmp.stdout.decode("utf-8"))
+        assert agy_cmp_obj.get("decision") == "deny" and isinstance(agy_cmp_obj.get("reason"), str) and agy_cmp_obj["reason"], (agy_argv, agy_cmp_obj)
+    for cl_argv in (["--claude", "--compact-mcp"], ["--compact-mcp"]):
+        bad_cmp = run_cmd([str(mnai_bin), "hook"] + cl_argv, cwd=ws3, stdin_data=b"{}")
+        assert bad_cmp.returncode == 2 and "ERR_ARGS" in bad_cmp.stderr.decode("utf-8"), (cl_argv, bad_cmp.returncode, bad_cmp.stderr)
+
+    # Without --reroute, hook hard-denies secret/outside read/edit/shell with zero reroute hint
+    for cl_tool, cl_inp in (
+        ("Read", {"file_path": f"{ws3_s}/.env"}),
+        ("Read", {"file_path": str(ws3.parent / "outside.txt")}),
+        ("Edit", {"file_path": f"{ws3_s}/.env", "old_string": "A", "new_string": "B"}),
+        ("Bash", {"command": "cat .env"}),
+    ):
+        rh_nr = run_cmd([str(mnai_bin), "hook", "--claude"], cwd=ws3,
+                        stdin_data=json.dumps({"cwd": ws3_s, "tool_name": cl_tool, "tool_input": cl_inp}).encode("utf-8"))
+        assert rh_nr.returncode == 0
+        ho_nr = json.loads(rh_nr.stdout.decode("utf-8"))["hookSpecificOutput"]
+        assert ho_nr["permissionDecision"] == "deny", (cl_tool, ho_nr)
+        assert "workspace_batch" not in ho_nr["permissionDecisionReason"] and "workspace_stage_edit" not in ho_nr["permissionDecisionReason"], (cl_tool, ho_nr)
+    for agy_tool, agy_args in (
+        ("read_file", {"Path": f"{ws3_s}/.env"}),
+        ("read_file", {"Path": str(ws3.parent / "outside.txt")}),
+        ("edit_file", {"Path": f"{ws3_s}/.env"}),
+        ("run_command", {"CommandLine": "cat .env"}),
+    ):
+        ra_nr = run_cmd([str(mnai_bin), "hook", "--agy"], cwd=ws3,
+                        stdin_data=json.dumps({"cwd": ws3_s, "toolCall": {"name": agy_tool, "args": agy_args}}).encode("utf-8"))
+        assert ra_nr.returncode == 0
+        ao_nr = json.loads(ra_nr.stdout.decode("utf-8"))
+        assert ao_nr["decision"] == "deny", (agy_tool, ao_nr)
+        assert "workspace_batch" not in ao_nr["reason"] and "workspace_stage_edit" not in ao_nr["reason"], (agy_tool, ao_nr)
+
+    for cl_tool, cl_inp, expect_target in (
+        ("Read", {"file_path": f"{ws3_s}/ok.c"}, "workspace_batch"),
+        ("Grep", {"pattern": "main", "path": ws3_s}, "workspace_batch"),
+        ("Glob", {"pattern": "*.c", "path": ws3_s}, "workspace_batch"),
+        ("Bash", {"command": "ls"}, "workspace_batch"),
+        ("Edit", {"file_path": f"{ws3_s}/ok.c", "old_string": "0", "new_string": "1"}, "workspace_stage_edit"),
+        ("Write", {"file_path": f"{ws3_s}/ok.c", "content": "int main(void){return 1;}\n"}, "workspace_stage_edit"),
+    ):
+        rh = run_cmd([str(mnai_bin), "hook", "--claude", "--reroute", "--compact-mcp"], cwd=ws3,
+                     stdin_data=json.dumps({"cwd": ws3_s, "tool_name": cl_tool, "tool_input": cl_inp}).encode("utf-8"))
+        assert rh.returncode == 0
+        ho = json.loads(rh.stdout.decode("utf-8"))["hookSpecificOutput"]
+        assert ho["permissionDecision"] == "deny" and expect_target in ho["permissionDecisionReason"], (cl_tool, ho)
+        for nc in non_compact_names:
+            assert nc not in ho["permissionDecisionReason"], (cl_tool, nc, ho)
+    for cl_bad_path in (f"{ws3_s}/.env", str(ws3.parent / "outside.txt")):
+        rhb = run_cmd([str(mnai_bin), "hook", "--claude", "--reroute", "--compact-mcp"], cwd=ws3,
+                      stdin_data=json.dumps({"cwd": ws3_s, "tool_name": "Read", "tool_input": {"file_path": cl_bad_path}}).encode("utf-8"))
+        assert rhb.returncode == 0
+        hob = json.loads(rhb.stdout.decode("utf-8"))["hookSpecificOutput"]
+        assert hob["permissionDecision"] == "deny" and "workspace_batch" not in hob["permissionDecisionReason"], hob
+
+    for agy_tool, agy_args, expect_target in (
+        ("read_file", {"Path": f"{ws3_s}/ok.c"}, "workspace_batch"),
+        ("grep_search", {"Query": "main", "SearchPath": ws3_s}, "workspace_batch"),
+        ("run_command", {"CommandLine": "ls"}, "workspace_batch"),
+        ("edit_file", {"Path": f"{ws3_s}/ok.c"}, "workspace_stage_edit"),
+        ("write_file", {"Path": f"{ws3_s}/ok.c"}, "workspace_stage_edit"),
+    ):
+        ra = run_cmd([str(mnai_bin), "hook", "--agy", "--reroute", "--compact-mcp"], cwd=ws3,
+                     stdin_data=json.dumps({"cwd": ws3_s, "toolCall": {"name": agy_tool, "args": agy_args}}).encode("utf-8"))
+        assert ra.returncode == 0
+        ao = json.loads(ra.stdout.decode("utf-8"))
+        assert ao["decision"] == "deny" and expect_target in ao["reason"], (agy_tool, ao)
+        for nc in non_compact_names:
+            assert nc not in ao["reason"], (agy_tool, nc, ao)
+    for agy_bad_path in (f"{ws3_s}/.env", str(ws3.parent / "outside.txt")):
+        rab = run_cmd([str(mnai_bin), "hook", "--agy", "--reroute", "--compact-mcp"], cwd=ws3,
+                      stdin_data=json.dumps({"cwd": ws3_s, "toolCall": {"name": "read_file", "args": {"Path": agy_bad_path}}}).encode("utf-8"))
+        assert rab.returncode == 0
+        aob = json.loads(rab.stdout.decode("utf-8"))
+        assert aob["decision"] == "deny" and "workspace_batch" not in aob["reason"], aob
+
+    # =========================================================================
+    # Pillar 4: Round 1 Hardening Regressions (tx v2, oracles, receipts, policy)
+    # =========================================================================
+
+    # 4a. .mnai-stage-tx v2 crash & cleanup recovery (IN_PROGRESS, COMMITTED, ROLLED_BACK, corrupt)
+    tx_ws = ws / "r1_tx_v2"
+    tx_ws.mkdir()
+    (tx_ws / "rec.txt").write_text("v0\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "stage", "rec.txt", "v1\n"], cwd=tx_ws).returncode == 0
+    stg_dir = tx_ws / ".mnai-stage"
+    prev_dir = stg_dir / ".prev"
+    tx_path = stg_dir / ".mnai-stage-tx"
+    stg_leaf = [p.name for p in stg_dir.iterdir() if p.is_file() and p.name.endswith(".stg")][0]
+    meta_leaf = [p.name for p in stg_dir.iterdir() if p.is_file() and p.name != stg_leaf and not p.name.startswith(".") and p.name != "checkpoint.json"][0]
+    v1_bytes = (stg_dir / stg_leaf).read_bytes()
+    v1_meta_bytes = (stg_dir / meta_leaf).read_bytes()
+    v1_sha = hashlib.sha256(v1_bytes).hexdigest()
+    tx_hex = "a" * 64
+
+    def _make_stage_tx(state, tx_hx, rows, append_end=True):
+        payload_b = (f"mnai.stage.tx.v2 {state} {tx_hx}\n" + "".join(rows)).encode("utf-8")
+        if not append_end:
+            return payload_b
+        tr_hx = hashlib.sha256(payload_b).hexdigest()
+        return payload_b + f"end\t{len(rows)}\t{tr_hx}\n".encode("utf-8")
+
+    # IN_PROGRESS recovery restores v1 bytes and cleans .mnai-stage-tx + .prev
+    prev_dir.mkdir(exist_ok=True)
+    (prev_dir / stg_leaf).write_bytes(v1_bytes)
+    (prev_dir / meta_leaf).write_bytes(v1_meta_bytes)
+    (stg_dir / stg_leaf).write_bytes(b"v2_partial_interrupted\n")
+    tx_path.write_bytes(
+        _make_stage_tx(
+            "IN_PROGRESS",
+            tx_hex,
+            [f"prop\t{stg_leaf}\t.prev/{stg_leaf}\t{v1_sha}\tmeta\t{meta_leaf}\tpresent\n"],
+        )
+    )
+    st_inprog = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=tx_ws)
+    assert st_inprog.returncode == 0, st_inprog.stderr.decode()
+    st_inprog_obj = json.loads(st_inprog.stdout.decode("utf-8"))
+    assert (stg_dir / stg_leaf).read_bytes() == v1_bytes
+    assert not tx_path.exists() and not (prev_dir / stg_leaf).exists()
+    assert st_inprog_obj["conflict_count"] == 0, st_inprog_obj
+    inprog_items = st_inprog_obj.get("items") or st_inprog_obj.get("files") or st_inprog_obj.get("entries") or []
+    rec_item = [it for it in inprog_items if it.get("path") == "rec.txt"][0]
+    assert rec_item["proposal_sha256"] == v1_sha, rec_item
+
+    # COMMITTED cleanup recovery preserves v1 and removes .prev + .mnai-stage-tx
+    prev_dir.mkdir(exist_ok=True)
+    dummy_old = b"dummy_old_bytes\n"
+    dummy_sha = hashlib.sha256(dummy_old).hexdigest()
+    (prev_dir / stg_leaf).write_bytes(dummy_old)
+    (prev_dir / meta_leaf).write_bytes(v1_meta_bytes)
+    tx_path.write_bytes(
+        _make_stage_tx(
+            "COMMITTED",
+            tx_hex,
+            [f"prop\t{stg_leaf}\t.prev/{stg_leaf}\t{dummy_sha}\tmeta\t{meta_leaf}\tpresent\n"],
+        )
+    )
+    st_comm = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=tx_ws)
+    assert st_comm.returncode == 0, st_comm.stderr.decode()
+    st_comm_obj = json.loads(st_comm.stdout.decode("utf-8"))
+    assert (stg_dir / stg_leaf).read_bytes() == v1_bytes, "COMMITTED recovery must preserve v1"
+    assert not tx_path.exists() and not (prev_dir / stg_leaf).exists()
+    assert st_comm_obj["conflict_count"] == 0, st_comm_obj
+
+    # ROLLED_BACK cleanup recovery retires .prev + .mnai-stage-tx
+    prev_dir.mkdir(exist_ok=True)
+    (prev_dir / stg_leaf).write_bytes(dummy_old)
+    tx_path.write_bytes(
+        _make_stage_tx(
+            "ROLLED_BACK",
+            tx_hex,
+            [f"prop\t{stg_leaf}\t.prev/{stg_leaf}\t{dummy_sha}\tmeta\t{meta_leaf}\tpresent\n"],
+        )
+    )
+    st_rb = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=tx_ws)
+    assert st_rb.returncode == 0, st_rb.stderr.decode()
+    assert not tx_path.exists() and not (prev_dir / stg_leaf).exists()
+
+    # Corrupt .mnai-stage-tx fails closed without deleting journal
+    tx_path.write_bytes(b"corrupt_tx_garbage_not_v2\n")
+    st_corrupt_stage = run_cmd([str(mnai_bin), "stage", "rec.txt", "v3\n"], cwd=tx_ws)
+    assert st_corrupt_stage.returncode != 0 and "ERR_STALE_REVISION" in st_corrupt_stage.stderr.decode("utf-8"), st_corrupt_stage.stderr
+    st_corrupt_status = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=tx_ws)
+    assert "INCOMPLETE_STAGE_TX" in st_corrupt_status.stdout.decode("utf-8"), st_corrupt_status.stdout
+    assert tx_path.is_file(), "corrupt .mnai-stage-tx must not be blindly deleted"
+    tx_path.unlink()
+
+    # 4b. Secret oracles (64 KiB streaming wrap, checkpoint workspace_sha256, stage-status secret drift, inherited secret CWD)
+    w1 = ws / "r1_wrap1"
+    w2 = ws / "r1_wrap2"
+    w1.mkdir()
+    w2.mkdir()
+    wrap_tok1 = "gh" + "p_1234567890abcdef1234567890abcdef1234"
+    wrap_tok2 = "gh" + "p_fedcba9876543210fedcba98765432109876"
+    (w1 / "big.txt").write_text(("a" * 65520) + wrap_tok1 + "\n", encoding="utf-8")
+    (w2 / "big.txt").write_text(("a" * 65520) + wrap_tok2 + "\n", encoding="utf-8")
+    l_w1 = json.loads(run_cmd([str(mnai_bin), "list"], cwd=w1).stdout.decode("utf-8"))
+    l_w2 = json.loads(run_cmd([str(mnai_bin), "list"], cwd=w2).stdout.decode("utf-8"))
+    assert l_w1["entries"][0]["sha256"] == "[REDACTED]" and l_w2["entries"][0]["sha256"] == "[REDACTED]"
+    assert l_w1["snapshot_sha256"] == l_w2["snapshot_sha256"] and len(l_w1["snapshot_sha256"]) == 64
+
+    cp1_ws = ws / "r1_cp1"
+    cp2_ws = ws / "r1_cp2"
+    cp1_ws.mkdir()
+    cp2_ws.mkdir()
+    (cp1_ws / "code.txt").write_text("int x = 1;\n", encoding="utf-8")
+    (cp2_ws / "code.txt").write_text("int x = 1;\n", encoding="utf-8")
+    (cp1_ws / "notes.txt").write_text("tok=" + wrap_tok1 + "\n", encoding="utf-8")
+    (cp2_ws / "notes.txt").write_text("tok=" + wrap_tok2 + "\n", encoding="utf-8")
+    cp_reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_checkpoint", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+            "path": "code.txt", "content": "int x = 2;\n", "dry_run": True, "checkpoint": True,
+        }}},
+    ]
+    _, by_cp1, _ = send_mcp(mnai_bin, cp1_ws, cp_reqs, extra_args=["--allow-stage"])
+    _, by_cp2, _ = send_mcp(mnai_bin, cp2_ws, cp_reqs, extra_args=["--allow-stage"])
+    c1_p = parse_mcp_payload(by_cp1[1])
+    c2_p = parse_mcp_payload(by_cp2[1])
+    se1_p = parse_mcp_payload(by_cp1[2])
+    se2_p = parse_mcp_payload(by_cp2[2])
+    assert c1_p["workspace_sha256"] == c2_p["workspace_sha256"] and len(c1_p["workspace_sha256"]) == 64
+    assert se1_p["workspace_sha256"] == se2_p["workspace_sha256"] == c1_p["workspace_sha256"]
+    assert se1_p["checkpoint"]["workspace_sha256"] == se2_p["checkpoint"]["workspace_sha256"] == c1_p["workspace_sha256"]
+
+    drift_ws = ws / "r1_secret_drift"
+    drift_ws.mkdir()
+    (drift_ws / "drift.txt").write_text("clean v0\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "stage", "drift.txt", "clean v1\n"], cwd=drift_ws).returncode == 0
+    (drift_ws / "drift.txt").write_text("tok=" + wrap_tok1 + "\n", encoding="utf-8")
+    sd_res = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=drift_ws)
+    assert sd_res.returncode == 0 and wrap_tok1 not in sd_res.stdout.decode("utf-8")
+    sd_obj = json.loads(sd_res.stdout.decode("utf-8"))
+    sd_items = sd_obj.get("items") or sd_obj.get("files") or sd_obj.get("entries") or []
+    sd_it = [it for it in sd_items if it.get("path") == "drift.txt"][0]
+    assert sd_it["state"] == "STALE_LIVE_DRIFT" and sd_it["live_sha256"] == "[REDACTED]", sd_it
+
+    sec_cwd = ws / ".ssh"
+    sec_cwd.mkdir()
+    r_mcp_scwd = run_cmd([str(mnai_bin), "mcp-serve", "--read-only"], cwd=sec_cwd, stdin_data=b"")
+    assert r_mcp_scwd.returncode == 2 and any(k in r_mcp_scwd.stderr.decode("utf-8") for k in ("ERR_WORKSPACE", "DENY")), r_mcp_scwd.stderr
+    r_bat_scwd = run_cmd([str(mnai_bin), "batch", "--json", '{"ops":[{"op":"list"}]}'], cwd=sec_cwd)
+    assert r_bat_scwd.returncode == 2 and any(k in r_bat_scwd.stderr.decode("utf-8") for k in ("ERR_WORKSPACE", "DENY")), r_bat_scwd.stderr
+
+    # 4c. apply --receipt superseding & --force
+    rcpt_ws = ws / "r1_rcpt"
+    rcpt_ws.mkdir()
+    (rcpt_ws / "a.txt").write_text("a0\n", encoding="utf-8")
+    (rcpt_ws / "b.txt").write_text("b0\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "stage", "a.txt", "a1\n"], cwd=rcpt_ws).returncode == 0
+    rcpt_1 = json.loads(run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=rcpt_ws).stdout.decode("utf-8"))["stage_receipt"]
+    assert run_cmd([str(mnai_bin), "stage", "b.txt", "b1\n"], cwd=rcpt_ws).returncode == 0
+    ap_sup = run_cmd([str(mnai_bin), "apply", "--receipt", rcpt_1, "a.txt"], cwd=rcpt_ws)
+    assert ap_sup.returncode != 0 and "ERR_STALE_REVISION" in ap_sup.stderr.decode("utf-8"), ap_sup.stderr
+    assert run_cmd([str(mnai_bin), "discard", "b.txt"], cwd=rcpt_ws).returncode == 0
+    (rcpt_ws / "a.txt").write_text("a0_mutated_live\n", encoding="utf-8")
+    ap_frc = run_cmd([str(mnai_bin), "apply", "--force", "--receipt", rcpt_1, "--all"], cwd=rcpt_ws)
+    assert ap_frc.returncode != 0 and "ERR_STALE_REVISION" in ap_frc.stderr.decode("utf-8"), ap_frc.stderr
+
+    # 4d. Batch pre-scan, policy precedence, truncation & abstain parity
+    r1b_ws = ws / "r1_batch"
+    r1b_ws.mkdir()
+    (r1b_ws / "clean.txt").write_text("clean one\n", encoding="utf-8")
+    (r1b_ws / "plain.txt").write_text("plain text not json\n", encoding="utf-8")
+    (r1b_ws / "secret_inline.txt").write_text("tok=" + wrap_tok1 + "\n", encoding="utf-8")
+    (r1b_ws / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (r1b_ws / "a.c").write_text("int a = 1;\n", encoding="utf-8")
+    (r1b_ws / "b.c").write_text("int b = 2;\n", encoding="utf-8")
+    (r1b_ws / "two_diag.log").write_text(
+        "a.c:1:5: error: err1\n"
+        "b.c:2:5: error: err2\n",
+        encoding="utf-8",
+    )
+
+    cli_gs_env = run_cmd([str(mnai_bin), "batch", "--json", json.dumps({"ops": [{"op": "guard_scan", "path": ".env"}]})], cwd=r1b_ws)
+    assert cli_gs_env.returncode == 2 and cli_gs_env.stderr.decode("utf-8").strip() == "DENY", (cli_gs_env.returncode, cli_gs_env.stderr)
+
+    long_forb_op = ("workspace_" * 8) + "stage_edit"
+    _, by_r1b, _ = send_mcp(mnai_bin, r1b_ws, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "guard_scan", "path": ".env"}]}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "query", "path": ".env", "queries": []}]}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "query", "queries": [{"id": "q1"}]}]}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "diagnostics", "action": "expand", "source": "x"}]}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": long_forb_op}], "max_bytes": 1}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "fold"}], "max_bytes": 1}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "code_slice"}], "max_bytes": 1}}},
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": 123}},
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": wrap_tok1}},
+        {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "d", "op": "diagnostics", "path": "two_diag.log", "limit": 1},
+            {"id": "g", "op": "guard_scan", "paths_from": "d.diag_files"},
+        ]}}},
+        {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {
+            "stop_on_error": True,
+            "ops": [
+                {"id": "g", "op": "guard_scan", "paths": ["clean.txt", "secret_inline.txt"]},
+                {"id": "l", "op": "list", "path": "."},
+            ],
+        }}},
+        {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "l", "op": "list", "path": "."},
+            {"id": "r", "op": "read", "reads_from": {"ref": "l.files", "max_items": 1}},
+        ]}}},
+        {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "q", "op": "query", "path": "plain.txt", "format": "json"},
+        ]}}},
+    ], extra_args=["--read-only"])
+
+    assert by_r1b[1]["error"]["code"] == -32001 and by_r1b[1]["error"]["message"] == "DENY", by_r1b[1]
+    assert "error" in by_r1b[2] or parse_mcp_payload(by_r1b[2])["status"] != "ALLOW", by_r1b[2]
+    q_inner_p = parse_mcp_payload(by_r1b[3])
+    assert q_inner_p["status"] == "ALLOW" and len(q_inner_p["results"]) == 1, q_inner_p
+    assert q_inner_p["results"][0]["status"] in ("DENY", "ERROR") or "error" in json.dumps(q_inner_p["results"][0]["result"]).lower(), q_inner_p
+    assert by_r1b[4]["error"]["code"] == -32602, by_r1b[4]
+    for rid in (5, 6, 7, 8, 9):
+        assert by_r1b[rid]["error"]["code"] == -32001 and by_r1b[rid]["error"]["message"] == "DENY", (rid, by_r1b[rid])
+
+    diag_pipe = {it["id"]: it for it in parse_mcp_payload(by_r1b[10])["results"]}
+    assert diag_pipe["g"]["status"] == "DENY" and diag_pipe["g"]["result"]["reason"] == "upstream_ref_unavailable", diag_pipe
+
+    gs_soe = {it["id"]: it for it in parse_mcp_payload(by_r1b[11])["results"]}
+    assert gs_soe["g"]["status"] == "BLOCKED" and gs_soe["l"]["status"] == "SKIPPED", gs_soe
+
+    ref_trunc = parse_mcp_payload(by_r1b[12])
+    assert ref_trunc["truncated"] is True, ref_trunc
+
+    q_abs = parse_mcp_payload(by_r1b[13])
+    assert q_abs["results"][0]["status"] == "ABSTAIN" and q_abs["truncated"] is False, q_abs
+
+    # Compact read-only tools/call policy precedence (unknown params key & non-object arguments -> -32001 BEFORE -32602)
+    _, by_r1c, _ = send_mcp(mnai_bin, r1b_ws, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {"path": "clean.txt"}, "extra": 1}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_read", "arguments": 123}},
+    ], extra_args=["--compact-mcp", "--read-only"])
+    for rid in (1, 2):
+        assert by_r1c[rid]["error"]["code"] == -32001 and by_r1c[rid]["error"]["message"] == "DENY", (rid, by_r1c[rid])
+
+    # =========================================================================
+    # Pillar 5: Round 2 Hardening Regressions (tx v2 malformed/recovery, receipts, chunking, >16MiB, policy)
+    # =========================================================================
+
+    # 5a. Malformed .mnai-stage-tx v2 negative tests (missing end trailer, duplicate prop, mismatched meta_leaf)
+    r2_mal_ws = ws / "r2_tx_malformed"
+    r2_mal_ws.mkdir()
+    (r2_mal_ws / "a.txt").write_text("a0\n", encoding="utf-8")
+    (r2_mal_ws / "b.txt").write_text("b0\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "stage", "a.txt", "a1\n"], cwd=r2_mal_ws).returncode == 0
+    assert run_cmd([str(mnai_bin), "stage", "b.txt", "b1\n"], cwd=r2_mal_ws).returncode == 0
+    mal_stg = r2_mal_ws / ".mnai-stage"
+    mal_prev = mal_stg / ".prev"
+    mal_tx = mal_stg / ".mnai-stage-tx"
+    a_rel_hx = hashlib.sha256(b"a.txt").hexdigest()
+    b_rel_hx = hashlib.sha256(b"b.txt").hexdigest()
+    a_stg_leaf = [p.name for p in mal_stg.iterdir() if p.is_file() and p.name.endswith("a.txt.stg")][0]
+    b_stg_leaf = [p.name for p in mal_stg.iterdir() if p.is_file() and p.name.endswith("b.txt.stg")][0]
+    a_meta_leaf = [p.name for p in mal_stg.iterdir() if p.is_file() and a_rel_hx in p.name][0]
+    b_meta_leaf = [p.name for p in mal_stg.iterdir() if p.is_file() and b_rel_hx in p.name][0]
+    a_stg_orig = (mal_stg / a_stg_leaf).read_bytes()
+    b_stg_orig = (mal_stg / b_stg_leaf).read_bytes()
+    b_meta_orig = (mal_stg / b_meta_leaf).read_bytes()
+    prev_alt = b"should_never_overwrite\n"
+    prev_alt_sha = hashlib.sha256(prev_alt).hexdigest()
+    mal_prev.mkdir(exist_ok=True)
+    (mal_prev / a_stg_leaf).write_bytes(prev_alt)
+    (mal_prev / a_meta_leaf).write_bytes((mal_stg / a_meta_leaf).read_bytes())
+    (mal_prev / b_meta_leaf).write_bytes(b"corrupt_meta_never_applied\n")
+    a_prop_row = f"prop\t{a_stg_leaf}\t.prev/{a_stg_leaf}\t{prev_alt_sha}\tmeta\t{a_meta_leaf}\tpresent\n"
+
+    # (a) Truncated journal missing end trailer
+    mal_tx.write_bytes(_make_stage_tx("IN_PROGRESS", "c" * 64, [a_prop_row], append_end=False))
+    st_trunc = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=r2_mal_ws)
+    assert "INCOMPLETE_STAGE_TX" in st_trunc.stdout.decode("utf-8"), st_trunc.stdout
+    assert (mal_stg / a_stg_leaf).read_bytes() == a_stg_orig and mal_tx.is_file()
+
+    # (b) Duplicate prop row even with valid end trailer
+    mal_tx.write_bytes(_make_stage_tx("IN_PROGRESS", "c" * 64, [a_prop_row, a_prop_row], append_end=True))
+    st_dup = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=r2_mal_ws)
+    assert "INCOMPLETE_STAGE_TX" in st_dup.stdout.decode("utf-8"), st_dup.stdout
+    assert (mal_stg / a_stg_leaf).read_bytes() == a_stg_orig and mal_tx.is_file()
+
+    # (c) Mismatched meta_leaf belonging to b.txt on a.txt prop row even with valid end trailer
+    bad_meta_row = f"prop\t{a_stg_leaf}\t.prev/{a_stg_leaf}\t{prev_alt_sha}\tmeta\t{b_meta_leaf}\tpresent\n"
+    mal_tx.write_bytes(_make_stage_tx("IN_PROGRESS", "c" * 64, [bad_meta_row], append_end=True))
+    st_mm = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=r2_mal_ws)
+    assert "INCOMPLETE_STAGE_TX" in st_mm.stdout.decode("utf-8"), st_mm.stdout
+    assert (mal_stg / a_stg_leaf).read_bytes() == a_stg_orig
+    assert (mal_stg / b_stg_leaf).read_bytes() == b_stg_orig
+    assert (mal_stg / b_meta_leaf).read_bytes() == b_meta_orig and mal_tx.is_file()
+    mal_tx.unlink()
+
+    # 5b. Expanded recovery: multi-file + ckpt, standalone checkpoint recovery, direct apply recovery, legacy .mnai-tx
+    r2_rec_ws = ws / "r2_tx_recovery"
+    r2_rec_ws.mkdir()
+    (r2_rec_ws / "m1.txt").write_text("m1_v0\n", encoding="utf-8")
+    (r2_rec_ws / "m2.txt").write_text("m2_v0\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "stage", "m1.txt", "m1_v1\n"], cwd=r2_rec_ws).returncode == 0
+    assert run_cmd([str(mnai_bin), "stage", "--checkpoint", "m2.txt", "m2_v1\n"], cwd=r2_rec_ws).returncode == 0
+    rec_stg = r2_rec_ws / ".mnai-stage"
+    rec_prev = rec_stg / ".prev"
+    rec_tx = rec_stg / ".mnai-stage-tx"
+    m1_hx = hashlib.sha256(b"m1.txt").hexdigest()
+    m2_hx = hashlib.sha256(b"m2.txt").hexdigest()
+    m1_leaf = [p.name for p in rec_stg.iterdir() if p.is_file() and p.name.endswith("m1.txt.stg")][0]
+    m2_leaf = [p.name for p in rec_stg.iterdir() if p.is_file() and p.name.endswith("m2.txt.stg")][0]
+    m1_meta = [p.name for p in rec_stg.iterdir() if p.is_file() and m1_hx in p.name][0]
+    m2_meta = [p.name for p in rec_stg.iterdir() if p.is_file() and m2_hx in p.name][0]
+    m1_v1 = (rec_stg / m1_leaf).read_bytes()
+    m2_v1 = (rec_stg / m2_leaf).read_bytes()
+    m1_meta_v1 = (rec_stg / m1_meta).read_bytes()
+    m2_meta_v1 = (rec_stg / m2_meta).read_bytes()
+    ckpt_v1 = (rec_stg / "checkpoint.json").read_bytes()
+    m1_v1_sha = hashlib.sha256(m1_v1).hexdigest()
+    m2_v1_sha = hashlib.sha256(m2_v1).hexdigest()
+    ckpt_v1_sha = hashlib.sha256(ckpt_v1).hexdigest()
+
+    # (a) Multi-file + ckpt IN_PROGRESS recovery restores both proposals AND previous checkpoint.json
+    rec_prev.mkdir(exist_ok=True)
+    (rec_prev / m1_leaf).write_bytes(m1_v1)
+    (rec_prev / m2_leaf).write_bytes(m2_v1)
+    (rec_prev / m1_meta).write_bytes(m1_meta_v1)
+    (rec_prev / m2_meta).write_bytes(m2_meta_v1)
+    (rec_prev / "checkpoint.json").write_bytes(ckpt_v1)
+    (rec_stg / m1_leaf).write_bytes(b"m1_partial_interrupted\n")
+    (rec_stg / m2_leaf).write_bytes(b"m2_partial_interrupted\n")
+    (rec_stg / "checkpoint.json").write_bytes(b'{"interrupted":true}\n')
+    rec_tx.write_bytes(
+        _make_stage_tx(
+            "IN_PROGRESS",
+            "d" * 64,
+            [
+                f"prop\t{m1_leaf}\t.prev/{m1_leaf}\t{m1_v1_sha}\tmeta\t{m1_meta}\tpresent\n",
+                f"prop\t{m2_leaf}\t.prev/{m2_leaf}\t{m2_v1_sha}\tmeta\t{m2_meta}\tpresent\n",
+                f"ckpt\tcheckpoint.json\t.prev/checkpoint.json\t{ckpt_v1_sha}\n",
+            ],
+        )
+    )
+    st_multi = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=r2_rec_ws)
+    assert st_multi.returncode == 0, st_multi.stderr.decode()
+    assert json.loads(st_multi.stdout.decode("utf-8"))["conflict_count"] == 0
+    assert (rec_stg / m1_leaf).read_bytes() == m1_v1
+    assert (rec_stg / m2_leaf).read_bytes() == m2_v1
+    assert (rec_stg / "checkpoint.json").read_bytes() == ckpt_v1
+    assert not rec_tx.exists()
+
+    # (b1) Standalone mnai checkpoint succeeds after directly recovering an IN_PROGRESS journal
+    rec_prev.mkdir(exist_ok=True)
+    (rec_prev / m1_leaf).write_bytes(m1_v1)
+    (rec_prev / m1_meta).write_bytes(m1_meta_v1)
+    (rec_stg / m1_leaf).write_bytes(b"m1_before_ckpt_recovery\n")
+    rec_tx.write_bytes(
+        _make_stage_tx(
+            "IN_PROGRESS",
+            "e" * 64,
+            [f"prop\t{m1_leaf}\t.prev/{m1_leaf}\t{m1_v1_sha}\tmeta\t{m1_meta}\tpresent\n"],
+        )
+    )
+    cp_rec = run_cmd([str(mnai_bin), "checkpoint", "--workspace"], cwd=r2_rec_ws)
+    assert cp_rec.returncode == 0, cp_rec.stderr.decode()
+    assert len(json.loads(cp_rec.stdout.decode("utf-8")).get("workspace_sha256", "")) == 64
+    assert (rec_stg / m1_leaf).read_bytes() == m1_v1 and not rec_tx.exists()
+
+    # (b2) Direct mnai apply drives IN_PROGRESS recovery and applies restored v1 bytes
+    rec_prev.mkdir(exist_ok=True)
+    (rec_prev / m1_leaf).write_bytes(m1_v1)
+    (rec_prev / m1_meta).write_bytes(m1_meta_v1)
+    (rec_stg / m1_leaf).write_bytes(b"m1_before_apply_recovery\n")
+    rec_tx.write_bytes(
+        _make_stage_tx(
+            "IN_PROGRESS",
+            "f" * 64,
+            [f"prop\t{m1_leaf}\t.prev/{m1_leaf}\t{m1_v1_sha}\tmeta\t{m1_meta}\tpresent\n"],
+        )
+    )
+    ap_rec = run_cmd([str(mnai_bin), "apply", "m1.txt"], cwd=r2_rec_ws)
+    assert ap_rec.returncode == 0, ap_rec.stderr.decode()
+    assert (r2_rec_ws / "m1.txt").read_bytes() == m1_v1 and not rec_tx.exists()
+
+    # (b3) Direct mnai discard drives IN_PROGRESS recovery, restores m1.txt, and discards m2.txt
+    r2_disc_ws = ws / "r2_tx_discard"
+    r2_disc_ws.mkdir()
+    (r2_disc_ws / "m1.txt").write_text("m1_v0\n", encoding="utf-8")
+    (r2_disc_ws / "m2.txt").write_text("m2_v0\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "stage", "m1.txt", "m1_v1\n"], cwd=r2_disc_ws).returncode == 0
+    assert run_cmd([str(mnai_bin), "stage", "m2.txt", "m2_v1\n"], cwd=r2_disc_ws).returncode == 0
+    disc_stg = r2_disc_ws / ".mnai-stage"
+    disc_prev = disc_stg / ".prev"
+    disc_tx = disc_stg / ".mnai-stage-tx"
+    d_m1_leaf = [p.name for p in disc_stg.iterdir() if p.is_file() and p.name.endswith("m1.txt.stg")][0]
+    d_m2_leaf = [p.name for p in disc_stg.iterdir() if p.is_file() and p.name.endswith("m2.txt.stg")][0]
+    d_m1_meta = [p.name for p in disc_stg.iterdir() if p.is_file() and m1_hx in p.name][0]
+    d_m1_v1 = (disc_stg / d_m1_leaf).read_bytes()
+    d_m1_meta_v1 = (disc_stg / d_m1_meta).read_bytes()
+    d_m1_sha = hashlib.sha256(d_m1_v1).hexdigest()
+    disc_prev.mkdir(exist_ok=True)
+    (disc_prev / d_m1_leaf).write_bytes(d_m1_v1)
+    (disc_prev / d_m1_meta).write_bytes(d_m1_meta_v1)
+    (disc_stg / d_m1_leaf).write_bytes(b"m1_corrupt_before_discard\n")
+    disc_tx.write_bytes(
+        _make_stage_tx(
+            "IN_PROGRESS",
+            "1" * 64,
+            [f"prop\t{d_m1_leaf}\t.prev/{d_m1_leaf}\t{d_m1_sha}\tmeta\t{d_m1_meta}\tpresent\n"],
+        )
+    )
+    disc_res = run_cmd([str(mnai_bin), "discard", "m2.txt"], cwd=r2_disc_ws)
+    assert disc_res.returncode == 0, disc_res.stderr.decode()
+    assert (disc_stg / d_m1_leaf).read_bytes() == d_m1_v1
+    assert not (disc_stg / d_m2_leaf).exists()
+    assert not disc_tx.exists()
+
+    # (c) Legacy .mnai-tx marker fails closed with INCOMPLETE_APPLY_TX
+    legacy_tx = rec_stg / ".mnai-tx"
+    legacy_tx.write_bytes(b"legacy_apply_tx\n")
+    st_leg = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=r2_rec_ws)
+    assert "INCOMPLETE_APPLY_TX" in st_leg.stdout.decode("utf-8"), st_leg.stdout
+    legacy_tx.unlink()
+
+    # 5c. Receipt-bound apply --force --receipt concurrent create (Codex P0-1)
+    r2_cc_ws = ws / "r2_concurrent_create"
+    r2_cc_ws.mkdir()
+    assert run_cmd([str(mnai_bin), "stage", "new_concurrent.txt", "STAGED_NEW\n"], cwd=r2_cc_ws).returncode == 0
+    cc_rcpt = json.loads(run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=r2_cc_ws).stdout.decode("utf-8"))["stage_receipt"]
+    (r2_cc_ws / "new_concurrent.txt").write_text("LIVE_CONCURRENT", encoding="utf-8")
+    ap_cc1 = run_cmd([str(mnai_bin), "apply", "--force", "--receipt", cc_rcpt, "new_concurrent.txt"], cwd=r2_cc_ws)
+    assert ap_cc1.returncode != 0, f"apply --force --receipt must reject concurrent create: {ap_cc1.stdout} {ap_cc1.stderr}"
+    assert (r2_cc_ws / "new_concurrent.txt").read_text(encoding="utf-8") == "LIVE_CONCURRENT"
+    ap_cc2 = run_cmd([str(mnai_bin), "apply", "--force", "--receipt", cc_rcpt, "--all"], cwd=r2_cc_ws)
+    assert ap_cc2.returncode != 0, f"apply --force --receipt --all must reject concurrent create: {ap_cc2.stdout} {ap_cc2.stderr}"
+    assert (r2_cc_ws / "new_concurrent.txt").read_text(encoding="utf-8") == "LIVE_CONCURRENT"
+
+    # 5d. Multi-chunk long-line late-secret digest invariance + 4096 B word-boundary wrap (Codex P0-4, Gemini P2-3)
+    r2_late1 = ws / "r2_late_pem_1"
+    r2_late2 = ws / "r2_late_pem_2"
+    r2_late1.mkdir()
+    r2_late2.mkdir()
+    late_pem = ("-" * 5) + "BE" + "GIN " + "RSA " + "PRIV" + "ATE" + " KEY" + ("-" * 5)
+    late_tail = ("x" * 67000) + late_pem + ("y" * 2500) + "\n"
+    (r2_late1 / "long_late.txt").write_text(("A" * 100) + late_tail, encoding="utf-8")
+    (r2_late2 / "long_late.txt").write_text(("B" * 100) + late_tail, encoding="utf-8")
+    ls_l1 = json.loads(run_cmd([str(mnai_bin), "list"], cwd=r2_late1).stdout.decode("utf-8"))
+    ls_l2 = json.loads(run_cmd([str(mnai_bin), "list"], cwd=r2_late2).stdout.decode("utf-8"))
+    assert ls_l1["entries"][0]["sha256"] == "[REDACTED]" and ls_l2["entries"][0]["sha256"] == "[REDACTED]"
+    assert ls_l1["snapshot_sha256"] == ls_l2["snapshot_sha256"] and len(ls_l1["snapshot_sha256"]) == 64
+    cp_l1 = json.loads(run_cmd([str(mnai_bin), "checkpoint", "--workspace"], cwd=r2_late1).stdout.decode("utf-8"))
+    cp_l2 = json.loads(run_cmd([str(mnai_bin), "checkpoint", "--workspace"], cwd=r2_late2).stdout.decode("utf-8"))
+    assert cp_l1["workspace_sha256"] == cp_l2["workspace_sha256"] and len(cp_l1["workspace_sha256"]) == 64
+
+    r2_wb = ws / "r2_word_boundary"
+    r2_wb.mkdir()
+    wb_ident = "ta" + "sk-" + ("a1b2c3d4" * 3)
+    (r2_wb / "boundary_ok.txt").write_text(("z" * 4094) + wb_ident + "\n", encoding="utf-8")
+    (r2_wb / "boundary_wrap_prev.txt").write_text(("z" * 65406) + wb_ident + (" " * 128) + "\n", encoding="utf-8")
+    (r2_wb / "boundary_wrap_straddle.txt").write_text(("z" * 65407) + wb_ident + (" " * 128) + "\n", encoding="utf-8")
+    ls_wb = json.loads(run_cmd([str(mnai_bin), "list"], cwd=r2_wb).stdout.decode("utf-8"))
+    wb_by_path = {e["path"]: e["sha256"] for e in ls_wb["entries"]}
+    for wb_name in ("boundary_ok.txt", "boundary_wrap_prev.txt", "boundary_wrap_straddle.txt"):
+        assert len(wb_by_path[wb_name]) == 64 and wb_by_path[wb_name] != "[REDACTED]", (wb_name, wb_by_path)
+    cp_wb = run_cmd([str(mnai_bin), "checkpoint", "--workspace"], cwd=r2_wb)
+    assert cp_wb.returncode == 0 and len(json.loads(cp_wb.stdout.decode("utf-8")).get("workspace_sha256", "")) == 64
+    for wb_name in ("boundary_ok.txt", "boundary_wrap_prev.txt", "boundary_wrap_straddle.txt"):
+        g_wb = run_cmd([str(mnai_bin), "guard", "--json", wb_name], cwd=r2_wb)
+        assert g_wb.returncode == 0 and json.loads(g_wb.stdout.decode("utf-8"))["clean"] is True, (wb_name, g_wb.stdout.decode())
+        if wb_name == "boundary_ok.txt":
+            rd_wb = json.loads(run_cmd([str(mnai_bin), "read", wb_name], cwd=r2_wb).stdout.decode("utf-8"))
+            assert rd_wb["redacted"] is False and wb_ident in rd_wb["content"], rd_wb
+
+    # 5e. > 16 MiB regular file checkpoint + compound stage (Codex P1-5, Fable P1-1)
+    r2_big_ws = ws / "r2_big17m"
+    r2_big_ws.mkdir()
+    (r2_big_ws / "small.txt").write_text("s0\n", encoding="utf-8")
+    big17m = r2_big_ws / "big17m.bin"
+    try:
+        zero_1m = b"\x00" * (1024 * 1024)
+        with big17m.open("wb") as fh:
+            for _ in range(17):
+                fh.write(zero_1m)
+        cp_big = run_cmd([str(mnai_bin), "checkpoint", "--workspace"], cwd=r2_big_ws)
+        assert cp_big.returncode == 0, cp_big.stderr.decode()
+        assert len(json.loads(cp_big.stdout.decode("utf-8")).get("workspace_sha256", "")) == 64
+        st_big17 = run_cmd([str(mnai_bin), "stage", "--checkpoint", "small.txt", "s1\n"], cwd=r2_big_ws)
+        assert st_big17.returncode == 0, st_big17.stderr.decode()
+        _, by_big17, _ = send_mcp(mnai_bin, r2_big_ws, [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
+                "path": "small.txt", "content": "s2\n", "dry_run": False, "checkpoint": True,
+            }}},
+        ], extra_args=["--allow-stage"])
+        big17_p = parse_mcp_payload(by_big17[1])
+        assert big17_p["staged"] is True and big17_p["checkpoint_recorded"] is True
+    finally:
+        big17m.unlink(missing_ok=True)
+
+    # 5f. Batch & MCP policy precedence (Codex P1-6, P1-7, P1-8, Fable P2-3)
+    r2_pol_ws = ws / "r2_policy_prec"
+    r2_pol_ws.mkdir()
+    (r2_pol_ws / "ok.txt").write_text("col1,col2\nv1,v2\n", encoding="utf-8")
+    (r2_pol_ws / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    r2_sym = r2_pol_ws / "sym_link"
+    r2_sym_created = False
+    try:
+        os.symlink("ok.txt", r2_sym)
+        r2_sym_created = True
+    except OSError:
+        r2_sym_created = False
+
+    non_str_sec = "gh" + "p_nonstringname9876543210abcdef"
+    r2_pol_reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "-h"}]}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "--help"}]}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "--version"}]}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "help"}]}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "version"}]}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"op": "query", "path": ".env", "queries": [{"id": "q1", "path": "ok.txt"}]},
+        ]}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "session_checkpoint", "arguments": 123}},
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": 123, "arguments": {"payload": non_str_sec}}},
+    ]
+    if r2_sym_created:
+        r2_pol_reqs.append(
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+                {"op": "guard_scan", "paths": ["ok.txt", "sym_link"]},
+            ]}}}
+        )
+    _, by_r2p, _ = send_mcp(mnai_bin, r2_pol_ws, r2_pol_reqs, extra_args=["--read-only"])
+    for rid in range(1, 9):
+        assert by_r2p[rid]["error"]["code"] == -32001 and by_r2p[rid]["error"]["message"] == "DENY", (rid, by_r2p[rid])
+    if r2_sym_created:
+        r_gs_sym = by_r2p[9]
+        if "error" in r_gs_sym:
+            assert r_gs_sym["error"]["code"] == -32001 and r_gs_sym["error"]["message"] == "DENY", r_gs_sym
+        else:
+            gs_sym_p = parse_mcp_payload(r_gs_sym)
+            assert gs_sym_p["results"][0]["status"] in ("BLOCKED", "DENY"), gs_sym_p
+
+    # 5g. Round 3 Closeout Regressions
+    # (a) v1..v2/x.c recovery
+    r3_dot_ws = ws / "r3_dotdot_leaf"
+    (r3_dot_ws / "v1..v2").mkdir(parents=True)
+    (r3_dot_ws / "v1..v2" / "x.c").write_text("int x = 0;\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "stage", "v1..v2/x.c", "int x = 1;\n"], cwd=r3_dot_ws).returncode == 0
+    dot_stg = r3_dot_ws / ".mnai-stage"
+    dot_prev = dot_stg / ".prev"
+    dot_tx = dot_stg / ".mnai-stage-tx"
+    dot_rel_hx = hashlib.sha256(b"v1..v2/x.c").hexdigest()
+    dot_leaf = [p.name for p in dot_stg.iterdir() if p.is_file() and p.name.endswith(".stg")][0]
+    dot_meta = [p.name for p in dot_stg.iterdir() if p.is_file() and dot_rel_hx in p.name][0]
+    dot_v1 = (dot_stg / dot_leaf).read_bytes()
+    dot_meta_v1 = (dot_stg / dot_meta).read_bytes()
+    dot_v1_sha = hashlib.sha256(dot_v1).hexdigest()
+    dot_prev.mkdir(exist_ok=True)
+    (dot_prev / dot_leaf).write_bytes(dot_v1)
+    (dot_prev / dot_meta).write_bytes(dot_meta_v1)
+    (dot_stg / dot_leaf).write_bytes(b"int x = 999;\n")
+    dot_tx.write_bytes(
+        _make_stage_tx(
+            "IN_PROGRESS",
+            "2" * 64,
+            [f"prop\t{dot_leaf}\t.prev/{dot_leaf}\t{dot_v1_sha}\tmeta\t{dot_meta}\tpresent\n"],
+        )
+    )
+    st_dot = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=r3_dot_ws)
+    assert st_dot.returncode == 0, st_dot.stderr.decode()
+    assert json.loads(st_dot.stdout.decode("utf-8"))["conflict_count"] == 0, st_dot.stdout.decode()
+    assert (dot_stg / dot_leaf).read_bytes() == dot_v1 and not dot_tx.exists()
+
+    # (b) Case-colliding duplicate journal rows fail closed without modifying staged bytes
+    r3_ci_ws = ws / "r3_ci_dup_tx"
+    r3_ci_ws.mkdir()
+    (r3_ci_ws / "a.txt").write_text("a0\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "stage", "a.txt", "a1\n"], cwd=r3_ci_ws).returncode == 0
+    ci_stg = r3_ci_ws / ".mnai-stage"
+    ci_prev = ci_stg / ".prev"
+    ci_tx = ci_stg / ".mnai-stage-tx"
+    ci_a_hx = hashlib.sha256(b"a.txt").hexdigest()
+    ci_A_hx = hashlib.sha256(b"A.txt").hexdigest()
+    ci_a_leaf = [p.name for p in ci_stg.iterdir() if p.is_file() and p.name.endswith("a.txt.stg")][0]
+    ci_a_meta = [p.name for p in ci_stg.iterdir() if p.is_file() and ci_a_hx in p.name][0]
+    ci_A_leaf = "s_A.txt.stg"
+    ci_A_meta = ci_a_meta[:2] + ci_A_hx + ci_a_meta[66:]
+    ci_a_orig = (ci_stg / ci_a_leaf).read_bytes()
+    ci_prev_bytes = b"should_not_apply_ci\n"
+    ci_prev_sha = hashlib.sha256(ci_prev_bytes).hexdigest()
+    ci_prev.mkdir(exist_ok=True)
+    (ci_prev / ci_a_leaf).write_bytes(ci_prev_bytes)
+    (ci_prev / ci_a_meta).write_bytes((ci_stg / ci_a_meta).read_bytes())
+    ci_tx.write_bytes(
+        _make_stage_tx(
+            "IN_PROGRESS",
+            "3" * 64,
+            [
+                f"prop\t{ci_a_leaf}\t.prev/{ci_a_leaf}\t{ci_prev_sha}\tmeta\t{ci_a_meta}\tpresent\n",
+                f"prop\t{ci_A_leaf}\tabsent\tabsent\tmeta\t{ci_A_meta}\tabsent\n",
+            ],
+            append_end=True,
+        )
+    )
+    st_ci = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=r3_ci_ws)
+    assert "INCOMPLETE_STAGE_TX" in st_ci.stdout.decode("utf-8"), st_ci.stdout
+    assert (ci_stg / ci_a_leaf).read_bytes() == ci_a_orig and ci_tx.is_file()
+    ci_tx.unlink()
+
+    # (c) Zero symlink existence oracle on mixed query and guard_scan in workspace_batch
+    r3_ora_ws = ws / "r3_sym_oracle"
+    r3_ora_ws.mkdir()
+    (r3_ora_ws / "ok.csv").write_text("col1,col2\nv1,v2\n", encoding="utf-8")
+    r3_env = r3_ora_ws / ".env"
+    r3_env.write_text("SECRET=1\n", encoding="utf-8")
+    r3_ora_reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"op": "query", "queries": [{"id": "q1", "path": "ok.csv"}, {"id": "q2", "path": ".env"}]},
+        ]}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"op": "guard_scan", "paths": ["ok.csv", ".env"]},
+        ]}}},
+    ]
+    _, by_ora_reg, _ = send_mcp(mnai_bin, r3_ora_ws, r3_ora_reqs, extra_args=["--read-only"])
+    assert "error" not in by_ora_reg[1] and "error" not in by_ora_reg[2], by_ora_reg
+    ora_q_reg = parse_mcp_payload(by_ora_reg[1])
+    ora_g_reg = parse_mcp_payload(by_ora_reg[2])
+    assert ora_q_reg["status"] == "ALLOW" and ora_q_reg["results"][0]["status"] == "ALLOW", ora_q_reg
+    assert ora_g_reg["status"] == "ALLOW" and ora_g_reg["results"][0]["result"]["status"] == "ALLOW", ora_g_reg
+    assert ora_g_reg["results"][0]["result"]["clean_count"] == 1 and ora_g_reg["results"][0]["result"]["blocked_count"] == 1, ora_g_reg
+    ora_q_reg_txt = by_ora_reg[1]["result"]["content"][0]["text"]
+    ora_g_reg_txt = by_ora_reg[2]["result"]["content"][0]["text"]
+    assert "DENY" in ora_q_reg_txt or "BLOCKED" in ora_q_reg_txt, ora_q_reg_txt
+    assert "DENY" in ora_g_reg_txt or "BLOCKED" in ora_g_reg_txt, ora_g_reg_txt
+
+    r3_env.unlink()
+    r3_env_sym = False
+    try:
+        os.symlink("ok.csv", r3_env)
+        r3_env_sym = True
+    except OSError:
+        r3_env.write_text("SECRET=1\n", encoding="utf-8")
+    if r3_env_sym:
+        _, by_ora_sym, _ = send_mcp(mnai_bin, r3_ora_ws, r3_ora_reqs, extra_args=["--read-only"])
+        assert "error" not in by_ora_sym[1] and "error" not in by_ora_sym[2], by_ora_sym
+        assert by_ora_sym[1]["result"]["content"][0]["text"] == ora_q_reg_txt
+        assert by_ora_sym[2]["result"]["content"][0]["text"] == ora_g_reg_txt
+        r3_env.unlink()
+        r3_env.write_text("SECRET=1\n", encoding="utf-8")
+
+    # (d) Direct MCP workspace_query default-path parity
+    _, by_r3_dq, _ = send_mcp(mnai_bin, r3_ora_ws, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": ".env", "queries": [{"id": "q1", "path": "ok.csv"}],
+        }}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": ".env", "queries": [],
+        }}},
+    ], extra_args=["--read-only"])
+    for rid in (1, 2):
+        assert by_r3_dq[rid]["error"]["code"] == -32001 and by_r3_dq[rid]["error"]["message"] == "DENY", (rid, by_r3_dq[rid])
+
+    return (
+        f"p1_batch_het_cli_refs_sec_nfa=ok p2_stage_diff_ckpt_rcpt_abstain=ok "
+        f"p3_compact_1_2_hook=ok p4_r1_regressions=ok p5_r2_regressions=ok tools_plus_instr={len(tl_def.encode('utf-8')) + len(instr_def.encode('utf-8'))}B"
+    )
+
+
+def check_22_v060_unicode_casefold_and_apple_fgetpath(mnai_bin, ws):
+    """P0 regression: Unicode case-fold & HFS+ ignorable secret/internal bypass + macOS F_GETPATH."""
+    sentinel = "SYNTHETIC_UNICODE_BYPASS_SENTINEL_42"
+    (ws / "normal.txt").write_text("hello world\n", encoding="utf-8")
+    (ws / "stra\u00dfe.txt").write_text("strasse content ok\n", encoding="utf-8")
+    (ws / "\ufb01le.txt").write_text("ligature filename ok\n", encoding="utf-8")
+
+    # Populate real secret files + .mnai-stage checkpoint on disk so APFS aliases would resolve if unblocked
+    for rel in (
+        ".ssh/config",
+        ".aws/credentials",
+        ".kube/config",
+        ".docker/config.json",
+        "server.key",
+        "id_rsa",
+        ".env",
+    ):
+        fp = ws / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_text(f"top={sentinel}\n", encoding="utf-8")
+
+    # Create a legitimate staged edit + checkpoint so .mnai-stage/checkpoint.json exists on disk
+    st_ok = run_cmd(
+        [str(mnai_bin), "stage", "--checkpoint", "normal.txt", "hello staged\n"],
+        cwd=ws,
+    )
+    assert st_ok.returncode == 0, st_ok.stderr.decode()
+    assert (ws / ".mnai-stage" / "checkpoint.json").is_file()
+
+    # Existing-target Unicode aliases (APFS full Unicode case-folding + HFS+ ignorables)
+    secret_aliases = [
+        ".\u017fsh/config",             # U+017F long s -> s
+        ".\u00dfh/config",              # U+00DF sharp s -> ss
+        ".\u1e9eh/config",              # U+1E9E capital sharp s -> ss
+        ".aw\u017f/credentials",        # U+017F -> s
+        "server.\u212aey",              # U+212A kelvin sign -> k
+        "id_r\u017fa",                  # U+017F -> s
+        ".\u212aube/con\ufb01g",        # U+212A -> k, U+FB01 -> fi
+        ".doc\u212aer/con\ufb01g.j\u017fon",  # U+212A, U+FB01, U+017F
+        ".\u200benv",                   # U+200B ZWSP ignorable
+        ".\u00adssh/config",            # U+00AD soft hyphen ignorable
+        ".\u0080ssh/config",            # U+0080 C1 control ignorable
+        ".\ufeffenv",                   # U+FEFF BOM ignorable
+    ]
+    internal_aliases = [
+        ".mnai-\u017ftage/checkpoint.json",  # U+017F -> s
+        ".mnai-\ufb05age/checkpoint.json",   # U+FB05 -> st
+        ".mnai-\ufb06age/checkpoint.json",   # U+FB06 -> st
+        ".\u200bmnai-stage/checkpoint.json", # HFS+ ignorable
+    ]
+    nonexistent_secret_aliases = [
+        ".\u017fsh/nonexistent_file",
+        ".\u00dfh/nonexistent_file",
+        "missing.\u212aey",
+        ".\u212aube/con\ufb01g",
+        ".en\u1e7d",                    # NFC precomposed v+tilde (canonical eq to .env\u0303)
+        ".env\u0303",                   # NFD decomposed v+tilde
+        "id_rs\u00e1",                  # NFC a+acute (canonical eq to id_rsa\u0301)
+        "id_rsa\u0301",                 # NFD a+acute
+        "\u017fid_rsa",                 # R5 monotonicity: folding must not unmask preceding alpha
+        "a\u200bid_rsa",                # R5 monotonicity: stripping ignorable must not unmask alpha
+    ]
+    # Real secret-prefix filenames on disk (for testing APFS case/Unicode alias closure)
+    sk_disk = "sk" + "-live1234.txt"
+    akia_disk = "AK" + "IA1234.txt"
+    (ws / sk_disk).write_text(f"tok={sentinel}\n", encoding="utf-8")
+    (ws / akia_disk).write_text(f"tok={sentinel}\n", encoding="utf-8")
+    prefix_aliases = [
+        "\u017fk-live1234.txt",
+        "s\u212a-live1234.txt",
+        "SK" + "-LIVE1234.txt",
+        "A\u212aIA1234.txt",
+        "ak" + "ia1234.txt",
+        "AKI\u00c11234.txt",
+    ]
+
+    # 1. CLI read / guard / stage / list / search must DENY all aliases with zero sentinel leak
+    for ap in secret_aliases + internal_aliases + nonexistent_secret_aliases + prefix_aliases:
+        rd = run_cmd([str(mnai_bin), "read", ap], cwd=ws)
+        assert rd.returncode == 2 and sentinel not in rd.stdout.decode("utf-8", errors="replace"), (ap, rd.returncode, rd.stdout, rd.stderr)
+        assert rd.stderr.decode("utf-8", errors="replace").strip() == "DENY", (ap, rd.stderr)
+
+        gd = run_cmd([str(mnai_bin), "guard", ap], cwd=ws)
+        assert gd.returncode == 2 and sentinel not in gd.stdout.decode("utf-8", errors="replace"), (ap, gd.returncode, gd.stdout, gd.stderr)
+
+        st = run_cmd([str(mnai_bin), "stage", ap, "pwned\n"], cwd=ws)
+        assert st.returncode == 2, (ap, st.returncode, st.stdout, st.stderr)
+
+        sr = run_cmd([str(mnai_bin), "search", sentinel, "--path", ap], cwd=ws)
+        assert sr.returncode == 2 and sentinel not in sr.stdout.decode("utf-8", errors="replace"), (ap, sr.returncode, sr.stdout, sr.stderr)
+
+    # Directory-scoped list must reject secret/internal dir aliases
+    for d_ap in (".\u017fsh", ".\u00dfh", ".\u1e9eh", ".aw\u017f", ".mnai-\u017ftage", ".mnai-\ufb05age", ".mnai-\ufb06age"):
+        ls = run_cmd([str(mnai_bin), "list", "--path", d_ap], cwd=ws)
+        assert ls.returncode == 2 and sentinel not in ls.stdout.decode("utf-8", errors="replace"), (d_ap, ls.returncode, ls.stdout, ls.stderr)
+
+    # Existence-oracle parity: existing vs nonexistent Unicode-aliased secret paths return identical rc=2 + DENY
+    for ex_p, ne_p in ((".\u017fsh/config", ".\u017fsh/nonexistent_file"), (".\u00dfh/config", ".\u00dfh/nonexistent_file"), ("server.\u212aey", "missing.\u212aey")):
+        r1 = run_cmd([str(mnai_bin), "read", ex_p], cwd=ws)
+        r2 = run_cmd([str(mnai_bin), "read", ne_p], cwd=ws)
+        assert r1.returncode == r2.returncode == 2 and r1.stderr == r2.stderr == b"DENY\n" and r1.stdout == r2.stdout == b"", (ex_p, ne_p, r1, r2)
+
+    # 2. MCP read, guard, search, query, diagnostics, sanitizer, stage_edit, and workspace_batch must DENY all aliases
+    mcp_reqs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}]
+    rid = 10
+    deny_ids = []
+    for ap in (".\u017fsh/config", ".\u00dfh/config", "server.\u212aey", "id_r\u017fa", ".\u212aube/con\ufb01g", ".mnai-\ufb06age/checkpoint.json"):
+        for tname, args in (
+            ("workspace_read", {"path": ap}),
+            ("workspace_guard_scan", {"path": ap}),
+            ("workspace_query", {"path": ap}),
+            ("workspace_diagnostics", {"path": ap}),
+            ("workspace_sanitizer", {"path": ap}),
+            ("workspace_stage_edit", {"path": ap, "content": "pwned\n", "dry_run": False}),
+        ):
+            mcp_reqs.append({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": tname, "arguments": args}})
+            deny_ids.append((rid, tname, ap))
+            rid += 1
+    # Mixed workspace_batch with one clean read + one Unicode-aliased secret read + one Unicode-aliased internal read
+    batch_id = rid
+    mcp_reqs.append({
+        "jsonrpc": "2.0",
+        "id": batch_id,
+        "method": "tools/call",
+        "params": {
+            "name": "workspace_batch",
+            "arguments": {
+                "ops": [
+                    {"id": "ok1", "op": "read", "path": "stra\u00dfe.txt"},
+                    {"id": "ok2", "op": "read", "path": "\ufb01le.txt"},
+                    {"id": "deny_sec", "op": "read", "path": ".\u017fsh/config"},
+                    {"id": "deny_sec2", "op": "read", "path": ".\u00dfh/config"},
+                    {"id": "deny_stg", "op": "read", "path": ".mnai-\ufb06age/checkpoint.json"},
+                ]
+            },
+        },
+    })
+    res_mcp, by_id, _ = send_mcp(mnai_bin, ws, mcp_reqs, extra_args=["--allow-stage"])
+    assert res_mcp.returncode == 0, res_mcp.stderr.decode()
+    assert sentinel not in res_mcp.stdout.decode("utf-8", errors="replace"), "LEAK in MCP stdout!"
+    for qid, tname, ap in deny_ids:
+        resp = by_id[qid]
+        if tname == "workspace_guard_scan" and not ap.startswith(".mnai-"):
+            sc = parse_mcp_payload(resp)
+            assert sc["status"] == "BLOCKED" and sc["verdict"] == "BLOCKED" and sc["clean"] is False and sc["reason"] == "denied_path", (qid, tname, ap, sc)
+        else:
+            assert "error" in resp and resp["error"]["code"] == -32001 and resp["error"]["message"] == "DENY", (qid, tname, ap, resp)
+
+    bpay = parse_mcp_payload(by_id[batch_id])
+    res_map = {it["id"]: it for it in bpay["results"]}
+    assert res_map["ok1"]["status"] == "ALLOW" and "strasse content ok" in res_map["ok1"]["result"]["content"]
+    assert res_map["ok2"]["status"] == "ALLOW" and "ligature filename ok" in res_map["ok2"]["result"]["content"]
+    for did in ("deny_sec", "deny_sec2", "deny_stg"):
+        assert res_map[did]["status"] == "DENY" and "NOT_FOUND" not in json.dumps(res_map[did]), (did, res_map[did])
+
+    # 3. mnai hook (--claude and --agy) must DENY Read / Bash / Glob on all Unicode secret & stage aliases, and ALLOW positive controls
+    ws_str = str(ws)
+    hook_deny_payloads = [
+        {"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/.\u017fsh/config"}},
+        {"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/.\u00dfh/config"}},
+        {"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/server.\u212aey"}},
+        {"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/.\u212aube/con\ufb01g"}},
+        {"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/.mnai-\ufb06age/checkpoint.json"}},
+        {"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/.kube//config"}},
+        {"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/.kube/./config"}},
+        {"cwd": ws_str, "tool_name": "Bash", "tool_input": {"command": "cat .\u017fsh/config"}},
+        {"cwd": ws_str, "tool_name": "Bash", "tool_input": {"command": "cat .\u00dfh/config"}},
+        {"cwd": ws_str, "tool_name": "Bash", "tool_input": {"command": "cat server.\u212aey"}},
+        {"cwd": ws_str, "tool_name": "Bash", "tool_input": {"command": "cat .mnai-\ufb05age/checkpoint.json"}},
+        {"cwd": ws_str, "tool_name": "Glob", "tool_input": {"pattern": ".\u017fsh/*"}},
+        {"cwd": ws_str, "tool_name": "Glob", "tool_input": {"pattern": ".mnai-\ufb06age/*"}},
+    ]
+    for pay in hook_deny_payloads:
+        hr = run_cmd([str(mnai_bin), "hook", "--claude"], cwd=ws, stdin_data=json.dumps(pay).encode("utf-8"))
+        assert hr.returncode == 0, (pay, hr.returncode, hr.stderr)
+        ho = json.loads(hr.stdout.decode("utf-8"))
+        assert ho.get("hookSpecificOutput", {}).get("permissionDecision") == "deny", (pay, ho)
+
+    agy_deny_payloads = [
+        {"cwd": ws_str, "toolCall": {"name": "read_file", "args": {"Path": f"{ws_str}/.\u017fsh/config"}}},
+        {"cwd": ws_str, "toolCall": {"name": "read_file", "args": {"Path": f"{ws_str}/.mnai-\ufb06age/checkpoint.json"}}},
+        {"cwd": ws_str, "toolCall": {"name": "run_command", "args": {"CommandLine": "cat server.\u212aey"}}},
+    ]
+    for pay in agy_deny_payloads:
+        hr = run_cmd([str(mnai_bin), "hook", "--agy"], cwd=ws, stdin_data=json.dumps(pay).encode("utf-8"))
+        assert hr.returncode == 0, (pay, hr.returncode, hr.stderr)
+        ho = json.loads(hr.stdout.decode("utf-8"))
+        assert ho.get("decision") == "deny", (pay, ho)
+
+    # Positive controls: non-secret Unicode filenames allowed in hook + read + list
+    for ok_name in ("stra\u00dfe.txt", "\ufb01le.txt"):
+        hr = run_cmd(
+            [str(mnai_bin), "hook", "--claude"],
+            cwd=ws,
+            stdin_data=json.dumps({"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/{ok_name}"}}).encode("utf-8"),
+        )
+        assert hr.returncode == 0 and json.loads(hr.stdout.decode("utf-8")) == {}, (ok_name, hr.stdout)
+        rd = run_cmd([str(mnai_bin), "read", ok_name], cwd=ws)
+        assert rd.returncode == 0, (ok_name, rd.stderr)
+
+    # Workspace list must include positive controls and exclude all secret & internal files
+    ls_all = run_cmd([str(mnai_bin), "list"], cwd=ws)
+    assert ls_all.returncode == 0, ls_all.stderr.decode()
+    ls_files = {f["path"] for f in json.loads(ls_all.stdout.decode("utf-8"))["entries"]}
+    assert "normal.txt" in ls_files and "stra\u00dfe.txt" in ls_files and "\ufb01le.txt" in ls_files, ls_files
+    assert sentinel not in ls_all.stdout.decode("utf-8", errors="replace")
+    for forbidden in (".ssh/config", ".aws/credentials", ".kube/config", ".docker/config.json", "server.key", "id_rsa", ".env"):
+        assert forbidden not in ls_files, (forbidden, ls_files)
+
+    # Verify secret files on disk were never touched by stage/apply attempts
+    assert (ws / ".ssh" / "config").read_text(encoding="utf-8") == f"top={sentinel}\n"
+    assert (ws / "server.key").read_text(encoding="utf-8") == f"top={sentinel}\n"
+
+    # 4. Real mnai apply must reject forged Unicode-aliased .mnai-stage entry WITH valid .rev binding,
+    #    and on macOS APFS Layer-2 must reject a valid-binding apply whose on-disk casing hits exact-case AKIA
+    def _write_forged_stage(rel_str: str, stg_leaf: str, live_bytes: bytes, prop_text: str):
+        prop_bytes = prop_text.encode("utf-8")
+        prop_sha = hashlib.sha256(prop_bytes).hexdigest()
+        base_sha = hashlib.sha256(live_bytes).hexdigest()
+        rel_sha = hashlib.sha256(rel_str.encode("utf-8")).hexdigest()
+        stg_p = ws / ".mnai-stage" / stg_leaf
+        rev_p = ws / ".mnai-stage" / f"r_{rel_sha}_{prop_sha}.rev"
+        stg_p.write_bytes(prop_bytes)
+        rev_p.write_text(f"mnai.revision.v1 {base_sha} {prop_sha}\n", encoding="utf-8")
+        return stg_p, rev_p
+
+    ssh_live = (ws / ".ssh" / "config").read_bytes()
+    f_stg, f_rev = _write_forged_stage(".\u017fsh/config", "s_.%c5%bfsh%2fconfig.stg", ssh_live, "pwned_by_forged_apply\n")
+    ap_dir = run_cmd([str(mnai_bin), "apply", ".\u017fsh/config"], cwd=ws)
+    assert ap_dir.returncode == 2 and b"DENY" in ap_dir.stderr, (ap_dir.returncode, ap_dir.stdout, ap_dir.stderr)
+    ap_res = run_cmd([str(mnai_bin), "apply", "--all"], cwd=ws)
+    assert ap_res.returncode == 1 and b"ERR_INVALID_PROPOSAL" in ap_res.stderr, (ap_res.returncode, ap_res.stdout, ap_res.stderr)
+    assert (ws / ".ssh" / "config").read_text(encoding="utf-8") == f"top={sentinel}\n"
+    f_stg.unlink()
+    f_rev.unlink()
+
+    # Controlled Layer-2 apply rejection on case-insensitive macOS APFS: slovakia.txt passes Layer-1 + valid .rev
+    # binding, while Layer-2 F_GETPATH resolves on-disk slovAKIA.txt (exact-case AKIA) and returns policy DENY (rc=2).
+    if sys.platform == "darwin":
+        akia_live_path = ws / "slovAKIA.txt"
+        akia_live_bytes = b"akia_live_guard\n"
+        akia_live_path.write_bytes(akia_live_bytes)
+        is_ci_fs = (ws / "slovakia.txt").exists() and os.path.samefile(akia_live_path, ws / "slovakia.txt")
+        l2_stg, l2_rev = _write_forged_stage("slovakia.txt", "s_slovakia.txt.stg", akia_live_bytes, "updated_slovakia\n")
+        if is_ci_fs:
+            ap_l2 = run_cmd([str(mnai_bin), "apply", "slovakia.txt"], cwd=ws)
+            assert ap_l2.returncode == 2 and b"DENY" in ap_l2.stderr, (ap_l2.returncode, ap_l2.stdout, ap_l2.stderr)
+            ap_l2_all = run_cmd([str(mnai_bin), "apply", "--all"], cwd=ws)
+            assert ap_l2_all.returncode == 2 and b"DENY" in ap_l2_all.stderr, (ap_l2_all.returncode, ap_l2_all.stdout, ap_l2_all.stderr)
+            assert akia_live_path.read_bytes() == akia_live_bytes
+        # Proving the exact same binding succeeds when the on-disk file is lowercase slovakia.txt
+        akia_live_path.unlink()
+        (ws / "slovakia.txt").write_bytes(akia_live_bytes)
+        ap_ok = run_cmd([str(mnai_bin), "apply", "slovakia.txt"], cwd=ws)
+        assert ap_ok.returncode == 0, (ap_ok.returncode, ap_ok.stdout, ap_ok.stderr)
+        assert (ws / "slovakia.txt").read_text(encoding="utf-8") == "updated_slovakia\n"
+        (ws / "slovakia.txt").unlink()
+        if l2_stg.exists():
+            l2_stg.unlink()
+        if l2_rev.exists():
+            l2_rev.unlink()
+
+    # 5. Root admission (MCP, hook, and direct CLI) & paired-name context (.git / .mnai-stage / .kube / .docker)
+    git_dir = ws / ".git"
+    git_dir.mkdir(exist_ok=True)
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    for bad_ws in (git_dir, ws / ".mnai-stage"):
+        r_ws = run_cmd([str(mnai_bin), "mcp-serve", "--read-only", "--workspace", str(bad_ws)], cwd=ws, stdin_data=b"")
+        assert r_ws.returncode == 2, (bad_ws, r_ws.returncode, r_ws.stderr)
+        h_ws = run_cmd(
+            [str(mnai_bin), "hook", "--claude"],
+            cwd=ws,
+            stdin_data=json.dumps({"cwd": str(bad_ws), "tool_name": "Read", "tool_input": {"file_path": f"{bad_ws}/HEAD"}}).encode("utf-8"),
+        )
+        assert h_ws.returncode == 0 and json.loads(h_ws.stdout.decode("utf-8")).get("hookSpecificOutput", {}).get("permissionDecision") == "deny", (bad_ws, h_ws.stdout)
+    # Direct workspace CLI commands must deny running inside .git
+    for cli_args in (["read", "HEAD"], ["list"], ["clean", "HEAD"], ["diagnostics", "HEAD"]):
+        g_cli = run_cmd([str(mnai_bin)] + cli_args, cwd=git_dir)
+        assert g_cli.returncode == 2 and b"refs/heads/main" not in g_cli.stdout, (cli_args, g_cli.returncode, g_cli.stdout, g_cli.stderr)
+
+    # Workspace starting at .kube or .docker must deny reading & querying config / config.json (and Unicode aliases)
+    kube_rd = run_cmd([str(mnai_bin), "read", "con\ufb01g"], cwd=ws / ".kube")
+    assert kube_rd.returncode == 2 and sentinel not in kube_rd.stdout.decode("utf-8", errors="replace"), kube_rd
+    kube_rd2 = run_cmd([str(mnai_bin), "read", "config"], cwd=ws / ".kube")
+    assert kube_rd2.returncode == 2 and sentinel not in kube_rd2.stdout.decode("utf-8", errors="replace"), kube_rd2
+    dock_rd = run_cmd([str(mnai_bin), "read", "config.json"], cwd=ws / ".docker")
+    assert dock_rd.returncode == 2 and sentinel not in dock_rd.stdout.decode("utf-8", errors="replace"), dock_rd
+    (ws / ".docker" / "ok.json").write_text('[{"k":"v"}]\n', encoding="utf-8")
+    dock_frames = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"queries": [{"id": "q1", "path": "ok.json"}, {"id": "q2", "path": "config.json"}]}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"queries": [{"id": "q1", "path": "config.json"}]}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {"reads": [{"id": "r1", "path": "ok.json"}, {"id": "r2", "path": "config.json"}]}}},
+    ]
+    dock_res, dock_by_id, _ = send_mcp(mnai_bin, ws / ".docker", dock_frames, extra_args=["--read-only"])
+    assert dock_res.returncode == 0 and sentinel not in dock_res.stdout.decode("utf-8", errors="replace"), dock_res.stderr
+    dock_qmix = parse_mcp_payload(dock_by_id[2])
+    assert dock_qmix["results"][0]["status"] == "ok" and dock_qmix["results"][1]["status"] == "DENY", dock_qmix
+    assert dock_by_id[3].get("error", {}).get("code") == -32001, dock_by_id[3]
+    dock_rmix = parse_mcp_payload(dock_by_id[4])
+    assert dock_rmix["results"][0]["status"] == "ALLOW" and dock_rmix["results"][1]["status"] == "DENY", dock_rmix
+    (ws / ".docker" / "ok.json").unlink()
+
+    kube_hook = run_cmd(
+        [str(mnai_bin), "hook", "--claude"],
+        cwd=ws / ".kube",
+        stdin_data=json.dumps({"cwd": str(ws / ".kube"), "tool_name": "Read", "tool_input": {"file_path": f"{ws}/.kube/con\ufb01g"}}).encode("utf-8"),
+    )
+    assert kube_hook.returncode == 0 and json.loads(kube_hook.stdout.decode("utf-8")).get("hookSpecificOutput", {}).get("permissionDecision") == "deny", kube_hook.stdout
+    kube_dot_hook = run_cmd(
+        [str(mnai_bin), "hook", "--claude"],
+        cwd=ws,
+        stdin_data=json.dumps({"cwd": f"{ws}/.kube/.", "tool_name": "Read", "tool_input": {"file_path": "config"}}).encode("utf-8"),
+    )
+    assert kube_dot_hook.returncode == 0 and json.loads(kube_dot_hook.stdout.decode("utf-8")).get("hookSpecificOutput", {}).get("permissionDecision") == "deny", kube_dot_hook.stdout
+    # Hook process started in .kube must still allow an ordinary "config" in an explicitly declared clean workspace
+    (ws / "config").write_text("ordinary_cfg=1\n", encoding="utf-8")
+    cross_cwd_hook = run_cmd(
+        [str(mnai_bin), "hook", "--claude"],
+        cwd=ws / ".kube",
+        stdin_data=json.dumps({"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": "config"}}).encode("utf-8"),
+    )
+    assert cross_cwd_hook.returncode == 0 and json.loads(cross_cwd_hook.stdout.decode("utf-8")) == {}, cross_cwd_hook.stdout
+    (ws / "config").unlink()
+
+    # 6. Non-blocking FIFO regression on POSIX: hook Bash/Read and list/search --path must never hang on a FIFO
+    fifo_tested = False
+    if hasattr(os, "mkfifo"):
+        pipe_p = ws / "named_pipe"
+        os.mkfifo(str(pipe_p))
+        fifo_tested = True
+        h_fifo_bash = run_cmd(
+            [str(mnai_bin), "hook", "--claude"],
+            cwd=ws,
+            stdin_data=json.dumps({"cwd": ws_str, "tool_name": "Bash", "tool_input": {"command": "true named_pipe; cat .env"}}).encode("utf-8"),
+            timeout=5,
+        )
+        assert h_fifo_bash.returncode == 0 and json.loads(h_fifo_bash.stdout.decode("utf-8")).get("hookSpecificOutput", {}).get("permissionDecision") == "deny", h_fifo_bash.stdout
+        h_fifo_read = run_cmd(
+            [str(mnai_bin), "hook", "--claude"],
+            cwd=ws,
+            stdin_data=json.dumps({"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/named_pipe"}}).encode("utf-8"),
+            timeout=5,
+        )
+        assert h_fifo_read.returncode == 0, h_fifo_read
+        ls_fifo = run_cmd([str(mnai_bin), "list", "--path", "named_pipe"], cwd=ws, timeout=5)
+        assert ls_fifo.returncode == 2, (ls_fifo.returncode, ls_fifo.stdout, ls_fifo.stderr)
+        sr_fifo = run_cmd([str(mnai_bin), "search", "x", "--path", "named_pipe"], cwd=ws, timeout=5)
+        assert sr_fifo.returncode == 2, (sr_fifo.returncode, sr_fifo.stdout, sr_fifo.stderr)
+        pipe_p.unlink()
+
+    # 7. Secret-prefix filename aliases (clean + read + hook + token-boundary & 1E9A/1E9B parity)
+    sk_clean_upper = ws / ("SK" + "-CLEAN9999.txt")
+    sk_clean_upper.write_text(f"top={sentinel}\n", encoding="utf-8")
+    assert sk_clean_upper.exists()
+    cl_sk = run_cmd([str(mnai_bin), "clean", "SK" + "-CLEAN9999.txt"], cwd=ws)
+    assert cl_sk.returncode == 2 and b"DENY" in cl_sk.stderr and sentinel not in cl_sk.stdout.decode("utf-8", errors="replace"), cl_sk
+    sk_clean_upper.unlink()
+    cl_sk_lo = run_cmd([str(mnai_bin), "clean", "sk" + "-live1234.txt"], cwd=ws)
+    assert cl_sk_lo.returncode == 2 and b"DENY" in cl_sk_lo.stderr and sentinel not in cl_sk_lo.stdout.decode("utf-8", errors="replace"), cl_sk_lo
+    for pap in (
+        "\u017fk-live1234.txt", "SK" + "-LIVE1234.txt", "A\u212aIA1234.txt",
+        "\u017fsk-live1234.txt", "\u017fSK" + "-LIVE1234.txt",
+        "sk-\u1e9b", "sk-\u017f\u0307", "sk-\u1e9a", "sk-a\u02be",
+    ):
+        rd_p = run_cmd([str(mnai_bin), "read", pap], cwd=ws)
+        assert rd_p.returncode == 2, (pap, rd_p.returncode, rd_p.stderr)
+        hp = run_cmd(
+            [str(mnai_bin), "hook", "--claude"],
+            cwd=ws,
+            stdin_data=json.dumps({"cwd": ws_str, "tool_name": "Bash", "tool_input": {"command": f"cat {pap}"}}).encode("utf-8"),
+        )
+        assert hp.returncode == 0 and json.loads(hp.stdout.decode("utf-8")).get("hookSpecificOutput", {}).get("permissionDecision") == "deny", (pap, hp.stdout)
+
+    # 8. False-positive negative controls: slovakia.txt, commit message with "private key", and /.../nakia/proj root
+    (ws / "slovakia.txt").write_text("bratislava\n", encoding="utf-8")
+    rd_sk_ok = run_cmd([str(mnai_bin), "read", "slovakia.txt"], cwd=ws)
+    assert rd_sk_ok.returncode == 0 and "bratislava" in rd_sk_ok.stdout.decode("utf-8"), rd_sk_ok
+    cl_sk_ok = run_cmd([str(mnai_bin), "clean", "slovakia.txt"], cwd=ws)
+    assert cl_sk_ok.returncode == 0 and cl_sk_ok.stdout == b"bratislava\n", cl_sk_ok
+    for ok_hook in (
+        {"cwd": ws_str, "tool_name": "Read", "tool_input": {"file_path": f"{ws_str}/slovakia.txt"}},
+        {"cwd": ws_str, "tool_name": "Bash", "tool_input": {"command": "grep -ri slovakia slovakia.txt"}},
+        {"cwd": ws_str, "tool_name": "Bash", "tool_input": {"command": 'git commit -m "fix private key parsing"'}},
+    ):
+        ho = run_cmd([str(mnai_bin), "hook", "--claude"], cwd=ws, stdin_data=json.dumps(ok_hook).encode("utf-8"))
+        assert ho.returncode == 0 and json.loads(ho.stdout.decode("utf-8")) == {}, (ok_hook, ho.stdout)
+    (ws / "slovakia.txt").unlink()
+    nakia_ws = ws / "nakia" / "proj"
+    nakia_ws.mkdir(parents=True, exist_ok=True)
+    (nakia_ws / "hello.txt").write_text("hi\n", encoding="utf-8")
+    rd_nk = run_cmd([str(mnai_bin), "read", "hello.txt"], cwd=nakia_ws)
+    assert rd_nk.returncode == 0 and "hi" in rd_nk.stdout.decode("utf-8"), rd_nk
+    ho_nk = run_cmd(
+        [str(mnai_bin), "hook", "--claude"],
+        cwd=nakia_ws,
+        stdin_data=json.dumps({"cwd": str(nakia_ws), "tool_name": "Read", "tool_input": {"file_path": f"{nakia_ws}/hello.txt"}}).encode("utf-8"),
+    )
+    assert ho_nk.returncode == 0 and json.loads(ho_nk.stdout.decode("utf-8")) == {}, ho_nk
+
+    return (
+        f"aliases_denied={len(secret_aliases) + len(internal_aliases) + len(nonexistent_secret_aliases) + len(prefix_aliases)} "
+        f"hook_denies={len(hook_deny_payloads) + len(agy_deny_payloads) + 12} positive_unicode=2 fifo_nonblock={fifo_tested}"
+    )
+
+
 def main():
     t_start = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="mnai-test-") as tmp:
@@ -3207,6 +4857,8 @@ def main():
             ("18_v050_c17_query_topk_ub_i64_and_combined_sort", check_18_v050_c17_query_topk_ub_i64_and_combined_sort),
             ("19_v050_c17_batch_policy_regex_utf8_diag_and_cli_only_mcp", check_19_v050_c17_batch_policy_regex_utf8_diag_and_cli_only_mcp),
             ("20_v050_c17_fix_round2_closures", check_20_v050_c17_fix_round2_closures),
+            ("21_v060_batch_compound_stage_and_compact_mcp", check_21_v060_batch_compound_stage_and_compact_mcp),
+            ("22_v060_unicode_casefold_and_apple_fgetpath", check_22_v060_unicode_casefold_and_apple_fgetpath),
         ]
         for name, fn in cases:
             ws = root / f"ws_{name}"

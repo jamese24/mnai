@@ -1,0 +1,194 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 (GCC, Clang, ASan+UBSan, Verifiers)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure Clang is installed
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          gcc --version | head -n 1
+          clang --version | head -n 1
+          python3 --version
+
+      - name: Build release binary (GCC, strict ISO C17)
+        run: |
+          make clean
+          make CC=gcc CFLAGS="-std=c17 -Wall -Wextra -Werror -pedantic -O2"
+          ls -lh ./mnai
+          sha256sum ./mnai mnai.c mnai.h
+          echo "=== Dynamic dependencies ==="
+          readelf -d ./mnai | grep NEEDED
+          test "$(readelf -d ./mnai | grep -c NEEDED)" -eq 1
+          readelf -d ./mnai | grep NEEDED | grep -q "libc.so.6"
+
+      - name: Run selftest and full test suite (GCC)
+        run: |
+          ./mnai selftest
+          MNAI_BIN="./mnai" python3 tests/test_mnai.py
+
+      - name: Stage GCC release artifact
+        run: |
+          mkdir -p dist
+          cp ./mnai dist/mnai-linux-x86_64
+          sha256sum dist/mnai-linux-x86_64
+
+      - name: Build and verify with Clang (C17, C2x, ASan+UBSan)
+        run: |
+          clang -std=c17 -Wall -Wextra -Werror -pedantic -O2 mnai.c -o mnai_clang
+          ./mnai_clang selftest
+          clang -std=c2x -Wall -Wextra -Werror -pedantic -O2 -fsyntax-only mnai.c
+          clang -std=c17 -Wall -Wextra -Werror -pedantic -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer mnai.c -o mnai_asan
+          ./mnai_asan selftest
+          MNAI_BIN="./mnai_asan" python3 tests/test_mnai.py
+          rm -f mnai_clang mnai_asan
+
+      - name: Run Tier 2 offline unit tests and frozen receipt verifiers
+        run: |
+          python3 benchmarks/live/test_run_tier2.py
+          python3 benchmarks/live/verify_v050_receipts.py
+          python3 benchmarks/live/verify_v040_receipts.py
+          python3 benchmarks/live/verify_v030_receipts.py
+
+      - name: Upload Linux x86_64 binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mnai-linux-x86_64
+          path: dist/mnai-linux-x86_64
+          if-no-files-found: error
+
+  linux-arm64:
+    name: Linux arm64 (GCC, strict ISO C17)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build release binary (GCC, strict ISO C17)
+        run: |
+          gcc --version | head -n 1
+          python3 --version
+          make clean
+          make CC=gcc CFLAGS="-std=c17 -Wall -Wextra -Werror -pedantic -O2"
+          ls -lh ./mnai
+          sha256sum ./mnai mnai.c mnai.h
+          echo "=== Dynamic dependencies ==="
+          readelf -d ./mnai | grep NEEDED
+          test "$(readelf -d ./mnai | grep -c NEEDED)" -eq 1
+          readelf -d ./mnai | grep NEEDED | grep -q "libc.so.6"
+
+      - name: Run selftest and full test suite (arm64)
+        run: |
+          ./mnai selftest
+          MNAI_BIN="./mnai" python3 tests/test_mnai.py
+
+      - name: Stage and upload Linux arm64 binary artifact
+        run: |
+          mkdir -p dist
+          cp ./mnai dist/mnai-linux-arm64
+          sha256sum dist/mnai-linux-arm64
+
+      - name: Upload Linux arm64 binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mnai-linux-arm64
+          path: dist/mnai-linux-arm64
+          if-no-files-found: error
+
+  macos-arm64:
+    name: macOS arm64 (Apple Clang, APFS F_GETPATH)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build release binary (Apple Clang, strict ISO C17)
+        run: |
+          cc --version
+          python3 --version
+          make clean
+          make CFLAGS="-std=c17 -Wall -Wextra -Werror -pedantic -O2"
+          ls -lh ./mnai
+          shasum -a 256 ./mnai mnai.c mnai.h
+          echo "=== Dynamic dependencies ==="
+          otool -L ./mnai
+          test "$(otool -L ./mnai | tail -n +2 | wc -l | tr -d ' ')" -eq 1
+          otool -L ./mnai | grep -q "libSystem.B.dylib"
+
+      - name: Run selftest and full test suite (including APFS F_GETPATH)
+        run: |
+          ./mnai selftest
+          MNAI_BIN="./mnai" python3 tests/test_mnai.py
+
+      - name: Stage macOS arm64 binary artifact
+        run: |
+          mkdir -p dist
+          cp ./mnai dist/mnai-darwin-arm64
+          shasum -a 256 dist/mnai-darwin-arm64
+
+      - name: Upload macOS arm64 binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mnai-darwin-arm64
+          path: dist/mnai-darwin-arm64
+          if-no-files-found: error
+
+  windows-x86_64:
+    name: Windows x86_64 (MinGW-w64 GCC, NTFS)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build release binary (MinGW-w64 GCC, strict ISO C17)
+        shell: bash
+        run: |
+          if [ -d "/c/msys64/mingw64/bin" ]; then
+            export PATH="/c/msys64/mingw64/bin:$PATH"
+          fi
+          which gcc
+          gcc --version | head -n 1
+          python --version
+          gcc -std=c17 -Wall -Wextra -Werror -pedantic -O2 -static mnai.c -o mnai.exe
+          ls -lh ./mnai.exe
+          sha256sum ./mnai.exe mnai.c mnai.h
+          echo "=== Dynamic DLL dependencies ==="
+          objdump -p ./mnai.exe | grep "DLL Name:"
+
+      - name: Run selftest and full test suite (Windows NTFS)
+        shell: bash
+        run: |
+          ./mnai.exe selftest
+          MNAI_BIN="./mnai.exe" python tests/test_mnai.py
+
+      - name: Stage Windows x86_64 binary artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp ./mnai.exe dist/mnai-windows-x86_64.exe
+          sha256sum dist/mnai-windows-x86_64.exe
+
+      - name: Upload Windows x86_64 binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mnai-windows-x86_64
+          path: dist/mnai-windows-x86_64.exe
+          if-no-files-found: error

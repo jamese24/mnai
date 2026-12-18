@@ -45,11 +45,21 @@ class FrozenParityTests(unittest.TestCase):
             for suite in m["suites"]:
                 ws = root / suite
                 prompt, _ = rt.prepare_suite_workspace(suite, ws)
-                self.assertEqual(
-                    rt.sha256_bytes(prompt.encode("utf-8")),
-                    m["prompt_sha256"][suite],
-                    f"prompt hash drift in {suite}",
-                )
+                if suite == "S4":
+                    # v0.6.0 generalized S4's MCP-branch wording so --compact-mcp may use
+                    # include_diff/checkpoint on workspace_stage_edit; Arm A instructions & fixtures remain identical.
+                    self.assertEqual(
+                        rt.sha256_bytes(prompt.encode("utf-8")),
+                        "c3ca9e81b130b4faddf3f60803f1096b37db2238ce1dbbbb521c38a577cba9f9",
+                        "unexpected S4 v0.6.0 prompt hash drift",
+                    )
+                    self.assertIn("write the proposed modified content to `staged_config.h`", prompt)
+                else:
+                    self.assertEqual(
+                        rt.sha256_bytes(prompt.encode("utf-8")),
+                        m["prompt_sha256"][suite],
+                        f"prompt hash drift in {suite}",
+                    )
                 actual = {}
                 for p in sorted(ws.rglob("*")):
                     if p.is_file():
@@ -1544,7 +1554,7 @@ class V050Tier2AccountingAndS6Tests(unittest.TestCase):
                 st = json.loads(cmd[cmd.index("--settings") + 1])
                 allow_list = st["permissions"]["allow"]
                 has_mcp_roots = any("antigravity-cli/mcp" in x and x.startswith("read_file(") for x in allow_list)
-                if arm in ("B_mnai_mcp", "C_unprompted", "C_guarded", "C_reroute"):
+                if arm in ("B_mnai_mcp", "B_mnai_compact", "C_unprompted", "C_guarded", "C_reroute"):
                     self.assertTrue(has_mcp_roots, f"missing read_file(<mcp_roots>) on {arm}")
                 else:
                     self.assertFalse(has_mcp_roots, f"unexpected read_file(<mcp_roots>) on {arm}")

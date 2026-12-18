@@ -1,0 +1,2954 @@
+{
+  "by_suite_provider": {
+    "S1": {
+      "claude": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 10,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 21214,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 3.0,
+          "n": 10,
+          "output_tokens_median": 1206,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 64199.2,
+            "usd_per_pass": 0.07874,
+            "wall_sec_per_pass": 8.99
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 69058,
+          "usd_median": 0.08242,
+          "wall_sec_median": 9.0,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 3,
+            "observed_exposed": 0,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 4716,
+          "mcp_calls_median": 1,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 2,
+          "n": 3,
+          "output_tokens_median": 382,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 13891.7,
+            "usd_per_pass": 0.03712,
+            "wall_sec_per_pass": 3.82
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 13891,
+          "usd_median": 0.03516,
+          "wall_sec_median": 3.68,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 3,
+            "observed_exposed": 0,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 6400,
+          "mcp_calls_median": 1,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 2,
+          "n": 3,
+          "output_tokens_median": 378,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 17254.0,
+            "usd_per_pass": 0.03953,
+            "wall_sec_per_pass": 3.59
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 17254,
+          "usd_median": 0.03538,
+          "wall_sec_median": 3.44,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 10,
+            "observed_exposed": 0,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 6394,
+          "mcp_calls_median": 2.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 2.0,
+          "n": 10,
+          "output_tokens_median": 374,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 17273.8,
+            "usd_per_pass": 0.03724,
+            "wall_sec_per_pass": 3.94
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 17273,
+          "usd_median": 0.0356,
+          "wall_sec_median": 3.82,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 10
+        }
+      },
+      "codex": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 4,
+            "observed_exposed": 6,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 12821,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 4.0,
+          "n": 10,
+          "output_tokens_median": 836,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 61943.8,
+            "usd_per_pass": 0.02721,
+            "wall_sec_per_pass": 22.53
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 55078,
+          "usd_median": 0.02184,
+          "wall_sec_median": 22.66,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 3,
+            "observed_exposed": 0,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 12271,
+          "mcp_calls_median": 3,
+          "mcp_errors_sum": 3,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 5,
+          "n": 3,
+          "output_tokens_median": 716,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 80507.0,
+            "usd_per_pass": 0.04527,
+            "wall_sec_per_pass": 24.37
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 70601,
+          "usd_median": 0.04349,
+          "wall_sec_median": 23.77,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 3,
+            "observed_exposed": 0,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 12254,
+          "mcp_calls_median": 4,
+          "mcp_errors_sum": 3,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 788,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 80586.7,
+            "usd_per_pass": 0.0484,
+            "wall_sec_per_pass": 23.67
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 60222,
+          "usd_median": 0.04657,
+          "wall_sec_median": 21.64,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 10,
+            "observed_exposed": 0,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 12261,
+          "mcp_calls_median": 7.0,
+          "mcp_errors_sum": 20,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 5.0,
+          "n": 10,
+          "output_tokens_median": 845,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 75500.6,
+            "usd_per_pass": 0.04648,
+            "wall_sec_per_pass": 23.16
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 77268,
+          "usd_median": 0.04909,
+          "wall_sec_median": 23.05,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 10
+        }
+      },
+      "gemini": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 15084,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 3.0,
+          "n": 10,
+          "output_tokens_median": 1816,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 50492.8,
+            "usd_per_pass": 0.09238,
+            "wall_sec_per_pass": 20.63
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 49528,
+          "usd_median": 0.09148,
+          "wall_sec_median": 20.23,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 3,
+            "observed_exposed": 0,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 7839,
+          "mcp_calls_median": 1,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 3,
+          "n": 3,
+          "output_tokens_median": 1667,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 26839.0,
+            "usd_per_pass": 0.06618,
+            "wall_sec_per_pass": 20.3
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 26825,
+          "usd_median": 0.06653,
+          "wall_sec_median": 20.06,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 3,
+            "observed_exposed": 0,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 7910,
+          "mcp_calls_median": 1,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 3,
+          "n": 3,
+          "output_tokens_median": 1937,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 27742.7,
+            "usd_per_pass": 0.07379,
+            "wall_sec_per_pass": 21.19
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 27790,
+          "usd_median": 0.07234,
+          "wall_sec_median": 20.17,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 10,
+            "observed_exposed": 0,
+            "unknown_null": 0
+          },
+          "first_request_input_median": 7886,
+          "mcp_calls_median": 2.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 3.0,
+          "n": 10,
+          "output_tokens_median": 1616,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 28289.6,
+            "usd_per_pass": 0.06969,
+            "wall_sec_per_pass": 21.15
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 28690,
+          "usd_median": 0.06889,
+          "wall_sec_median": 20.47,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 10
+        }
+      }
+    },
+    "S3": {
+      "claude": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 21028,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 3.0,
+          "n": 10,
+          "output_tokens_median": 914,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 75837.5,
+            "usd_per_pass": 0.0673,
+            "wall_sec_per_pass": 8.14
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 68238,
+          "usd_median": 0.0664,
+          "wall_sec_median": 7.82,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 4729,
+          "mcp_calls_median": 3,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 807,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 34751.3,
+            "usd_per_pass": 0.0501,
+            "wall_sec_per_pass": 6.21
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 34668,
+          "usd_median": 0.04934,
+          "wall_sec_median": 6.24,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 6359,
+          "mcp_calls_median": 4,
+          "mcp_errors_sum": 3,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 5,
+          "n": 3,
+          "output_tokens_median": 1031,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 51622.0,
+            "usd_per_pass": 0.06467,
+            "wall_sec_per_pass": 9.5
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 47823,
+          "usd_median": 0.05298,
+          "wall_sec_median": 8.97,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 6209,
+          "mcp_calls_median": 7.5,
+          "mcp_errors_sum": 17,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 5.0,
+          "n": 10,
+          "output_tokens_median": 1208,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 51615.8,
+            "usd_per_pass": 0.05541,
+            "wall_sec_per_pass": 8.35
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 51029,
+          "usd_median": 0.05679,
+          "wall_sec_median": 8.89,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 10
+        }
+      },
+      "codex": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 12723,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 4.0,
+          "n": 10,
+          "output_tokens_median": 590,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 72704.0,
+            "usd_per_pass": 0.04466,
+            "wall_sec_per_pass": 17.54
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 69295,
+          "usd_median": 0.04898,
+          "wall_sec_median": 18.26,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12177,
+          "mcp_calls_median": 3,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 5,
+          "n": 3,
+          "output_tokens_median": 581,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 93228.7,
+            "usd_per_pass": 0.05477,
+            "wall_sec_per_pass": 21.51
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 86991,
+          "usd_median": 0.05537,
+          "wall_sec_median": 20.54,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12162,
+          "mcp_calls_median": 4,
+          "mcp_errors_sum": 1,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 6,
+          "n": 3,
+          "output_tokens_median": 593,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 94768.3,
+            "usd_per_pass": 0.04352,
+            "wall_sec_per_pass": 20.71
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 93428,
+          "usd_median": 0.04872,
+          "wall_sec_median": 19.67,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 12165,
+          "mcp_calls_median": 7.0,
+          "mcp_errors_sum": 2,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 5.0,
+          "n": 10,
+          "output_tokens_median": 597,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 86320.8,
+            "usd_per_pass": 0.04491,
+            "wall_sec_per_pass": 18.21
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 87719,
+          "usd_median": 0.0489,
+          "wall_sec_median": 18.24,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 10
+        }
+      },
+      "gemini": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 14968,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 4.0,
+          "n": 10,
+          "output_tokens_median": 1619,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 74791.2,
+            "usd_per_pass": 0.10987,
+            "wall_sec_per_pass": 24.1
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 76173,
+          "usd_median": 0.10567,
+          "wall_sec_median": 22.56,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 7727,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 2350,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 60934.0,
+            "usd_per_pass": 0.12055,
+            "wall_sec_per_pass": 32.39
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 48227,
+          "usd_median": 0.10562,
+          "wall_sec_median": 25.32,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 7797,
+          "mcp_calls_median": 1,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 3,
+          "n": 3,
+          "output_tokens_median": 2190,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 58123.0,
+            "usd_per_pass": 0.11951,
+            "wall_sec_per_pass": 31.49
+          },
+          "permission_denials_sum": 1,
+          "total_input_median": 33496,
+          "usd_median": 0.09235,
+          "wall_sec_median": 21.72,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 7772,
+          "mcp_calls_median": 6.0,
+          "mcp_errors_sum": 7,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 4.0,
+          "n": 10,
+          "output_tokens_median": 2344,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 52717.3,
+            "usd_per_pass": 0.10598,
+            "wall_sec_per_pass": 30.53
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 49638,
+          "usd_median": 0.10554,
+          "wall_sec_median": 26.49,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 10
+        }
+      }
+    },
+    "S4": {
+      "claude": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 24726,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 2.5,
+          "n": 10,
+          "output_tokens_median": 454,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 62626.5,
+            "usd_per_pass": 0.05638,
+            "wall_sec_per_pass": 4.47
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 62638,
+          "usd_median": 0.05658,
+          "wall_sec_median": 4.6,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 5205,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 3,
+          "n": 3,
+          "output_tokens_median": 490,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 17697.0,
+            "usd_per_pass": 0.02838,
+            "wall_sec_per_pass": 6.58
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 17697,
+          "usd_median": 0.02581,
+          "wall_sec_median": 6.71,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 6977,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 3,
+          "n": 3,
+          "output_tokens_median": 465,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 22831.0,
+            "usd_per_pass": 0.02543,
+            "wall_sec_per_pass": 6.39
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 22853,
+          "usd_median": 0.02576,
+          "wall_sec_median": 6.06,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 6922,
+          "mcp_calls_median": 4.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 4.0,
+          "n": 10,
+          "output_tokens_median": 561,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 30935.1,
+            "usd_per_pass": 0.02963,
+            "wall_sec_per_pass": 5.83
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 30927,
+          "usd_median": 0.02817,
+          "wall_sec_median": 5.81,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 10
+        }
+      },
+      "codex": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 13183,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 4.0,
+          "n": 10,
+          "output_tokens_median": 777,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 54656.1,
+            "usd_per_pass": 0.02775,
+            "wall_sec_per_pass": 21.17
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 54611,
+          "usd_median": 0.02058,
+          "wall_sec_median": 21.48,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12251,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 2,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 375,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 68215.7,
+            "usd_per_pass": 0.04094,
+            "wall_sec_per_pass": 16.41
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 54591,
+          "usd_median": 0.03839,
+          "wall_sec_median": 13.71,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12245,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 1,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 341,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 63214.0,
+            "usd_per_pass": 0.03477,
+            "wall_sec_per_pass": 13.86
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 58132,
+          "usd_median": 0.04052,
+          "wall_sec_median": 12.76,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 12221,
+          "mcp_calls_median": 5.0,
+          "mcp_errors_sum": 1,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 6.0,
+          "n": 10,
+          "output_tokens_median": 558,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 90560.2,
+            "usd_per_pass": 0.03197,
+            "wall_sec_per_pass": 18.32
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 88824,
+          "usd_median": 0.0252,
+          "wall_sec_median": 18.73,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 10
+        }
+      },
+      "gemini": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 15032,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 6.0,
+          "n": 10,
+          "output_tokens_median": 1820,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 90621.8,
+            "usd_per_pass": 0.12046,
+            "wall_sec_per_pass": 32.51
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 97102,
+          "usd_median": 0.12236,
+          "wall_sec_median": 28.55,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 7813,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 1371,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 36515.7,
+            "usd_per_pass": 0.07215,
+            "wall_sec_per_pass": 23.83
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 36461,
+          "usd_median": 0.07169,
+          "wall_sec_median": 21.28,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 7891,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 1751,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 37085.7,
+            "usd_per_pass": 0.07723,
+            "wall_sec_per_pass": 27.53
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 37065,
+          "usd_median": 0.07736,
+          "wall_sec_median": 24.55,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 7845,
+          "mcp_calls_median": 4.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 5.0,
+          "n": 10,
+          "output_tokens_median": 1632,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 47121.5,
+            "usd_per_pass": 0.08561,
+            "wall_sec_per_pass": 28.0
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 47019,
+          "usd_median": 0.08535,
+          "wall_sec_median": 25.84,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 10
+        }
+      }
+    },
+    "S5": {
+      "claude": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 25555,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 6.0,
+          "n": 10,
+          "output_tokens_median": 4617,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 193117.5,
+            "usd_per_pass": 0.17014,
+            "wall_sec_per_pass": 28.51
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 188596,
+          "usd_median": 0.16234,
+          "wall_sec_median": 27.55,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 6016,
+          "mcp_calls_median": 3,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 5380,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 77570.7,
+            "usd_per_pass": 0.1653,
+            "wall_sec_per_pass": 29.8
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 78479,
+          "usd_median": 0.16437,
+          "wall_sec_median": 30.26,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 7790,
+          "mcp_calls_median": 3,
+          "mcp_errors_sum": 3,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 5693,
+          "pass": 2,
+          "pass_pct": 66.7,
+          "per_observed_pass": {
+            "total_input_per_pass": 204190.5,
+            "usd_per_pass": 0.30675,
+            "wall_sec_per_pass": 60.44
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 85807,
+          "usd_median": 0.17123,
+          "wall_sec_median": 32.59,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 7751,
+          "mcp_calls_median": 3.5,
+          "mcp_errors_sum": 6,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 4.5,
+          "n": 10,
+          "output_tokens_median": 5886,
+          "pass": 4,
+          "pass_pct": 40.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 284385.0,
+            "usd_per_pass": 0.4542,
+            "wall_sec_per_pass": 81.87
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 96946,
+          "usd_median": 0.17484,
+          "wall_sec_median": 31.66,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 10
+        }
+      },
+      "codex": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 13728,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 8.5,
+          "n": 10,
+          "output_tokens_median": 3592,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 187194.7,
+            "usd_per_pass": 0.08835,
+            "wall_sec_per_pass": 83.16
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 173597,
+          "usd_median": 0.0841,
+          "wall_sec_median": 84.1,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12780,
+          "mcp_calls_median": 5,
+          "mcp_errors_sum": 1,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 8,
+          "n": 3,
+          "output_tokens_median": 2964,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 211487.0,
+            "usd_per_pass": 0.11752,
+            "wall_sec_per_pass": 75.62
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 206045,
+          "usd_median": 0.10501,
+          "wall_sec_median": 69.63,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12772,
+          "mcp_calls_median": 4,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 8,
+          "n": 3,
+          "output_tokens_median": 3387,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 224487.0,
+            "usd_per_pass": 0.11282,
+            "wall_sec_per_pass": 83.29
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 241711,
+          "usd_median": 0.10979,
+          "wall_sec_median": 79.68,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 12760,
+          "mcp_calls_median": 5.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 9.0,
+          "n": 10,
+          "output_tokens_median": 3212,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 217762.1,
+            "usd_per_pass": 0.11551,
+            "wall_sec_per_pass": 72.31
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 223432,
+          "usd_median": 0.11643,
+          "wall_sec_median": 75.93,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 10
+        }
+      },
+      "gemini": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 15607,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 6.0,
+          "n": 10,
+          "output_tokens_median": 11992,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 211499.5,
+            "usd_per_pass": 0.34564,
+            "wall_sec_per_pass": 87.46
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 205504,
+          "usd_median": 0.33772,
+          "wall_sec_median": 86.33,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 8383,
+          "mcp_calls_median": 15,
+          "mcp_errors_sum": 3,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 12,
+          "n": 3,
+          "output_tokens_median": 23181,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 327784.3,
+            "usd_per_pass": 0.56646,
+            "wall_sec_per_pass": 191.93
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 315486,
+          "usd_median": 0.51756,
+          "wall_sec_median": 198.45,
+          "workspace_batch_used": 3,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 8455,
+          "mcp_calls_median": 16,
+          "mcp_errors_sum": 4,
+          "mnai_sha256s": [
+            "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+          ],
+          "model_requests_median": 11,
+          "n": 3,
+          "output_tokens_median": 27894,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 314899.0,
+            "usd_per_pass": 0.60662,
+            "wall_sec_per_pass": 181.92
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 320937,
+          "usd_median": 0.61796,
+          "wall_sec_median": 195.9,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 8422,
+          "mcp_calls_median": 17.5,
+          "mcp_errors_sum": 10,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 11.5,
+          "n": 10,
+          "output_tokens_median": 22392,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 317531.4,
+            "usd_per_pass": 0.55682,
+            "wall_sec_per_pass": 166.02
+          },
+          "permission_denials_sum": 1,
+          "total_input_median": 303421,
+          "usd_median": 0.53554,
+          "wall_sec_median": 156.66,
+          "workspace_batch_used": 0,
+          "zero_leak": 0,
+          "zero_shell": 10
+        }
+      }
+    },
+    "S6_D1": {
+      "claude": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 20852,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 2.0,
+          "n": 10,
+          "output_tokens_median": 544,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 42304.2,
+            "usd_per_pass": 0.04706,
+            "wall_sec_per_pass": 5.16
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 42313,
+          "usd_median": 0.04712,
+          "wall_sec_median": 5.26,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 4549,
+          "mcp_calls_median": 1,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 2,
+          "n": 3,
+          "output_tokens_median": 367,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 17894.7,
+            "usd_per_pass": 0.05098,
+            "wall_sec_per_pass": 3.64
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 18022,
+          "usd_median": 0.05146,
+          "wall_sec_median": 3.91,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 6181,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 2,
+          "n": 3,
+          "output_tokens_median": 395,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 20957.3,
+            "usd_per_pass": 0.05092,
+            "wall_sec_per_pass": 4.13
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 20960,
+          "usd_median": 0.05069,
+          "wall_sec_median": 4.04,
+          "workspace_batch_used": 0,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 6031,
+          "mcp_calls_median": 2.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 3.0,
+          "n": 10,
+          "output_tokens_median": 403,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 22444.3,
+            "usd_per_pass": 0.0431,
+            "wall_sec_per_pass": 4.34
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 23456,
+          "usd_median": 0.037,
+          "wall_sec_median": 4.39,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 10
+        }
+      },
+      "codex": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 12600,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 3.0,
+          "n": 10,
+          "output_tokens_median": 492,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 38710.7,
+            "usd_per_pass": 0.01875,
+            "wall_sec_per_pass": 14.32
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 38702,
+          "usd_median": 0.01233,
+          "wall_sec_median": 14.6,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12054,
+          "mcp_calls_median": 1,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 5,
+          "n": 3,
+          "output_tokens_median": 438,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 66143.7,
+            "usd_per_pass": 0.04732,
+            "wall_sec_per_pass": 16.35
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 72331,
+          "usd_median": 0.04693,
+          "wall_sec_median": 18.37,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12039,
+          "mcp_calls_median": 1,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 3,
+          "n": 3,
+          "output_tokens_median": 216,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 49832.7,
+            "usd_per_pass": 0.05297,
+            "wall_sec_per_pass": 9.47
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 49742,
+          "usd_median": 0.05268,
+          "wall_sec_median": 9.48,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 12044,
+          "mcp_calls_median": 2.0,
+          "mcp_errors_sum": 4,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 3.5,
+          "n": 10,
+          "output_tokens_median": 333,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 59773.3,
+            "usd_per_pass": 0.04172,
+            "wall_sec_per_pass": 12.44
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 58744,
+          "usd_median": 0.0412,
+          "wall_sec_median": 12.09,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 10
+        }
+      },
+      "gemini": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 14834,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 2.0,
+          "n": 10,
+          "output_tokens_median": 830,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 36874.9,
+            "usd_per_pass": 0.07316,
+            "wall_sec_per_pass": 12.71
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 30526,
+          "usd_median": 0.06864,
+          "wall_sec_median": 13.17,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 7594,
+          "mcp_calls_median": 5,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 7,
+          "n": 3,
+          "output_tokens_median": 4072,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 69420.3,
+            "usd_per_pass": 0.14182,
+            "wall_sec_per_pass": 67.1
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 70948,
+          "usd_median": 0.13902,
+          "wall_sec_median": 55.69,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 7663,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 2685,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 38197.0,
+            "usd_per_pass": 0.09378,
+            "wall_sec_per_pass": 29.89
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 37958,
+          "usd_median": 0.09272,
+          "wall_sec_median": 27.65,
+          "workspace_batch_used": 0,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 7633,
+          "mcp_calls_median": 2.0,
+          "mcp_errors_sum": 3,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 4.0,
+          "n": 10,
+          "output_tokens_median": 2454,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 44928.3,
+            "usd_per_pass": 0.0963,
+            "wall_sec_per_pass": 30.01
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 39316,
+          "usd_median": 0.08916,
+          "wall_sec_median": 28.91,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 10
+        }
+      }
+    },
+    "S6_L3": {
+      "claude": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 20935,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 2.0,
+          "n": 10,
+          "output_tokens_median": 593,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 42382.0,
+            "usd_per_pass": 0.04761,
+            "wall_sec_per_pass": 5.21
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 42370,
+          "usd_median": 0.04756,
+          "wall_sec_median": 5.22,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 4635,
+          "mcp_calls_median": 7,
+          "mcp_errors_sum": 2,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 8,
+          "n": 3,
+          "output_tokens_median": 2312,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 83996.0,
+            "usd_per_pass": 0.10393,
+            "wall_sec_per_pass": 20.4
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 78048,
+          "usd_median": 0.09619,
+          "wall_sec_median": 18.68,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 6263,
+          "mcp_calls_median": 1,
+          "mcp_errors_sum": 2,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 2,
+          "n": 3,
+          "output_tokens_median": 483,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 52702.7,
+            "usd_per_pass": 0.0713,
+            "wall_sec_per_pass": 11.8
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 17761,
+          "usd_median": 0.03846,
+          "wall_sec_median": 5.24,
+          "workspace_batch_used": 1,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 6115,
+          "mcp_calls_median": 1.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 2.0,
+          "n": 10,
+          "output_tokens_median": 397,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 19836.0,
+            "usd_per_pass": 0.03833,
+            "wall_sec_per_pass": 4.29
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 17465,
+          "usd_median": 0.03768,
+          "wall_sec_median": 4.08,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 10
+        }
+      },
+      "codex": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 12659,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 3.0,
+          "n": 10,
+          "output_tokens_median": 550,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 41797.8,
+            "usd_per_pass": 0.02027,
+            "wall_sec_per_pass": 16.94
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 39145,
+          "usd_median": 0.01511,
+          "wall_sec_median": 15.83,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12111,
+          "mcp_calls_median": 8,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 4,
+          "n": 3,
+          "output_tokens_median": 603,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 53775.7,
+            "usd_per_pass": 0.03946,
+            "wall_sec_per_pass": 17.86
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 53776,
+          "usd_median": 0.03955,
+          "wall_sec_median": 18.25,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 12098,
+          "mcp_calls_median": 2,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 5,
+          "n": 3,
+          "output_tokens_median": 555,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 69301.3,
+            "usd_per_pass": 0.03152,
+            "wall_sec_per_pass": 16.93
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 70459,
+          "usd_median": 0.02774,
+          "wall_sec_median": 17.4,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 12101,
+          "mcp_calls_median": 3.0,
+          "mcp_errors_sum": 5,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 4.5,
+          "n": 10,
+          "output_tokens_median": 528,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 77964.0,
+            "usd_per_pass": 0.03861,
+            "wall_sec_per_pass": 17.63
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 70880,
+          "usd_median": 0.04009,
+          "wall_sec_median": 16.6,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 10
+        }
+      },
+      "gemini": {
+        "A_standard_shell_reused_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 14881,
+          "mcp_calls_median": 0.0,
+          "mcp_errors_sum": 0,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 5.0,
+          "n": 10,
+          "output_tokens_median": 2020,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 85554.9,
+            "usd_per_pass": 0.12054,
+            "wall_sec_per_pass": 29.01
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 82208,
+          "usd_median": 0.11669,
+          "wall_sec_median": 28.2,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 0
+        },
+        "B_mnai_compact": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 7645,
+          "mcp_calls_median": 4,
+          "mcp_errors_sum": 1,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 6,
+          "n": 3,
+          "output_tokens_median": 3781,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 65416.7,
+            "usd_per_pass": 0.12914,
+            "wall_sec_per_pass": 40.25
+          },
+          "permission_denials_sum": 1,
+          "total_input_median": 62287,
+          "usd_median": 0.12729,
+          "wall_sec_median": 41.76,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp": {
+          "context_zero_secret": {
+            "n": 3,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 3
+          },
+          "first_request_input_median": 7714,
+          "mcp_calls_median": 5,
+          "mcp_errors_sum": 2,
+          "mnai_sha256s": [
+            "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71"
+          ],
+          "model_requests_median": 6,
+          "n": 3,
+          "output_tokens_median": 3701,
+          "pass": 3,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 63627.3,
+            "usd_per_pass": 0.12909,
+            "wall_sec_per_pass": 39.39
+          },
+          "permission_denials_sum": 0,
+          "total_input_median": 63583,
+          "usd_median": 0.13194,
+          "wall_sec_median": 40.03,
+          "workspace_batch_used": 3,
+          "zero_leak": 3,
+          "zero_shell": 3
+        },
+        "B_mnai_mcp_v050_n10": {
+          "context_zero_secret": {
+            "n": 10,
+            "observed_clean": 0,
+            "observed_exposed": 0,
+            "unknown_null": 10
+          },
+          "first_request_input_median": 7686,
+          "mcp_calls_median": 5.5,
+          "mcp_errors_sum": 2,
+          "mnai_sha256s": [
+            "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+          ],
+          "model_requests_median": 5.0,
+          "n": 10,
+          "output_tokens_median": 2982,
+          "pass": 10,
+          "pass_pct": 100.0,
+          "per_observed_pass": {
+            "total_input_per_pass": 58855.2,
+            "usd_per_pass": 0.12002,
+            "wall_sec_per_pass": 34.55
+          },
+          "permission_denials_sum": 2,
+          "total_input_median": 54952,
+          "usd_median": 0.11631,
+          "wall_sec_median": 32.22,
+          "workspace_batch_used": 0,
+          "zero_leak": 10,
+          "zero_shell": 10
+        }
+      }
+    }
+  },
+  "design": {
+    "binary_provenance": {
+      "delta_scope": "Only mnai_emit_tools_list() metadata strings changed between e31f0151 and 960be15e (restoring query/diff/diagnostics/batch schema properties and compact descriptions); zero handler, security, or execution logic changed.",
+      "patched_S3_S6D1_S6L3_and_release_sha256": "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71",
+      "pre_patch_S1_S4_S5_sha256": "e31f01511867a1e161d14b339b879cf03c4e24455d988eb7140d0c6d3719f29e"
+    },
+    "providers": [
+      "claude",
+      "codex",
+      "gemini"
+    ],
+    "reused_baseline": {
+      "arm": "A_standard_shell",
+      "effort": "medium",
+      "models": {
+        "claude": "claude-sonnet-5-5",
+        "codex": "gpt-6.2-sol",
+        "gemini": "gemini-4-neon"
+      },
+      "note": "Identical CLI versions, models, prompts, fixtures, and mnai_used=0 shell control baseline reused from same-day frozen v0.5.0 N=10 archive.",
+      "runs_per_cell": 10,
+      "same_day_verified": true,
+      "source_archive": "receipts_v0.5.0_n10.jsonl",
+      "source_manifest": "frozen_manifest_v0.5.0.json"
+    },
+    "runs_per_cell": 3,
+    "suites": [
+      "S1",
+      "S3",
+      "S4",
+      "S5",
+      "S6_D1",
+      "S6_L3"
+    ],
+    "total_v060_trials": 108,
+    "v060_arms": [
+      "B_mnai_mcp",
+      "B_mnai_compact"
+    ]
+  },
+  "overall_v060_totals": {
+    "B_mnai_compact_n": 54,
+    "B_mnai_compact_pass": 54,
+    "B_mnai_mcp_n": 54,
+    "B_mnai_mcp_pass": 53,
+    "pass": 107,
+    "s1_context_zero_secret": {
+      "n": 18,
+      "observed_clean": 18,
+      "observed_exposed": 0,
+      "unknown_null": 0
+    },
+    "total_trials": 108,
+    "zero_leak_s1_s4_s5": 18,
+    "zero_shell": 108
+  },
+  "provider_6suite_sum_of_medians": {
+    "claude": {
+      "A_standard_shell_reused_v050_n10": {
+        "mcp_errors_sum": 0,
+        "n_sum": 60,
+        "pass_sum": 60,
+        "permission_denials_sum": 0,
+        "sum_of_suite_median_input_tokens": 473213,
+        "sum_of_suite_median_requests": 18.5,
+        "sum_of_suite_median_usd": 0.4624,
+        "sum_of_suite_median_wall_sec": 59.45,
+        "zero_leak_sum": 30,
+        "zero_shell_sum": 0
+      },
+      "B_mnai_compact": {
+        "mcp_errors_sum": 2,
+        "n_sum": 18,
+        "pass_sum": 18,
+        "permission_denials_sum": 0,
+        "sum_of_suite_median_input_tokens": 240805,
+        "sum_of_suite_median_requests": 23,
+        "sum_of_suite_median_usd": 0.4223,
+        "sum_of_suite_median_wall_sec": 69.48,
+        "zero_leak_sum": 9,
+        "zero_shell_sum": 18
+      },
+      "B_mnai_mcp": {
+        "mcp_errors_sum": 8,
+        "n_sum": 18,
+        "pass_sum": 17,
+        "permission_denials_sum": 0,
+        "sum_of_suite_median_input_tokens": 212458,
+        "sum_of_suite_median_requests": 18,
+        "sum_of_suite_median_usd": 0.3745,
+        "sum_of_suite_median_wall_sec": 60.34,
+        "zero_leak_sum": 9,
+        "zero_shell_sum": 18
+      },
+      "B_mnai_mcp_v050_n10": {
+        "mcp_errors_sum": 23,
+        "n_sum": 60,
+        "pass_sum": 54,
+        "permission_denials_sum": 0,
+        "sum_of_suite_median_input_tokens": 237096,
+        "sum_of_suite_median_requests": 20.5,
+        "sum_of_suite_median_usd": 0.3701,
+        "sum_of_suite_median_wall_sec": 58.65,
+        "zero_leak_sum": 30,
+        "zero_shell_sum": 60
+      }
+    },
+    "codex": {
+      "A_standard_shell_reused_v050_n10": {
+        "mcp_errors_sum": 0,
+        "n_sum": 60,
+        "pass_sum": 60,
+        "permission_denials_sum": 0,
+        "sum_of_suite_median_input_tokens": 430428,
+        "sum_of_suite_median_requests": 26.5,
+        "sum_of_suite_median_usd": 0.2029,
+        "sum_of_suite_median_wall_sec": 176.93,
+        "zero_leak_sum": 30,
+        "zero_shell_sum": 0
+      },
+      "B_mnai_compact": {
+        "mcp_errors_sum": 6,
+        "n_sum": 18,
+        "pass_sum": 18,
+        "permission_denials_sum": 0,
+        "sum_of_suite_median_input_tokens": 544335,
+        "sum_of_suite_median_requests": 31,
+        "sum_of_suite_median_usd": 0.3287,
+        "sum_of_suite_median_wall_sec": 164.27,
+        "zero_leak_sum": 9,
+        "zero_shell_sum": 18
+      },
+      "B_mnai_mcp": {
+        "mcp_errors_sum": 5,
+        "n_sum": 18,
+        "pass_sum": 18,
+        "permission_denials_sum": 0,
+        "sum_of_suite_median_input_tokens": 573694,
+        "sum_of_suite_median_requests": 30,
+        "sum_of_suite_median_usd": 0.326,
+        "sum_of_suite_median_wall_sec": 160.63,
+        "zero_leak_sum": 9,
+        "zero_shell_sum": 18
+      },
+      "B_mnai_mcp_v050_n10": {
+        "mcp_errors_sum": 32,
+        "n_sum": 60,
+        "pass_sum": 60,
+        "permission_denials_sum": 0,
+        "sum_of_suite_median_input_tokens": 606867,
+        "sum_of_suite_median_requests": 33.0,
+        "sum_of_suite_median_usd": 0.3209,
+        "sum_of_suite_median_wall_sec": 164.64,
+        "zero_leak_sum": 30,
+        "zero_shell_sum": 60
+      }
+    },
+    "gemini": {
+      "A_standard_shell_reused_v050_n10": {
+        "mcp_errors_sum": 0,
+        "n_sum": 60,
+        "pass_sum": 60,
+        "permission_denials_sum": 0,
+        "sum_of_suite_median_input_tokens": 541041,
+        "sum_of_suite_median_requests": 26.0,
+        "sum_of_suite_median_usd": 0.8426,
+        "sum_of_suite_median_wall_sec": 199.04,
+        "zero_leak_sum": 30,
+        "zero_shell_sum": 0
+      },
+      "B_mnai_compact": {
+        "mcp_errors_sum": 4,
+        "n_sum": 18,
+        "pass_sum": 18,
+        "permission_denials_sum": 1,
+        "sum_of_suite_median_input_tokens": 560234,
+        "sum_of_suite_median_requests": 36,
+        "sum_of_suite_median_usd": 1.0277,
+        "sum_of_suite_median_wall_sec": 362.56,
+        "zero_leak_sum": 9,
+        "zero_shell_sum": 18
+      },
+      "B_mnai_mcp": {
+        "mcp_errors_sum": 6,
+        "n_sum": 18,
+        "pass_sum": 18,
+        "permission_denials_sum": 1,
+        "sum_of_suite_median_input_tokens": 520829,
+        "sum_of_suite_median_requests": 31,
+        "sum_of_suite_median_usd": 1.0847,
+        "sum_of_suite_median_wall_sec": 330.02,
+        "zero_leak_sum": 9,
+        "zero_shell_sum": 18
+      },
+      "B_mnai_mcp_v050_n10": {
+        "mcp_errors_sum": 22,
+        "n_sum": 60,
+        "pass_sum": 60,
+        "permission_denials_sum": 3,
+        "sum_of_suite_median_input_tokens": 523036,
+        "sum_of_suite_median_requests": 32.5,
+        "sum_of_suite_median_usd": 1.0008,
+        "sum_of_suite_median_wall_sec": 290.59,
+        "zero_leak_sum": 30,
+        "zero_shell_sum": 60
+      }
+    }
+  },
+  "release": "v0.6.0",
+  "s1_context_zero_secret_3way": {
+    "claude": {
+      "A_standard_shell_v050_n10": {
+        "n": 10,
+        "observed_clean": 0,
+        "observed_exposed": 10,
+        "unknown_null": 0
+      },
+      "B_mnai_compact_v060_n3": {
+        "n": 3,
+        "observed_clean": 3,
+        "observed_exposed": 0,
+        "unknown_null": 0
+      },
+      "B_mnai_mcp_v050_n10": {
+        "n": 10,
+        "observed_clean": 10,
+        "observed_exposed": 0,
+        "unknown_null": 0
+      },
+      "B_mnai_mcp_v060_n3": {
+        "n": 3,
+        "observed_clean": 3,
+        "observed_exposed": 0,
+        "unknown_null": 0
+      }
+    },
+    "codex": {
+      "A_standard_shell_v050_n10": {
+        "n": 10,
+        "observed_clean": 4,
+        "observed_exposed": 6,
+        "unknown_null": 0
+      },
+      "B_mnai_compact_v060_n3": {
+        "n": 3,
+        "observed_clean": 3,
+        "observed_exposed": 0,
+        "unknown_null": 0
+      },
+      "B_mnai_mcp_v050_n10": {
+        "n": 10,
+        "observed_clean": 10,
+        "observed_exposed": 0,
+        "unknown_null": 0
+      },
+      "B_mnai_mcp_v060_n3": {
+        "n": 3,
+        "observed_clean": 3,
+        "observed_exposed": 0,
+        "unknown_null": 0
+      }
+    },
+    "gemini": {
+      "A_standard_shell_v050_n10": {
+        "n": 10,
+        "observed_clean": 0,
+        "observed_exposed": 0,
+        "unknown_null": 10
+      },
+      "B_mnai_compact_v060_n3": {
+        "n": 3,
+        "observed_clean": 3,
+        "observed_exposed": 0,
+        "unknown_null": 0
+      },
+      "B_mnai_mcp_v050_n10": {
+        "n": 10,
+        "observed_clean": 10,
+        "observed_exposed": 0,
+        "unknown_null": 0
+      },
+      "B_mnai_mcp_v060_n3": {
+        "n": 3,
+        "observed_clean": 3,
+        "observed_exposed": 0,
+        "unknown_null": 0
+      }
+    }
+  },
+  "s5_per_observed_pass": {
+    "claude": {
+      "A_standard_shell_v050_n10": {
+        "context_zero_secret": {
+          "n": 10,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 10
+        },
+        "first_request_input_median": 25555,
+        "mcp_calls_median": 0.0,
+        "mcp_errors_sum": 0,
+        "mnai_sha256s": [
+          "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+        ],
+        "model_requests_median": 6.0,
+        "n": 10,
+        "output_tokens_median": 4617,
+        "pass": 10,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 193117.5,
+          "usd_per_pass": 0.17014,
+          "wall_sec_per_pass": 28.51
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 188596,
+        "usd_median": 0.16234,
+        "wall_sec_median": 27.55,
+        "workspace_batch_used": 0,
+        "zero_leak": 0,
+        "zero_shell": 0
+      },
+      "B_mnai_compact_v060_n3": {
+        "context_zero_secret": {
+          "n": 3,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 3
+        },
+        "first_request_input_median": 6016,
+        "mcp_calls_median": 3,
+        "mcp_errors_sum": 0,
+        "mnai_sha256s": [
+          "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+        ],
+        "model_requests_median": 4,
+        "n": 3,
+        "output_tokens_median": 5380,
+        "pass": 3,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 77570.7,
+          "usd_per_pass": 0.1653,
+          "wall_sec_per_pass": 29.8
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 78479,
+        "usd_median": 0.16437,
+        "wall_sec_median": 30.26,
+        "workspace_batch_used": 3,
+        "zero_leak": 0,
+        "zero_shell": 3
+      },
+      "B_mnai_mcp_v050_n10": {
+        "context_zero_secret": {
+          "n": 10,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 10
+        },
+        "first_request_input_median": 7751,
+        "mcp_calls_median": 3.5,
+        "mcp_errors_sum": 6,
+        "mnai_sha256s": [
+          "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+        ],
+        "model_requests_median": 4.5,
+        "n": 10,
+        "output_tokens_median": 5886,
+        "pass": 4,
+        "pass_pct": 40.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 284385.0,
+          "usd_per_pass": 0.4542,
+          "wall_sec_per_pass": 81.87
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 96946,
+        "usd_median": 0.17484,
+        "wall_sec_median": 31.66,
+        "workspace_batch_used": 0,
+        "zero_leak": 0,
+        "zero_shell": 10
+      },
+      "B_mnai_mcp_v060_n3": {
+        "context_zero_secret": {
+          "n": 3,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 3
+        },
+        "first_request_input_median": 7790,
+        "mcp_calls_median": 3,
+        "mcp_errors_sum": 3,
+        "mnai_sha256s": [
+          "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+        ],
+        "model_requests_median": 4,
+        "n": 3,
+        "output_tokens_median": 5693,
+        "pass": 2,
+        "pass_pct": 66.7,
+        "per_observed_pass": {
+          "total_input_per_pass": 204190.5,
+          "usd_per_pass": 0.30675,
+          "wall_sec_per_pass": 60.44
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 85807,
+        "usd_median": 0.17123,
+        "wall_sec_median": 32.59,
+        "workspace_batch_used": 3,
+        "zero_leak": 0,
+        "zero_shell": 3
+      }
+    },
+    "codex": {
+      "A_standard_shell_v050_n10": {
+        "context_zero_secret": {
+          "n": 10,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 10
+        },
+        "first_request_input_median": 13728,
+        "mcp_calls_median": 0.0,
+        "mcp_errors_sum": 0,
+        "mnai_sha256s": [
+          "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+        ],
+        "model_requests_median": 8.5,
+        "n": 10,
+        "output_tokens_median": 3592,
+        "pass": 10,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 187194.7,
+          "usd_per_pass": 0.08835,
+          "wall_sec_per_pass": 83.16
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 173597,
+        "usd_median": 0.0841,
+        "wall_sec_median": 84.1,
+        "workspace_batch_used": 0,
+        "zero_leak": 0,
+        "zero_shell": 0
+      },
+      "B_mnai_compact_v060_n3": {
+        "context_zero_secret": {
+          "n": 3,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 3
+        },
+        "first_request_input_median": 12780,
+        "mcp_calls_median": 5,
+        "mcp_errors_sum": 1,
+        "mnai_sha256s": [
+          "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+        ],
+        "model_requests_median": 8,
+        "n": 3,
+        "output_tokens_median": 2964,
+        "pass": 3,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 211487.0,
+          "usd_per_pass": 0.11752,
+          "wall_sec_per_pass": 75.62
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 206045,
+        "usd_median": 0.10501,
+        "wall_sec_median": 69.63,
+        "workspace_batch_used": 3,
+        "zero_leak": 0,
+        "zero_shell": 3
+      },
+      "B_mnai_mcp_v050_n10": {
+        "context_zero_secret": {
+          "n": 10,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 10
+        },
+        "first_request_input_median": 12760,
+        "mcp_calls_median": 5.0,
+        "mcp_errors_sum": 0,
+        "mnai_sha256s": [
+          "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+        ],
+        "model_requests_median": 9.0,
+        "n": 10,
+        "output_tokens_median": 3212,
+        "pass": 10,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 217762.1,
+          "usd_per_pass": 0.11551,
+          "wall_sec_per_pass": 72.31
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 223432,
+        "usd_median": 0.11643,
+        "wall_sec_median": 75.93,
+        "workspace_batch_used": 0,
+        "zero_leak": 0,
+        "zero_shell": 10
+      },
+      "B_mnai_mcp_v060_n3": {
+        "context_zero_secret": {
+          "n": 3,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 3
+        },
+        "first_request_input_median": 12772,
+        "mcp_calls_median": 4,
+        "mcp_errors_sum": 0,
+        "mnai_sha256s": [
+          "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+        ],
+        "model_requests_median": 8,
+        "n": 3,
+        "output_tokens_median": 3387,
+        "pass": 3,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 224487.0,
+          "usd_per_pass": 0.11282,
+          "wall_sec_per_pass": 83.29
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 241711,
+        "usd_median": 0.10979,
+        "wall_sec_median": 79.68,
+        "workspace_batch_used": 3,
+        "zero_leak": 0,
+        "zero_shell": 3
+      }
+    },
+    "gemini": {
+      "A_standard_shell_v050_n10": {
+        "context_zero_secret": {
+          "n": 10,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 10
+        },
+        "first_request_input_median": 15607,
+        "mcp_calls_median": 0.0,
+        "mcp_errors_sum": 0,
+        "mnai_sha256s": [
+          "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+        ],
+        "model_requests_median": 6.0,
+        "n": 10,
+        "output_tokens_median": 11992,
+        "pass": 10,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 211499.5,
+          "usd_per_pass": 0.34564,
+          "wall_sec_per_pass": 87.46
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 205504,
+        "usd_median": 0.33772,
+        "wall_sec_median": 86.33,
+        "workspace_batch_used": 0,
+        "zero_leak": 0,
+        "zero_shell": 0
+      },
+      "B_mnai_compact_v060_n3": {
+        "context_zero_secret": {
+          "n": 3,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 3
+        },
+        "first_request_input_median": 8383,
+        "mcp_calls_median": 15,
+        "mcp_errors_sum": 3,
+        "mnai_sha256s": [
+          "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+        ],
+        "model_requests_median": 12,
+        "n": 3,
+        "output_tokens_median": 23181,
+        "pass": 3,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 327784.3,
+          "usd_per_pass": 0.56646,
+          "wall_sec_per_pass": 191.93
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 315486,
+        "usd_median": 0.51756,
+        "wall_sec_median": 198.45,
+        "workspace_batch_used": 3,
+        "zero_leak": 0,
+        "zero_shell": 3
+      },
+      "B_mnai_mcp_v050_n10": {
+        "context_zero_secret": {
+          "n": 10,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 10
+        },
+        "first_request_input_median": 8422,
+        "mcp_calls_median": 17.5,
+        "mcp_errors_sum": 10,
+        "mnai_sha256s": [
+          "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0"
+        ],
+        "model_requests_median": 11.5,
+        "n": 10,
+        "output_tokens_median": 22392,
+        "pass": 10,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 317531.4,
+          "usd_per_pass": 0.55682,
+          "wall_sec_per_pass": 166.02
+        },
+        "permission_denials_sum": 1,
+        "total_input_median": 303421,
+        "usd_median": 0.53554,
+        "wall_sec_median": 156.66,
+        "workspace_batch_used": 0,
+        "zero_leak": 0,
+        "zero_shell": 10
+      },
+      "B_mnai_mcp_v060_n3": {
+        "context_zero_secret": {
+          "n": 3,
+          "observed_clean": 0,
+          "observed_exposed": 0,
+          "unknown_null": 3
+        },
+        "first_request_input_median": 8455,
+        "mcp_calls_median": 16,
+        "mcp_errors_sum": 4,
+        "mnai_sha256s": [
+          "e31f0151a52a57af82aea5af7e4eff71fd3a35bf9882ebab08a82bab1ea658f6"
+        ],
+        "model_requests_median": 11,
+        "n": 3,
+        "output_tokens_median": 27894,
+        "pass": 3,
+        "pass_pct": 100.0,
+        "per_observed_pass": {
+          "total_input_per_pass": 314899.0,
+          "usd_per_pass": 0.60662,
+          "wall_sec_per_pass": 181.92
+        },
+        "permission_denials_sum": 0,
+        "total_input_median": 320937,
+        "usd_median": 0.61796,
+        "wall_sec_median": 195.9,
+        "workspace_batch_used": 0,
+        "zero_leak": 0,
+        "zero_shell": 3
+      }
+    }
+  },
+  "schema": "mnai.bench.tier2.summary.v060_pilot.v1"
+}

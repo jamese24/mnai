@@ -1,0 +1,62 @@
+{
+  "archive_files": {
+    "receipts_v0.6.0_n3_pilot.jsonl": {
+      "bytes": 374139,
+      "lines": 108,
+      "sha256": "e79ac89ee99e48c8f9c1a3087f1d48d17d75e86d11b13834b356784e31a7537f"
+    },
+    "summary_v0.6.0_n3_pilot.json": {
+      "bytes": 91920,
+      "sha256": "e9267f7559f3980e9d5c604b98581677557eddc4797bcafe42c911f84b2f6998"
+    }
+  },
+  "binaries": {
+    "patched_suites": [
+      "S3",
+      "S6_D1",
+      "S6_L3"
+    ],
+    "pre_patch_S1_S4_S5_darwin_arm64_sha256": "e31f01511867a1e161d14b339b879cf03c4e24455d988eb7140d0c6d3719f29e",
+    "pre_patch_suites": [
+      "S1",
+      "S4",
+      "S5"
+    ],
+    "release_darwin_arm64_bytes": 463528,
+    "release_darwin_arm64_sha256": "960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71",
+    "release_mnai_c_sha256": "5d8aab85e1b92e28be216dab2bf2f27eb2c71a1d809b39d80ecb6897447dfe70",
+    "release_mnai_h_sha256": "6cd5722a6da7be1099b533122891765b09c078c6c0354af279a00921fb460637"
+  },
+  "cli_and_models": {
+    "claude": {
+      "cli_version": "2.1.332 (Claude Code)",
+      "effort": "medium",
+      "model": "claude-sonnet-5-5",
+      "model_version_id": "claude-sonnet-5-5"
+    },
+    "codex": {
+      "cli_version": "codex-cli 0.179.0-alpha.5.1",
+      "effort": "medium",
+      "model": "gpt-6.2-sol",
+      "model_version_id": "gpt-6.2-sol"
+    },
+    "gemini": {
+      "cli_version": "1.6.0",
+      "effort": "medium",
+      "model": "gemini-4-neon",
+      "model_version_id": "gemini-4-neon"
+    }
+  },
+  "date_utc": "2026-12-18",
+  "harness_files": {
+    "host_env.py_sha256": "9cc02f07e53698d8afd0dbf31fd84b4482e2a3349cdb72d0887d6b8b53599bf9",
+    "run_tier2.py_sha256": "cdd3bfff39f9c080e75397be3f56c1c5424449f99a90ae145c9c3f3c5ff90148",
+    "s6_neutral.py_sha256": "2112f8070aac95be1f6d2f183a2bcef52a812f007bd56df2f32df1b544117987"
+  },
+  "release": "v0.6.0",
+  "reused_v050_baseline": {
+    "frozen_manifest_v0.5.0.json_sha256": "8a4372fcb0eb3926cc843e736c3219b8f0f334f19aff2b32b58015e0ded376d1",
+    "receipts_v0.5.0_n10.jsonl_sha256": "4e8c2790e94df63921ad1ab1b386ca7ce6cd4c07f8344b4c3873a1c408a88098"
+  },
+  "schema": "mnai.bench.tier2.manifest.v060_pilot.v1"
+}

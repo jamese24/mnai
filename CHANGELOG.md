@@ -1,0 +1,92 @@
+# Changelog
+
+All notable changes to `mnai` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-`1.0.0` minor releases may refine schemas and flags; security fixes are provided on the latest minor line).
+
+---
+
+## [0.6.0] - 2026-12-18
+
+### Added
+
+- **Heterogeneous `workspace_batch` & CLI `mnai batch` (`1`–`16` ops per call):** Execute mixed read-only workflows (`list`, `search`, `read`, `query`, `diagnostics`, `sanitizer`, `diff`, `guard_scan`) in a single MCP round-trip or CLI invocation (`./mnai batch --json SPEC | --stdin`) with bounded DAG-only `$ref` piping (`reads_from` / `paths_from` over `<id>.files`, `<id>.match_paths`, `<id>.match_ranges`, `<id>.diag_files`, `max_items <= 32`), a shared `4M`-step Thompson NFA regex budget, a `max_bytes >= 256` floor (`<= 256 B` abstains cleanly), and zero-oracle per-op `DENY` on mixed secret batches (hard `-32001 DENY` on all-secret batches, escapes, or symlinks).
+  - *Why:* Reduce multi-turn MCP round-trips observed in `v0.5.0` live-agent benchmarks (where `search` -> `read` -> `diff` / `query` sequences inflated turn counts and wall time).
+- **Compound transactional `workspace_stage_edit`:** Stage single-file `edits[]` patches or transactional multi-file `files[]` (`1`–`16` files) with inline `include_diff`, atomic `checkpoint` under the same exclusive lock (returning matching top-level and nested `workspace_sha256`), `max_bytes` abstinence (`<= 256 B` leaves `.mnai-stage/` untouched), and a canonical full-stage `stage_receipt` matching `stage-status` and `apply --receipt`.
+  - *Why:* Collapse separate `stage` -> `diff` -> `checkpoint` MCP calls into one atomic transaction on edit workflows (`S4`/`S5`).
+- **Opt-in `--compact-mcp` (`1`/`2`-tool surface) & `mnai hook --reroute --compact-mcp`:** Expose and permit strictly **1** tool (`workspace_batch`) under `--read-only` (`1,828 B` combined with `instructions`, `-66.27%` vs. `readonly_9`) or **2** tools (`workspace_batch` + `workspace_stage_edit`) under default/`--allow-stage` (`2,967 B` combined, `-55.79%` vs. `default_11`), failing closed with `-32001 DENY` on all unadvertised tools. Updated turnkey profiles in `examples/profiles/` cover Claude Code, Antigravity (`agy`), and Codex CLI.
+  - *Why:* Minimize per-request tool-schema overhead while preserving strict fail-closed MCP enforcement.
+- **Public Multi-Platform GitHub Actions CI (`.github/workflows/ci.yml`):** Automated native build, dependency verification, `selftest`, full `22/22` `tests/test_mnai.py`, `ASan+UBSan`, Clang C17/C2x, Tier 2 offline unit tests (`39/39`), and immutable receipt verifiers across `linux-x86_64`, `linux-arm64`, `macos-arm64`, and `windows-x86_64`, publishing build artifacts and SHA-256 digests on every push and pull request.
+  - *Why:* Provide public, independently verifiable cross-platform build and test provenance for every commit and release.
+
+### Security
+
+- **Fixed P0 macOS APFS Unicode case-folding / NFD / HFS+ ignorable secret-path and `.mnai-stage` denylist bypass** *(identified during external security review of `v0.5.0` and patched prior to `v0.6.0` publication)*:
+  - On macOS APFS/HFS+ case-insensitive volumes, non-ASCII Unicode spellings that fold to ASCII (such as Latin small letter long s `U+017F` `ſ` -> `s`, Kelvin sign `U+212A` `K` -> `k`, Latin ligatures `U+FB01` `ﬁ` -> `fi` / `U+FB05` `ﬅ` -> `st`, NFC/NFD decomposed characters, and HFS+ ignorable code points such as `U+200B` or `U+00AD`) could resolve on disk to denied secret paths (e.g., `.\u017fsh/config` -> `.ssh/config`) or internal directories (`.mnai-\u017ftage/`) while evading ASCII-only lexical screening.
+  - **Two-layer defense-in-depth closure:**
+    1. **Cross-platform Layer 1 normalization:** Full folding of all 13 APFS Unicode-to-ASCII case-fold/NFD mappings, a complete `O(1)` 495-entry Unicode NFD ASCII-lead canonical equivalence table plus `U+1E9A`/`U+1E9B` casefold-NFD mappings (verified complete across all 507 qualifying Unicode 17.0 scalars in `U+0080..U+10FFFF`), HFS+/ext4/f2fs ignorable-character stripping, monotonic preservation of raw-segment `id_rsa` denials, alias-invariant path secret-prefix screening (with left-alpha boundary preservation to avoid false positives on ordinary names like `slovakia.txt` or `/srv/nakia/proj`), `.kube//config` & `.kube/./config` normalization, normalized workspace-root paired-name closure (including `.kube/.` and `.docker/sub/..`), and workspace root admission across CLI, MCP, and hook entry points.
+    2. **Post-open Layer 2 kernel ground truth:** On macOS (`#ifdef __APPLE__`), post-open `fcntl(fd, F_GETPATH, ...)` verification across file reads, scope normalization, `list`, `stage`/`apply`, `dirfd`-relative `mnai_publish_ex` (`openat`/`renameat`/`linkat`/`unlinkat` eliminating pathname TOCTOU), and `mnai hook` (using `O_EVTONLY | O_NOFOLLOW | O_NONBLOCK` on regular files/directories to prevent FIFO hangs). On Windows (`#ifdef _WIN32`), `GetFinalPathNameByHandleW` handle and nearest-existing-ancestor verification across file reads, `apply`, and `hook`.
+  - Expanded regression coverage to **`22/22`** tests (`check_22_v060_unicode_casefold_and_apple_fgetpath`, verified on Python 3.9 and 3.15, `-O2` and `ASan+UBSan`, plus non-Apple POSIX `-Werror` and C2x syntax checks).
+
+### Changed & Methodology
+
+- **Transparent `v0.6.0` benchmark & binary provenance:**
+  - Tier 2 `v0.6.0` pilot (`108` trials, `N=3` across `6` suites × `3` providers × `2` zero-shell arms) reused the same-day frozen `v0.5.0-n10` `A_standard_shell` control baseline (`mnai_used=0`, identical host, CLI versions, models, prompts, and fixtures) to keep `N=3` consistent across all providers.
+  - Documented the complete 3-stage `darwin-arm64` binary provenance across `RELEASE_NOTES_v0.6.0.md` and `benchmarks/live/README.md`: `e31f0151` (`S1`/`S4`/`S5` pilot) -> `960be15e` (`S3`/`S6_D1`/`S6_L3` pilot after restoring `tools/list` parameter descriptions, cutting MCP errors by `-82.8%`) -> `f3578ed4` (final release adding the two-layer P0 security fix with zero MCP schema, prompt, or output-format changes; full Tier 1 `B1`–`B9`, `22/22` tests, `ASan+UBSan`, and binary forensics re-run on the final binary).
+  - Added `S5` resources per observed pass alongside per-attempt medians, explicit 3-way `context_zero_secret` accounting (`observed clean / observed exposed / unknown (null)`), and honest product positioning acknowledging an independent external `v0.5.0` evaluation showing that trimming Claude Code's native tool menu (`claude --tools "Bash,Read"`) explains the raw token saving over default tools whereas `mnai`'s primary advantage is deterministic control and safety.
+- **Recovery documentation clarity:** Clarified in `README.md` that `./mnai apply` publishes each staged file via atomic replacement with rollback on handled errors, while an interrupted multi-file apply leaves `INCOMPLETE_APPLY_TX` and fails closed with `ERR_STALE_REVISION` until inspected with `./mnai stage-status --json`.
+- **Errata (`v0.5.0` archive note, recorded 2026-12-18):** The `v0.5.0` GitHub release asset `mnai-v0.5.0-darwin-arm64` is `395,304 B`, whereas the binary measured in the immutable `v0.5.0` Tier 1/Tier 2 benchmark archives (`benchmarks/results/v0.5.0-darwin-arm64.json` and `benchmarks/live/README.md`) is `395,288 B` (a 16-byte Mach-O rebuild difference). Frozen `v0.5.0` archives are intentionally left unmodified; this errata is recorded here for audit traceability.
+
+### Known Limitations & Deferred (`v0.6.1` / `v0.7.0`)
+
+- **Inline secret-prefix precision:** Prefix-based scanning (`AKIA`, `sk-`, and path-segment heuristics such as `.environments/`) can still produce false positives on non-secret filenames or strings (e.g., `locales/sk-SK.json`); body-length / entropy and path-boundary refinements are scheduled for `v0.6.1`.
+- **Crash-recoverable multi-file `apply`:** An interrupted multi-file `apply` (`INCOMPLETE_APPLY_TX`) fails closed for manual inspection rather than offering hash-verified automated recovery (planned for `v0.6.1`).
+- **POSIX hardlinks on read:** Single hard-link count (`st_nlink == 1`) is enforced on `mnai apply`, whereas read-only POSIX operations do not reject pre-existing in-workspace hardlinks.
+- **`workspace_query` numeric/header edge cases:** Order-independent 128-bit exact integer sums (preventing permutation-dependent overflow fallback to `double`) and duplicate CSV header / aggregate-alias disambiguation are tracked for `v0.6.1`.
+- **Extended benchmark controls:** Explicit `A_lean_shell` / `A_lean_shell_guarded` controls, warm-prefix cache controls, and multi-turn session benchmarks are planned for `v0.7.0`.
+
+---
+
+## [0.5.0] - 2026-12-18
+
+### Added
+
+- **Search v2, Query v2 & Diagnostics v2:** Linear-time bounded Thompson NFA regex (`<= 256` states, `4M`-step budget), brace globs (`**/*.{c,h}`), `list --summary-only`, plain-text `compiler-text-v1` diagnostics (GCC/Clang/MSVC/rustc/Go/tsc/ruff with ANSI stripping prior to redaction), and SQL-style `workspace_query` aggregates (`count(*)`, `sum`, `avg`, `min`, `max`, `count_distinct`) with exact 64-bit integer comparisons and bounded top-K `order_by`.
+- **Multi-file transactional `workspace_stage_edit` (`files[]`), operator `apply`/`discard`/`stage-status`:** Crash-safe `.mnai-stage-tx` + `.prev/` rollback, canonical `stage_receipt` verification, and strict CLI-only isolation of `stage-status`/`apply`/`discard`/`hook`.
+- **Fast CLI `mnai hook` (`--claude | --agy`, `--guard-only | --reroute`):** `<3 ms` zero-dependency `PreToolUse` JSON guard with fail-closed exit-`0` JSON responses for Antigravity (`agy`).
+- **Tier 1 `B8` & Tier 2 `v3` Live Benchmarks (`1,480` trials):** `1,120`-trial `N=10` core + neutral `S6` benchmark suite and `360`-trial `N=5` co-installed Arm C sub-experiment across Claude Code, Codex CLI, and Antigravity (`agy`).
+
+---
+
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- **Optimistic concurrency staging (`--expected-base-sha256`):** Rejects pre-stage drift (`ERR_STALE_REVISION`) and hardens `O_NOFOLLOW` / `st_nlink == 1` checks and closed-oracle redaction (`"sha256": "[REDACTED]"`).
+- **Tier 2 `N=10` (`420`-trial) paired live benchmarks** (`S1`–`S5` + `NC`) and Linux `x86_64` Tier 1 results (`B1`–`B7`), plus Windows GCC/Clang POSIX guard portability fix.
+
+---
+
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- **Atomic staged edits & batched tools:** `stage` / `diff` / `checkpoint`, batched `guard --json`, page-1 `search` totals (`total_matches`, `total_occurrences`, `scan_complete`), and `SECURITY.md` with GitHub Immutable Releases verification instructions.
+- **Reproducible benchmarks:** Tier 1 deterministic suite (`B1`–`B7`) and frozen Tier 2 `N=10` (`300`-trial + `30`-trial `S4-atomic`) paired live-agent archives.
+
+---
+
+## [0.2.0] - 2026-12-16
+
+### Added
+
+- **Structured `query`, lossless `diagnostics`, and `sanitizer` engines:** Deterministic CSV/TSV/DSV/JSON/JSONL querying, byte-exact `diagnostic-lines-v1` reduction/expansion, and ASan/UBSan/TSan/LSan stack-trace reduction.
+- **Hardened stdio MCP server (`mcp-serve`):** JSON-RPC 2.0 `2025-11-25` framing (`64 KiB` cap), streaming 16 MiB workspace operations, and 4-platform ISO C17 release builds (`darwin-arm64`, `linux-arm64`, `linux-x86_64`, `windows-x86_64`).
+
+---
+
+## [0.1.0] - 2026-12-16
+
+### Added
+
+- Initial single-file zero-dependency ISO C17 CLI (`mnai`), Format 1B checksummed container specification (`FORMAT_SPEC.md`, CC0-1.0) and Python 3 reference decoder (`reference_decoder.py`), secret-path guard, and automated test suite (`tests/test_mnai.py`).

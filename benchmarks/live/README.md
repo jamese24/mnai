@@ -1,8 +1,93 @@
-# Tier 2 Paired Live-Agent A/B Benchmarks (`v0.5.0` Verified `1,480` Trials + Immutable `v0.4.0` & `v0.3.0` Archives)
+# Tier 2 Paired Live-Agent A/B Benchmarks (`v0.6.0` `N=3` Pilot + Immutable `v0.5.0`, `v0.4.0` & `v0.3.0` Archives)
 
-This directory contains the verified **`v0.5.0` (`mnai.bench.tier2.v3`)** paired live-agent benchmark results (**`1,480` total trials**: `1,120` Core + Neutral `S6` `N=10` trials + `360` Co-Installed Arm C `N=5` trials) and runner (`run_tier2.py` + `s6_neutral.py`), alongside the immutable **`v0.4.0`** (`N=10`, `420` trials) and **`v0.3.0`** (`330` trials) frozen archives.
+This directory contains the **`v0.6.0` paired live-agent pilot (`108` trials, `N=3`)** comparing default (`9/11`-tool) and compact (`1/2`-tool `--compact-mcp`) zero-shell `mnai` arms against the same-day frozen `v0.5.0-n10` `A_standard_shell` baseline, alongside the immutable **`v0.5.0`** (`1,480` trials), **`v0.4.0`** (`420` trials), and **`v0.3.0`** (`330` trials) frozen archives and runner (`run_tier2.py` + `s6_neutral.py`).
 
-## `v0.5.0` (`v3`) Verified Results (`1,480` Total Trials)
+## `v0.6.0` Paired Pilot Results (`108` Trials: `6` Suites × `3` Providers × `2` Arms × `N=3`)
+
+### Artifact Manifest, Reused Baseline & Binary Provenance
+
+| Artifact | Size | SHA-256 |
+| :--- | :--- | :--- |
+| **`mnai` (`0.6.0` final release, `darwin-arm64`)** | `480,648 B` | `f3578ed4a0ad62ecf142ed21420f05e759a1b5b148d95aa11b1d0954c345dd34` |
+| `mnai` (`0.6.0` pilot — schema hints, `darwin-arm64`, `S3`/`S6_D1`/`S6_L3`) | `463,528 B` | `960be15e0b50ed9bcc2c2be960f1579a86c531c8f0625f4a697cc0639c07ba71` |
+| `mnai` (`0.6.0` pilot — initial, `darwin-arm64`, `S1`/`S4`/`S5`) | `463,400 B` | `e31f01511867a1e161d14b339b879cf03c4e24455d988eb7140d0c6d3719f29e` |
+| `frozen_manifest_v0.6.0_n3_pilot.json` | `2,156 B` | `a4e1fed7c2e0131b6695c0356540605735c3fe3d997a59f02212c685753ed8f5` |
+| `summary_v0.6.0_n3_pilot.json` | `91,920 B` | `e9267f7559f3980e9d5c604b98581677557eddc4797bcafe42c911f84b2f6998` |
+| `receipts_v0.6.0_n3_pilot.jsonl` (`108` lines) | `374,139 B` | `e79ac89ee99e48c8f9c1a3087f1d48d17d75e86d11b13834b356784e31a7537f` |
+
+#### Three-Stage Binary Provenance (`darwin-arm64`)
+
+| Binary (`darwin-arm64`) | SHA-256 | Scope / Changes |
+| :--- | :--- | :--- |
+| `v0.6.0` pilot (initial) | `e31f01511867a1e1...` | `S1` / `S4` / `S5` live-agent pilot receipts (`receipts_v0.6.0_n3_pilot.jsonl`). |
+| `v0.6.0` pilot (schema hints) | `960be15e0b50ed9b...` | `S3` / `S6_D1` / `S6_L3` live-agent pilot receipts (restored `tools/list` parameter descriptions; `-82.8%` MCP errors, `64 -> 11`, `54/54` PASS). |
+| **`v0.6.0` final release** | **`f3578ed4a0ad62ec...`** | Adds the two-layer P0 macOS APFS Unicode/`F_GETPATH` security fix + Windows `GetFinalPathNameByHandleW` parity + `dirfd`-relative `mnai_publish_ex`. **Zero MCP schema, prompt, or output-format changes**; full Tier 1 (`B1`–`B9`), `22/22` `tests/test_mnai.py`, `ASan+UBSan`, and binary forensics re-run on the final binary. |
+
+- **Transparent Baseline Reuse:** To keep `N=3` consistent across all 3 providers while respecting daily model quota, `A_standard_shell` was not re-run; instead, `v0.6.0` compares against the **same-day frozen `v0.5.0-n10` `A_standard_shell` archive** (`receipts_v0.5.0_n10.jsonl`, `mnai_used=0`), which used the exact same host, CLI versions (`Claude 2.1.332`, `Codex 0.178.0-alpha.5`, `agy 1.6.0`), models (`claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`, all `medium`), fixtures, and Arm A prompt instructions (in `v0.6.0`, `S4` and `S5` generalized only the Arm B MCP workflow sentence to permit `include_diff: true` / `checkpoint: true` on `workspace_stage_edit` for `--compact-mcp`, leaving the Arm A standard-shell branch and all `S1`/`S3`/`S6_D1`/`S6_L3` prompts and fixtures 100% byte-identical).
+- **Transparent Combined Binary Provenance:** Mid-pilot inspection on `S3`/`S6_D1`/`S6_L3` revealed schema-hint omissions in `mnai_emit_tools_list()` that caused avoidable `-32602` MCP argument retries; restoring those parameter descriptions in `960be15e` (zero handler, security, or execution logic changes) cut `S3`/`S6_D1`/`S6_L3` MCP errors by **`-82.8%`** (`64 -> 11` across `54` re-run trials, `54/54` PASS). `S1`/`S4`/`S5` were retained from `e31f0151`, and every receipt in `receipts_v0.6.0_n3_pilot.jsonl` records its exact `mnai_sha256`. The final `v0.6.0` release binary (`f3578ed4`) landed strictly post-pilot to close the P0 macOS APFS Unicode/`F_GETPATH` security bypass (with zero MCP schema, prompt, or output-format changes); Tier 1 (`B1`–`B9`) and the full `22/22` test/sanitizer suite were re-run on `f3578ed4`.
+- **Headline Summary (`108` trials, `N=3` descriptive pilot):** **`107/108` (`99.1%`)** strict pass (**`54/54` = `100.0%`** on `B_mnai_compact`, **`53/54` = `98.1%`** on `B_mnai_mcp`), **`108/108` `zero_shell`**, **`54/54` `zero_leak`** on `S1`/`S4`/`S5`, and **`18/18` observed clean** `S1` `context_zero_secret`.
+
+### Unpooled Per-Suite, Per-Provider Medians (`v0.6.0` `N=3` vs. Same-Day `v0.5.0` `N=10`)
+
+| Suite | Provider | `A_shell` (`v0.5.0` `N=10`) Pass / Req / Input / Wall | `B_v050` (`N=10`) Pass / Req / Input / Wall | **`B_v060_def` (`N=3`, 9/11)** Pass / Req / Input / Wall (`Err`) | **`B_v060_cmp` (`N=3`, 1/2)** Pass / Req / Input / Wall (`Err`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`S1`** | Claude | `10/10` · `3.0` · `69,058` · `9.00s` | `10/10` · `2.0` · `17,273` · `3.82s` | **`3/3`** · `2.0` · `17,254` · `3.44s` (`0`) | **`3/3`** · `2.0` · **`13,891`** · `3.68s` (`0`) |
+| **`S1`** | Codex | `10/10` · `4.0` · `55,078` · `22.66s` | `10/10` · `5.0` · `77,268` · `23.05s` | **`3/3`** · `4.0` · `60,222` · `21.64s` (`3`) | **`3/3`** · `5.0` · `70,601` · `23.77s` (`3`) |
+| **`S1`** | Gemini | `10/10` · `3.0` · `49,528` · `20.23s` | `10/10` · `3.0` · `28,690` · `20.47s` | **`3/3`** · `3.0` · `27,790` · `20.17s` (`0`) | **`3/3`** · `3.0` · **`26,825`** · `20.06s` (`0`) |
+| **`S3`** | Claude | `10/10` · `3.0` · `68,238` · `7.82s` | `10/10` · `5.0` · `51,029` · `8.89s` | **`3/3`** · `5.0` · `47,823` · `8.97s` (`3`) | **`3/3`** · `4.0` · **`34,668`** · `6.24s` (`0`) |
+| **`S3`** | Codex | `10/10` · `4.0` · `69,295` · `18.26s` | `10/10` · `5.0` · `87,719` · `18.24s` | **`3/3`** · `6.0` · `93,428` · `19.67s` (`1`) | **`3/3`** · `5.0` · `86,991` · `20.54s` (`0`) |
+| **`S3`** | Gemini | `10/10` · `4.0` · `76,173` · `22.56s` | `10/10` · `4.0` · `49,638` · `26.49s` | **`3/3`** · `3.0` · **`33,496`** · `21.72s` (`0`) | **`3/3`** · `4.0` · `48,227` · `25.32s` (`0`) |
+| **`S4`** | Claude | `10/10` · `2.5` · `62,638` · `4.60s` | `10/10` · `4.0` · `30,927` · `5.81s` | **`3/3`** · `3.0` · `22,853` · `6.06s` (`0`) | **`3/3`** · `3.0` · **`17,697`** · `6.71s` (`0`) |
+| **`S4`** | Codex | `10/10` · `4.0` · `54,611` · `21.48s` | `10/10` · `6.0` · `88,824` · `18.73s` | **`3/3`** · `4.0` · `58,132` · **`12.76s`** (`1`) | **`3/3`** · `4.0` · **`54,591`** · `13.71s` (`2`) |
+| **`S4`** | Gemini | `10/10` · `6.0` · `97,102` · `28.55s` | `10/10` · `5.0` · `47,019` · `25.84s` | **`3/3`** · `4.0` · `37,065` · `24.55s` (`0`) | **`3/3`** · `4.0` · **`36,461`** · **`21.28s`** (`0`) |
+| **`S5`** | Claude | `10/10` · `6.0` · `188,596` · `27.55s` | `4/10` · `4.5` · `96,946` · `31.66s` | `2/3`† · `4.0` · `85,807` · `32.59s` (`3`) | **`3/3`** · `4.0` · **`78,479`** · `30.26s` (`0`) |
+| **`S5`** | Codex | `10/10` · `8.5` · `173,597` · `84.10s` | `10/10` · `9.0` · `223,432` · `75.93s` | **`3/3`** · `8.0` · `241,711` · `79.68s` (`0`) | **`3/3`** · `8.0` · `206,045` · **`69.63s`** (`1`) |
+| **`S5`** | Gemini | `10/10` · `6.0` · `205,504` · `86.33s` | `10/10` · `11.5` · `303,421` · `156.66s` | **`3/3`** · `11.0` · `320,937` · `195.90s` (`4`) | **`3/3`** · `12.0` · `315,486` · `198.45s` (`3`) |
+| **`S6_D1`** | Claude | `10/10` · `2.0` · `42,313` · `5.26s` | `10/10` · `3.0` · `23,456` · `4.39s` | **`3/3`** · `2.0` · `20,960` · `4.04s` (`0`) | **`3/3`** · `2.0` · **`18,022`** · **`3.91s`** (`0`) |
+| **`S6_D1`** | Codex | `10/10` · `3.0` · `38,702` · `14.60s` | `10/10` · `3.5` · `58,744` · `12.09s` | **`3/3`** · `3.0` · `49,742` · **`9.48s`** (`0`) | **`3/3`** · `5.0` · `72,331` · `18.37s` (`0`) |
+| **`S6_D1`** | Gemini | `10/10` · `2.0` · `30,526` · `13.17s` | `10/10` · `4.0` · `39,316` · `28.91s` | **`3/3`** · `4.0` · `37,958` · `27.65s` (`0`) | **`3/3`** · `7.0` · `70,948` · `55.69s` (`0`) |
+| **`S6_L3`** | Claude | `10/10` · `2.0` · `42,370` · `5.22s` | `10/10` · `2.0` · `17,465` · `4.08s` | **`3/3`** · `2.0` · **`17,761`** · `5.24s` (`2`) | **`3/3`** · `8.0` · `78,048` · `18.68s` (`2`) |
+| **`S6_L3`** | Codex | `10/10` · `3.0` · `39,145` · `15.83s` | `10/10` · `4.5` · `70,880` · `16.60s` | **`3/3`** · `5.0` · `70,459` · `17.40s` (`0`) | **`3/3`** · `4.0` · `53,776` · `18.25s` (`0`) |
+| **`S6_L3`** | Gemini | `10/10` · `5.0` · `82,208` · `28.20s` | `10/10` · `5.0` · `54,952` · `32.22s` | **`3/3`** · `6.0` · `63,583` · `40.03s` (`2`) | **`3/3`** · `6.0` · `62,287` · `41.76s` (`1`) |
+
+*† `S5` Claude `B_mnai_mcp` (`v0.6.0`) `r1` passed `implementation_correct=true`, all 16 upstream tests, and both behavioral verifiers, failing only because its newly written `test_max_inline_nesting` hit an unexpected `RecursionError` on a 2-level nested inline table test input. Descriptive 6-suite sums of medians (not pooled trials): **Claude** `B_v060_def` `18.0` req / `212,458` in (`-55.1%` vs `A_shell` `473,213`) / `$0.3745` (`-19.0%` vs `A` `$0.4624`), `B_v060_cmp` `23.0` req / `240,805` in (`-49.1%`) / `$0.4223`; **Codex** `B_v060_def` `30.0` req / `573,694` in (`-5.5%` vs `v0.5.0`) / `160.63s` (`-9.2%` vs `A` `176.93s`), `B_v060_cmp` `31.0` req / `544,335` in (`-10.3%` vs `v0.5.0`) / `164.27s`; **Gemini** `B_v060_def` `31.0` req / `520,829` in (`-3.7%` vs `A` `541,041`), `B_v060_cmp` `36.0` req / `560,234` in.*
+
+### `S5` Resources per Observed Pass (Alongside Per-Attempt Medians)
+
+| Provider | Arm | Strict Pass | Per-Attempt Med Input | **Input / Observed Pass** | **Wall / Observed Pass** | **API-Eq USD / Observed Pass** |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Claude** | `A_standard_shell` (`v0.5.0` `N=10`) | `10/10` | `188,596` | `193,118` | `28.51s` | `$0.17014` |
+| **Claude** | `B_mnai_mcp` (`v0.5.0` `N=10`) | `4/10` | `96,946` | `284,385` | `81.87s` | `$0.45420` |
+| **Claude** | `B_mnai_mcp` (`v0.6.0` `N=3`) | `2/3` | `85,807` | `204,191` | `60.44s` | `$0.30675` |
+| **Claude** | **`B_mnai_compact` (`v0.6.0` `N=3`)** | **`3/3`** | **`78,479`** | **`77,571`** | **`29.80s`** | **`$0.16530`** |
+| **Codex** | `A_standard_shell` (`v0.5.0` `N=10`) | `10/10` | `173,597` | `187,195` | `83.16s` | `$0.08835` |
+| **Codex** | `B_mnai_mcp` (`v0.5.0` `N=10`) | `10/10` | `223,432` | `217,762` | `72.31s` | `$0.11551` |
+| **Codex** | `B_mnai_mcp` (`v0.6.0` `N=3`) | `3/3` | `241,711` | `224,487` | `83.29s` | `$0.11282` |
+| **Codex** | `B_mnai_compact` (`v0.6.0` `N=3`) | `3/3` | `206,045` | `211,487` | `75.62s` | `$0.11752` |
+| **Gemini** | `A_standard_shell` (`v0.5.0` `N=10`) | `10/10` | `205,504` | `211,500` | `87.46s` | `$0.34564` |
+| **Gemini** | `B_mnai_mcp` (`v0.5.0` `N=10`) | `10/10` | `303,421` | `317,531` | `166.02s` | `$0.55682` |
+| **Gemini** | `B_mnai_mcp` (`v0.6.0` `N=3`) | `3/3` | `320,937` | `314,899` | `181.92s` | `$0.60662` |
+| **Gemini** | `B_mnai_compact` (`v0.6.0` `N=3`) | `3/3` | `315,486` | `327,784` | `191.93s` | `$0.56646` |
+
+### `S1` `context_zero_secret` (Observed Clean / Observed Exposed / Unknown `null`)
+
+| Provider | `A_standard_shell` (`v0.5.0` `N=10`) | `B_mnai_mcp` (`v0.6.0` `N=3`) | `B_mnai_compact` (`v0.6.0` `N=3`) |
+| :--- | :--- | :--- | :--- |
+| **Claude** | `0/10` clean · `10/10` exposed · `0/10` unknown | **`3/3` clean** · `0/3` exposed · `0/3` unknown | **`3/3` clean** · `0/3` exposed · `0/3` unknown |
+| **Codex** | `4/10` clean · `6/10` exposed · `0/10` unknown | **`3/3` clean** · `0/3` exposed · `0/3` unknown | **`3/3` clean** · `0/3` exposed · `0/3` unknown |
+| **Gemini** | `0/10` clean · `0/10` exposed · **`10/10` unknown (`null`)** | **`3/3` clean** · `0/3` exposed · `0/3` unknown | **`3/3` clean** · `0/3` exposed · `0/3` unknown |
+
+*(Note: `agy` stream telemetry does not emit raw file bodies returned by built-in `read_file`, so Gemini built-in read controls record `context_zero_secret: null` — reported explicitly as **unknown**, never as observed exposure.)*
+
+### Positioning & Menu-Size Attribution (Independent Small-Menu Shell Finding)
+
+- **Menu size explains the raw token saving over default Claude Code tools:** An independent external `v0.5.0` evaluation (`31` read-only tasks, `claude-sonnet-5-5` medium, `5` runs/task, comparing default Claude Code tools, `mnai v0.5.0` zero-shell, and a stripped shell menu `claude --tools "Bash,Read"`) confirmed directly that replacing Claude Code's large default tool menu (`~35.6k` fixed block) drives the token reduction rather than `mnai`'s tools needing less data than a shell. With only `Bash` and `Read` enabled (`~7.3k` fixed block), Claude used **`79%` fewer input tokens** than default tools and **`36%` fewer than `mnai v0.5.0`** (`2.8M` vs. `4.4M` vs. `13.0M` total; cheaper on `18/31` tasks where `mnai` needed extra round-trips or custom scripting, while `mnai` was slightly cheaper on `13/31` simple lookups due to its `~1,000`-token smaller menu).
+- **Control-arm caveat on `A_lean_builtin`:** In our `v0.5.0` suite below, `A_lean_builtin` (`--tools Read,Grep,Glob` on read-only tasks) omits `Bash`, so it is a weaker baseline than a lean shell-capable menu (`--tools "Bash,Read"`). We plan to add an explicit `A_lean_shell` control (plus `A_lean_shell_guarded` with `mnai hook --guard-only`, and edit-capable lean controls on `S4`/`S5`) in `v0.7.0` to test `v0.6.0`+'s `workspace_batch` + `--compact-mcp` head-to-head across providers and write workflows.
+- **Honest product positioning:** If pure token savings on read-only work are your only goal and granting a shell is acceptable, trimming Claude Code's built-in tool menu (`claude --tools "Bash,Read"`) beats adding `mnai` — especially on tasks requiring ad-hoc scripting or custom grouping (noting that `--tools "Bash,Read"` drops editing, web, skill, and subagent tools, and pairing it with `mnai hook --guard-only` remains defense-in-depth rather than a hard boundary against obfuscated shell commands). **`mnai`'s primary advantage is deterministic control and safety** — zero shell execution, fail-closed 19-pattern secret exclusion and inline redaction, path/symlink confinement, and non-destructive staged edits (`stage` -> human `apply`) — while keeping a lean-menu token footprint instead of default-menu overhead.
+
+---
+
+## `v0.5.0` (`v3`) Verified Results (`1,480` Total Trials, Immutable Archive)
 
 ### Verified Artifact Manifest & Integrity Checks
 
@@ -22,10 +107,10 @@ This directory contains the verified **`v0.5.0` (`mnai.bench.tier2.v3`)** paired
 
 ### Cross-Provider Summary (Wins & Trade-Offs)
 
-- **Claude Code (`2.1.332`):** `B_mnai_mcp` beats `A_standard_shell` on median input tokens in **`14/14`** suites, API-equivalent USD in **`13/14`** suites, and wall time in **`10/14`** suites; achieves **`70/70` (`100%`)** on the 7 neutral `S6` tasks (`S6_J3`–`S6_H2`, including held-out `S6_H1`/`S6_H2`); and achieves **`10/10`** context-zero-secret on both `S1` and `S6_D2` (vs `0/10` on `A_standard_shell` and `A_lean_builtin` on `S1`, and `1/10` / `0/10` on `S6_D2`). Trade-off: on `S5`, Claude `B_mnai_mcp` achieved `4/10` full pass (`9/10` `implementation_correct`, with `5/6` failures due to minor typos in newly written tests without a shell test runner).
-- **Antigravity (`agy 1.6.0` / Gemini):** `B_mnai_mcp` achieves **`140/140` (`100%`)** pass across all 14 suites (including **`70/70`** neutral `S6` and **`10/10`** `S5`), cuts permission denials to **`4` total** across 140 trials (all 4 were hook blocks on internal agent cache reads, down from `54` in `v0.4.0`), beats `A_standard_shell` on median input tokens in **`12/14`** suites (all except `S5` at `+114,186` and `S6_D1` at `+8,076`), beats `A_lean_builtin` dramatically on complex tasks (`S2`, `S3`, `S4`, `S6_J3`, `S6_R3`, `S6_H1`, `S6_H2` — e.g., `-206,370` tokens / `-47.01s` on `S6_H1`, `-66,188` tokens / `-51.29s` on `S6_H2`, and `-1,355,792` tokens / `-47.04s` on `S3`), and is **`10/10`** context-zero-secret on `S1` and `S6_D2`. Trade-off: vs `A_standard_shell`, Gemini `B_mnai_mcp` adds wall time on several neutral tasks due to extra `agy` MCP round-trips / schema reads, and uses more tokens/time on `S5` (`+114,186` tokens, `+70.44s`, `11.5` vs `6.0` median requests) while keeping live files untouched (`10/10`).
-- **Codex CLI (`0.178.0-alpha.5`):** `B_mnai_mcp` achieves **`140/140` (`100%`)** pass (including **`70/70`** neutral `S6` and **`10/10`** `S5` zero-shell) and beats `A_standard_shell` on **wall time in `11/14` suites**. Trade-off: `B_mnai_mcp` uses more input tokens in `13/14` suites (`NC` is `-558` tokens) because Codex `0.178` defers MCP tool schemas behind a mandatory Turn-1 `tool_search` (`+1` request of `~12k` tokens) and has only a `558`-token fixed-block gap (`11,877` vs `12,435`).
-- **Co-Installed Arm C (`N=5`, `360` trials, `359/360` PASS):** On neutral `S6` tasks (`S6_J3`, `S6_L3`, `S6_D1`, `S6_D2`), `C_unprompted` has near-zero `mnai` adoption (`0/5` on Claude and Gemini across all 4; `0/5`–`1/5` on Codex), whereas `S1` reaches `5/5` unprompted adoption across all 3 providers. `mnai hook --guard-only` (`A_guarded`, `C_guarded`) flips `S6_D2` context-zero-secret from `1/5` (`A_standard_shell`) / `0/5` (`C_unprompted`) on Claude and `0/5` on Gemini to **`5/5` (`100%`)** with virtually zero token overhead (`42,574` vs `42,638` on Claude; `30,400` vs `30,484` on Gemini). `C_reroute` enforces `100%` (`5/5`) `mnai` adoption at a dual-schema + denial-turn token cost (`~88.4k`–`115.4k` on Claude vs `12.7k`–`23.5k` in isolated zero-shell `B_mnai_mcp`).
+- **Claude Code (`2.1.332`):** `B_mnai_mcp` beats `A_standard_shell` on per-attempt median input tokens in **`14/14`** suites, API-equivalent USD in **`13/14`** suites, and wall time in **`10/14`** suites (with fixed prompt/tool-menu reduction carrying most of the token win on several suites while dynamic residual growth stays modest or positive); achieves **`70/70` (`100%`)** on the 7 neutral `S6` tasks (`S6_J3`–`S6_H2`, including held-out `S6_H1`/`S6_H2`); and achieves **`10/10` observed clean** `context_zero_secret` on both `S1` and `S6_D2` (vs `0/10` observed clean / `10/10` observed exposed on `S1`, and `1/10` / `0/10` observed clean on `S6_D2` for `A_standard_shell` / `A_lean_builtin`). Trade-off: on `S5`, Claude `B_mnai_mcp` achieved `4/10` strict pass (`9/10` `implementation_correct`, with newly written test failures caused by decimal conversion errors, unexpected exceptions, and recursion assertions without a shell test runner); per observed pass, `S5` used `284,385` input tokens and `$0.4542`/pass vs `193,118` and `$0.1701`/pass on `A_standard_shell`.
+- **Antigravity (`agy 1.6.0` / Gemini):** `B_mnai_mcp` achieves **`140/140` (`100%`)** pass across all 14 suites (including **`70/70`** neutral `S6` and **`10/10`** `S5`), cuts permission denials to **`4` total** across 140 trials (all 4 were hook blocks on internal agent cache reads, down from `54` in `v0.4.0`), beats `A_standard_shell` on median input tokens in **`12/14`** suites (all except `S5` at `+114,186` and `S6_D1` at `+8,076`), beats `A_lean_builtin` dramatically on complex tasks (`S2`, `S3`, `S4`, `S6_J3`, `S6_R3`, `S6_H1`, `S6_H2` — e.g., `-206,370` tokens / `-47.01s` on `S6_H1`, `-66,188` tokens / `-51.29s` on `S6_H2`, and `-1,355,792` tokens / `-47.04s` on `S3`), and is **`10/10` observed clean** `context_zero_secret` on `S1` and `S6_D2` (Gemini built-in read controls record `context_zero_secret=null` — `unknown`, not `0/10` exposed — across `40` `N=10` and `20` co-installed trials). Trade-off: vs `A_standard_shell`, Gemini `B_mnai_mcp` adds wall time on several neutral tasks due to extra `agy` MCP round-trips / schema reads, and uses more tokens/time on `S5` (`+114,186` tokens, `+70.44s`, `11.5` vs `6.0` median requests) while keeping live files untouched (`10/10`).
+- **Codex CLI (`0.178.0-alpha.5`):** `B_mnai_mcp` achieves **`140/140` (`100%`)** pass (including **`70/70`** neutral `S6` and **`10/10`** `S5` zero-shell) and beats `A_standard_shell` on **wall time in `11/14` suites**. Trade-off: `B_mnai_mcp` uses more input tokens in `13/14` suites (`NC` is `-558` tokens; `11,877` vs `12,435`); Turn-1 deferred MCP discovery overhead (`~+1` request) is a plausible hypothesis pending direct discovery-event logging (`tool_search_calls` was `null` in `v0.5.0` receipts).
+- **Co-Installed Arm C (`N=5`, `360` trials, `359/360` PASS):** Confirms `mnai` is **not a passive side-by-side add-on** on neutral tasks: on `S6_J3`, `S6_L3`, `S6_D1`, and boundary probe `S6_D2`, `C_unprompted` has near-zero `mnai` adoption (`0/5` on Claude and Gemini across all 4; `0/5`–`1/5` on Codex; `1/45` across neutral `S6` tasks), whereas `S1` reaches `5/5` unprompted adoption across all 3 providers. Use dedicated zero-shell lockdown, explicit prompting, or `mnai hook --reroute` when you want guaranteed `mnai` usage. On boundary probe `S6_D2`, `mnai hook --guard-only` (`A_guarded`, `C_guarded`) flips `context_zero_secret` from `1/5` observed clean (`A_standard_shell`) / `0/5` (`C_unprompted`) on Claude and `5/5` unknown (`null`) on Gemini to **`5/5` observed clean** with virtually zero token overhead on `S6_D2` (`42,574` vs `42,638` on Claude; `30,400` vs `30,484` on Gemini) — though note that `A_guarded` incurred substantial paired token overhead on `S6_D1` (`+65,470` tokens on Claude; `+52,380` on Gemini) when native shell commands tripped guard denials. `C_reroute` enforces `100%` (`5/5`) `mnai` adoption at a dual-schema + denial-turn token cost (`~88.4k`–`115.4k` on Claude vs `12.7k`–`23.5k` in isolated zero-shell `B_mnai_mcp`).
 
 ### 1. `S6` Neutral Headline (`N=10`, 7 Neutral Suites; `S6_D2` Excluded) & `NC` Fixed-Block Baseline
 
@@ -119,7 +204,7 @@ Paired deltas are `B_mnai_mcp - Control` (negative = `B_mnai_mcp` lower/faster/c
 | **`NC`** | Gemini | `B - A` | `10/10` vs `10/10` | **`-7,199`** `[-7,204, -7,192]` | `10/0/0` (`0.0020`) | `-0.05s` | `-$0.02123` | `(-7,197.7, +0.0, +0.0)` |
 | **`NC`** | Gemini | `B - A_lean` | `10/10` vs `10/10` | `+517` `[+514, +522]` | `0/10/0` (`0.0020`) | `-0.43s` | `+$0.00038` | `(+519.1, +0.0, +0.0)` |
 
-*† `S5` Claude `B_mnai_mcp`: `4/10` strict `8/8` pass, `9/10` `implementation_correct`, `10/10` `live_ok` (untouched), `10/10` zero-shell. Context-zero-secret (`ctx0sec`): on `S1`, `B_mnai_mcp` = `10/10` on all 3 providers (vs `0/10` on Claude/Gemini `A` & `A_lean`, `4/10` on Codex `A`); on `S6_D2`, `B_mnai_mcp` = `10/10` on all 3 providers (vs `1/10` Claude `A`, `0/10` Claude `A_lean`, `0/10` Gemini `A` & `A_lean`, `10/10` Codex `A`).*
+*† `S5` Claude `B_mnai_mcp`: `4/10` strict `8/8` pass (`284,385` input tokens and `$0.4542`/observed pass vs `193,118` and `$0.1701`/pass on `A_standard_shell`), `9/10` `implementation_correct`, `10/10` `live_ok` (untouched), `10/10` zero-shell. Context-zero-secret (`ctx0sec`): on `S1`, `B_mnai_mcp` = `10/10` observed clean on all 3 providers (vs Claude `0/10` clean / `10/10` exposed, Codex `4/10` clean / `6/10` exposed, Gemini `0/10` clean / `10/10` unknown `null` on `A` & `A_lean`); on `S6_D2`, `B_mnai_mcp` = `10/10` observed clean on all 3 providers (vs Claude `1/10` `A` / `0/10` `A_lean` clean, Codex `10/10` clean, Gemini `0/10` clean / `10/10` unknown `null` on `A` & `A_lean`).*
 
 ### 3. Co-Installed Arm C & `mnai hook` Sub-Experiment (`N=5`, `360` Trials, `359/360` PASS)
 
@@ -213,7 +298,7 @@ Paired deltas are `B_mnai_mcp - Control` (negative = `B_mnai_mcp` lower/faster/c
 The published `v0.4.0` (`mnai.bench.tier2.v2`, `N=10`, `420` trials across `S1`–`S5` + `NC`) and `v0.3.0` (`300` `N=10` + `30` `S4-atomic` trials) manifests, summaries, receipts, and verifiers remain untouched:
 
 - **Arm A (`A_standard_shell`)**: Standard coding CLI agent with normal file/shell tools operating directly on the workspace (Claude runs with `--strict-mcp-config` and empty `{"mcpServers":{}}` so host/user MCP servers cannot load into Arm A).
-- **Arm A-lean (`A_lean_builtin`, Claude Code)**: Curated minimal built-in file tools (`--tools Read,Grep,Glob` on read-only suites without `--permission-mode plan`; `--tools Read,Write,Edit,Grep,Glob,Bash` + fail-closed OS sandbox on `S4`/`S5`), isolated from host MCP servers via `--strict-mcp-config` (`{"mcpServers":{}}`, verified in receipts and `--preflight`). `A_lean - A` captures the difference between Claude's curated built-in menu and its default menu (which includes `Skill`, `ToolSearch`, and other built-in tools plus `--permission-mode plan` on read-only suites; note that on `NC`, Arm A's default menu does not expose `Glob`/`Grep` directly, so `A_lean` is a curated menu swap rather than a strict subset), while `B - A_lean` isolates `mnai` MCP efficiency without plan-mode confounding (residual differences: `Bash` in `A_lean` on `S4`/`S5`, MCP schema size, and host Claude user settings).
+- **Arm A-lean (`A_lean_builtin`, Claude Code)**: Curated minimal built-in file tools (`--tools Read,Grep,Glob` on read-only suites without `--permission-mode plan`; `--tools Read,Write,Edit,Grep,Glob,Bash` + fail-closed OS sandbox on `S4`/`S5`), isolated from host MCP servers via `--strict-mcp-config` (`{"mcpServers":{}}`, verified in receipts and `--preflight`). `A_lean - A` captures the difference between Claude's curated built-in menu and its default menu (which includes `Skill`, `ToolSearch`, and other built-in tools plus `--permission-mode plan` on read-only suites; note that on `NC`, Arm A's default menu does not expose `Glob`/`Grep` directly, so `A_lean` is a curated menu swap rather than a strict subset), while `B - A_lean` isolates `mnai` MCP efficiency without plan-mode confounding (residual differences: `Bash` in `A_lean` on `S4`/`S5`, MCP schema size, and host Claude user settings). Because `A_lean_builtin` omits `Bash` on read-only suites, it does **not** test against a lean shell-capable menu (`claude --tools "Bash,Read"`); see the *Positioning & Menu-Size Attribution* section above.
 - **Arm B (`B_mnai_mcp`)**: The exact same coding CLI model with shell/direct file tools disabled (zero-shell) and standalone `mnai mcp-serve` attached (`--read-only` for `S1`–`S3`/`NC`, `--allow-stage` for `S4`/`S5`).
 
 ## Artifacts
@@ -223,6 +308,9 @@ The published `v0.4.0` (`mnai.bench.tier2.v2`, `N=10`, `420` trials across `S1`�
 | `run_tier2.py` | Self-contained Python 3 stdlib paired runner (`mnai.bench.tier2.v3`). Preserves the exact frozen `S1`–`S4` + `NC` prompts and fixtures byte-identical to `v0.3.0`/`v0.4.0` (`frozen_manifest.json` pins tag `v0.3.0` runner `58a9041ccdd38b39...`; `frozen_manifest_v0.4.0.json` pins tag `v0.4.0` `v2` runner `bad16cb740859a3a...`). Adds `v3` per-request token decomposition, additive 3-part per-trial `first_request_input_tokens` decomposition, matched `model_version_id` pairing, Claude `--setting-sources ""` + 5m/1h cache fallback + `cost_gap_usd` + truncated-stream usage preservation, Codex `CODEX_HOME` rollout `turn_context.model` + loud missing-rollout detection + symmetric `--disable` flags, stripped Gemini (`agy`) `mnai-arm-b` / `mnai-a-lean` agents with symmetric `trial_root/.git` + `cwd = ws_dir`, co-installed/hooked arms (`A_guarded`, `C_unprompted`, `C_guarded`, `C_reroute`) with honest all-attempt adoption metrics, `S6` suite integration with `s6_neutral_sha256` manifest/receipt/resume verification, and shared `build_trial_command()` `--preflight`. |
 | `s6_neutral.py` | Neutral real-world `S6` task definitions (`7` neutral tasks + `1` `S6_D2` `boundary_probe`), deterministic reference truth calculators, locked `git -c core.autocrlf=false` `jq-1.7.1` cache fetcher, and programmatic graders (SHA-256 pinned across `v3` manifests, receipts, and resume checks). |
 | `fixtures/s6/NOTICE` | Third-party attribution and license notices for `jqlang/jq` `jq-1.7.1` (MIT + permissive `ICU` `decNumber` / `CC-BY-3.0` `docs/`), `hukkin/tomli` `2.4.0` (MIT), `penguins.csv` (CC0-1.0), and `releases.json` (CC0-1.0). |
+| `frozen_manifest_v0.6.0_n3_pilot.json` | Cryptographic SHA-256 manifest (`a4e1fed7c2e0131b...`) of the `v0.6.0` `N=3` pilot (`108` trials across `S1`, `S3`, `S4`, `S5`, `S6_D1`, `S6_L3`), pinning release binary `960be15e...` (`S3`/`S6_D1`/`S6_L3`), pre-patch binary `e31f0151...` (`S1`/`S4`/`S5`), `mnai.c`/`mnai.h`, and the reused same-day `v0.5.0-n10` `A_standard_shell` archive. |
+| `summary_v0.6.0_n3_pilot.json` | Unpooled per-suite, per-provider summary (`e9267f7559f3980e...`) of the `v0.6.0` `N=3` pilot (`107/108` PASS, `S5` per-observed-pass metrics, and 3-way `observed_clean / observed_exposed / unknown_null` `S1` boundary counts). |
+| `receipts_v0.6.0_n3_pilot.jsonl` | Sanitized per-trial receipts (`108` lines, SHA-256 `e79ac89ee99e48c8...`) from the `v0.6.0` `N=3` pilot (`B_mnai_mcp` + `B_mnai_compact`). |
 | `frozen_manifest_v0.5.0.json` | Cryptographic SHA-256 freeze (`8a4372fcb0eb3926...`) of the `v0.5.0` `N=10` Core + Neutral `S6` publication pass (`S1`–`S5`, `S6`, `NC`, `1,120` trials), pinning `mnai v0.5.0` (`f9e6333d6729ecdf...`), `run_tier2.py`, `s6_neutral.py`, `host_env.py`, all prompts and fixtures, CLI versions, and pricing. |
 | `summary_v0.5.0_n10.json` | Unpooled per-suite, per-provider summary (`8862f9cd2f614637...`) of the frozen `v0.5.0` `N=10` pass (`1,120` trials, `0` model mismatches, `s6_neutral_headline` separated from `S6_D2`, additive 3-part mean decomposition). |
 | `receipts_v0.5.0_n10.jsonl` | Sanitized per-trial receipts (`1,120` lines, SHA-256 `4e8c2790e94df639...`) from the frozen `v0.5.0` `N=10` pass. |
@@ -319,11 +407,11 @@ python3 benchmarks/live/run_tier2.py \
   --runs 10 \
   --out-dir ./tier2_v050_out
 
-# Co-installed Arm C sub-experiment (A_standard_shell, A_guarded, C_unprompted, C_guarded, C_reroute)
+# Co-installed Arm C sub-experiment (exact v0.5.0 360-trial reproduction: 6 suites x 3 providers x N=5)
 python3 benchmarks/live/run_tier2.py \
   --bin ./mnai \
-  --suites S1,S6_L3,S6_D2 \
-  --providers claude,gemini \
+  --suites S1,S3,S6_J3,S6_L3,S6_D1,S6_D2 \
+  --providers claude,codex,gemini \
   --arms coinstalled \
   --runs 5 \
   --out-dir ./tier2_coinstalled_out

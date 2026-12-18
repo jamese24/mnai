@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mnai": {
+      "command": "mnai",
+      "args": ["mcp-serve", "--workspace", ".", "--read-only", "--compact-mcp"]
+    }
+  }
+}

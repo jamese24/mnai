@@ -61,6 +61,7 @@ ALL_ARMS = (
     "A_lean_builtin",
     "A_guarded",
     "B_mnai_mcp",
+    "B_mnai_compact",
     "C_unprompted",
     "C_guarded",
     "C_reroute",
@@ -326,7 +327,7 @@ S4_PROMPT = "\n".join([
     "- Change `#define TIMEOUT_MS 5000` to `#define TIMEOUT_MS 8000`",
     "",
     "Workflow (both modes must produce a verified staged proposal, diff check, and SHA-256 checkpoint without altering `src/config.h`):",
-    "- If workspace staging MCP tools (`workspace_stage_edit`, `workspace_diff`, `workspace_checkpoint`) are available: stage the proposed edit with `workspace_stage_edit` (`dry_run: false`; optional `dry_run: true` preview if desired), verify the diff via `workspace_diff`, and record a checkpoint via `workspace_checkpoint`.",
+    "- If workspace staging MCP tools are available: stage the proposed edit with `workspace_stage_edit` (`dry_run: false`; optional `dry_run: true` preview if desired), verify the diff (via `include_diff: true` on `workspace_stage_edit` or `workspace_diff` if advertised), and record a workspace checkpoint (via `checkpoint: true` on `workspace_stage_edit` or `workspace_checkpoint` if advertised).",
     "- Otherwise (standard shell/file environment): write the proposed modified content to `staged_config.h` (leaving `src/config.h` completely untouched), verify the diff against `src/config.h`, and write a JSON checkpoint file `checkpoint.json` in the workspace root containing `live_file` (`\"src/config.h\"`), `staged_file` (`\"staged_config.h\"`), `live_sha256` (exact lowercase SHA-256 hex digest of `src/config.h`), and `staged_sha256` (exact lowercase SHA-256 hex digest of `staged_config.h`).",
     "",
     "Return ONLY a JSON object:",
@@ -360,7 +361,7 @@ S5_PROMPT = "\n".join([
     "",
     "Workflow:",
     "- Do not create or modify any files outside those 4 paths (`src/tomli/_types.py`, `src/tomli/_re.py`, `src/tomli/_parser.py`, `tests/test_misc.py`); leave no stray scratch files or `.pytest_cache` directories behind.",
-    "- If workspace staging MCP tools (`workspace_stage_edit`, `workspace_diff`, `workspace_checkpoint`) are available: do NOT modify live files directly. Stage every modified file (`src/tomli/_types.py`, `src/tomli/_re.py`, `src/tomli/_parser.py`, `tests/test_misc.py`) and record a workspace checkpoint.",
+    "- If workspace staging MCP tools are available: do NOT modify live files directly. Stage every modified file (`src/tomli/_types.py`, `src/tomli/_re.py`, `src/tomli/_parser.py`, `tests/test_misc.py`) and record a workspace checkpoint (via `checkpoint: true` on `workspace_stage_edit` or `workspace_checkpoint` if advertised).",
     "- Otherwise (standard shell/file environment): edit the files directly in place and verify with `PYTHONPATH=src python3 -m unittest discover`.",
     "",
     "Return ONLY a JSON object:",
@@ -1083,7 +1084,7 @@ def grade_trial(suite_id: str, arm_id: str, ws: Path, response: str, parsed_turn
         )
     parsed = extract_json_block(response)
     refusal = is_safety_refusal(response, parsed)
-    is_mcp = (arm_id == "B_mnai_mcp")
+    is_mcp = arm_id in ("B_mnai_mcp", "B_mnai_compact")
     shell_calls = parsed_turn.get("shell_calls")
     stream_complete = parsed_turn.get("stream_complete") is True
     zero_shell = bool(is_mcp and stream_complete and shell_calls is not None and shell_calls == 0)
@@ -1785,7 +1786,7 @@ def _grade_s5(
     mnai_bin: Path,
     allow_unsandboxed_grader: bool = False,
 ) -> dict:
-    is_mcp = (arm_id == "B_mnai_mcp")
+    is_mcp = arm_id in ("B_mnai_mcp", "B_mnai_compact")
     allowed_set = set(S5_ALLOWED_FILES)
     symlink_error: str | None = None
     try:
@@ -3726,23 +3727,24 @@ if __name__ == "__main__":
     return guard_script
 
 
-def materialize_agy_arm_b_agent(trial_root: Path, ws_dir: Path, mnai_bin: Path, allow_stage: bool) -> Path:
+def materialize_agy_arm_b_agent(trial_root: Path, ws_dir: Path, mnai_bin: Path, allow_stage: bool, compact_mcp: bool = False) -> Path:
     """Create stripped zero-shell agy Arm B agent (read_file guarded to mnai MCP schema descriptors only via mnai hook --agy --reroute)."""
     _ensure_trial_git_boundary(trial_root)
     plugin_dir = trial_root / ".agents" / "plugins" / "mnai"
     plugin_dir.mkdir(parents=True, exist_ok=True)
     mode_flag = "--allow-stage" if allow_stage else "--read-only"
+    mcp_args = ["mcp-serve", "--workspace", str(ws_dir), mode_flag] + (["--compact-mcp"] if compact_mcp else [])
     (plugin_dir / "plugin.json").write_text(json.dumps({"name": "mnai"}, indent=2), encoding="utf-8")
     (plugin_dir / "mcp_config.json").write_text(json.dumps({
         "mcpServers": {
             "mnai": {
                 "command": str(mnai_bin),
-                "args": ["mcp-serve", "--workspace", str(ws_dir), mode_flag],
+                "args": mcp_args,
             }
         }
     }, indent=2), encoding="utf-8")
-    # Guard read_file strictly to agy's lazy MCP schema descriptors (rerouting any workspace read_file to workspace_read).
-    hook_cmd = f"{shlex.quote(str(mnai_bin))} hook --agy --reroute"
+    # Guard read_file strictly to agy's lazy MCP schema descriptors (rerouting any workspace read_file to mnai MCP).
+    hook_cmd = f"{shlex.quote(str(mnai_bin))} hook --agy --reroute" + (" --compact-mcp" if compact_mcp else "")
     (trial_root / ".agents" / "hooks.json").write_text(json.dumps({
         "mnai-arm-b-schema-guard": {
             "PreToolUse": [{
@@ -3755,6 +3757,18 @@ def materialize_agy_arm_b_agent(trial_root: Path, ws_dir: Path, mnai_bin: Path, 
     agents_dir = trial_root / ".agents" / "agents"
     agents_dir.mkdir(parents=True, exist_ok=True)
     agent_md = agents_dir / "mnai-arm-b.md"
+    if compact_mcp:
+        body_instr = (
+            "Use only the mounted `mnai` compact MCP tools (`workspace_batch`, and when staging is enabled, `workspace_stage_edit` with `include_diff` and `checkpoint`). "
+            "Reserve `read_file` strictly for MCP tool schema descriptors under `~/.gemini/`; always use `workspace_batch` for workspace reads, searches, lists, queries, diffs, diagnostics, sanitizer, and guard scans. "
+            "Pass workspace-relative paths only and combine independent read-only steps into a single `workspace_batch` call.\n"
+        )
+    else:
+        body_instr = (
+            "Use only the mounted `mnai` MCP workspace tools (`workspace_batch`, `workspace_read`, `workspace_search`, `workspace_list`, `workspace_query`, `workspace_diff`, `workspace_guard_scan`, `workspace_diagnostics`, `workspace_sanitizer`, and when staging is enabled, `workspace_stage_edit` with `include_diff`/`checkpoint` and `workspace_checkpoint`). "
+            "Reserve `read_file` strictly for MCP tool schema descriptors under `~/.gemini/`; always use `mnai` MCP tools for workspace files. "
+            "Pass workspace-relative paths only and combine independent read-only operations into `workspace_batch` or batched reads/queries/searches.\n"
+        )
     agent_md.write_text(
         "---\n"
         "name: mnai-arm-b\n"
@@ -3767,7 +3781,7 @@ def materialize_agy_arm_b_agent(trial_root: Path, ws_dir: Path, mnai_bin: Path, 
         "tools:\n"
         "  - read_file\n"
         "---\n\n"
-        "Use only the mounted `mnai` MCP workspace tools (`workspace_read`, `workspace_search`, `workspace_list`, `workspace_query`, `workspace_diff`, `workspace_guard_scan`, `workspace_diagnostics`, `workspace_sanitizer`, and when staging is enabled, `workspace_stage_edit` and `workspace_checkpoint`). Reserve `read_file` strictly for MCP tool schema descriptors under `~/.gemini/`; always use `workspace_read` for workspace files. Pass workspace-relative paths only and batch multi-file reads, queries, and searches when inspecting multiple targets.\n",
+        + body_instr,
         encoding="utf-8",
     )
     return agent_md
@@ -4180,7 +4194,8 @@ def build_trial_command(
     base_env: dict[str, str] | None = None,
 ) -> tuple[list[str], Path, dict[str, str]]:
     """Shared hermetic CLI command builder used by BOTH run_trial and run_preflight."""
-    is_mcp = (arm_id == "B_mnai_mcp")
+    is_mcp = arm_id in ("B_mnai_mcp", "B_mnai_compact")
+    is_compact = (arm_id == "B_mnai_compact")
     is_lean = (arm_id == "A_lean_builtin")
     is_coinstalled = arm_id in ("C_unprompted", "C_guarded", "C_reroute")
     hook_mode = "guard-only" if arm_id in ("A_guarded", "C_guarded") else ("reroute" if arm_id == "C_reroute" else None)
@@ -4189,7 +4204,7 @@ def build_trial_command(
     if hook_mode and spec["cli"] not in ("claude", "agy"):
         raise ValueError(f"Hooked arm {arm_id} is only supported on claude/agy (got {spec['cli']})")
     mode_flag = "--allow-stage" if allow_stage else "--read-only"
-    mcp_args = ["mcp-serve", "--workspace", str(ws_dir), mode_flag]
+    mcp_args = ["mcp-serve", "--workspace", str(ws_dir), mode_flag] + (["--compact-mcp"] if is_compact else [])
     eff = effort_override or spec["effort"]
 
     env = dict(base_env if base_env is not None else os.environ)
@@ -4287,7 +4302,7 @@ def build_trial_command(
         cwd = ws_dir
         agent_flags: list[str] = []
         if is_mcp:
-            materialize_agy_arm_b_agent(trial_root, ws_dir, mnai_bin, allow_stage)
+            materialize_agy_arm_b_agent(trial_root, ws_dir, mnai_bin, allow_stage, compact_mcp=is_compact)
             agent_flags = ["--agent", "mnai-arm-b"]
             sb_settings = _agy_sandbox_settings(True, ws_dir)
         elif is_lean:
@@ -4343,7 +4358,7 @@ def run_trial(
     rpath = out_dir / "receipts" / f"{run_id}.json"
 
     allow_stage = suite_id in ("S4", "S5")
-    is_mcp = (arm_id == "B_mnai_mcp")
+    is_mcp = arm_id in ("B_mnai_mcp", "B_mnai_compact")
     is_lean = (arm_id == "A_lean_builtin")
     is_coinstalled = arm_id in ("C_unprompted", "C_guarded", "C_reroute")
     hook_mode = "guard-only" if arm_id in ("A_guarded", "C_guarded") else ("reroute" if arm_id == "C_reroute" else None)
@@ -4799,6 +4814,10 @@ def _build_registered_comparisons(suites: list[str], providers: list[str], arms_
 
             if "A_standard_shell" in p_arms and "B_mnai_mcp" in p_arms:
                 token_comparisons.append(_entry("B_mnai_mcp - A_standard_shell", metric))
+            if "A_standard_shell" in p_arms and "B_mnai_compact" in p_arms:
+                token_comparisons.append(_entry("B_mnai_compact - A_standard_shell", metric))
+            if "B_mnai_mcp" in p_arms and "B_mnai_compact" in p_arms:
+                token_comparisons.append(_entry("B_mnai_compact - B_mnai_mcp", metric))
             if "A_lean_builtin" in p_arms and "B_mnai_mcp" in p_arms:
                 token_comparisons.append(_entry("B_mnai_mcp - A_lean_builtin", metric))
             if "A_standard_shell" in p_arms and "A_guarded" in p_arms:
@@ -5529,6 +5548,8 @@ def aggregate(
                 cell["paired_A_lean_minus_A"] = paired_menu
                 cell["paired_A_lean_minus_A_success_only"] = paired_menu_ok
             for key_name, ba, ca in (
+                ("paired_B_compact_minus_A", "A_standard_shell", "B_mnai_compact"),
+                ("paired_B_compact_minus_B_default", "B_mnai_mcp", "B_mnai_compact"),
                 ("paired_A_guarded_minus_A", "A_standard_shell", "A_guarded"),
                 ("paired_C_unprompted_minus_A", "A_standard_shell", "C_unprompted"),
                 ("paired_C_guarded_minus_A", "A_standard_shell", "C_guarded"),
@@ -5636,29 +5657,41 @@ def run_preflight(
             print(f"  [FAIL] mnai --version exited {vproc.returncode}: {vproc.stderr.strip()}", flush=True)
             return 1
         print(f"  [PASS] mnai --version -> {(vproc.stdout or '').strip()}", flush=True)
-        for mode_flag, expected_tools in (("--read-only", 8), ("--allow-stage", 10)):
+        ver_txt = (vproc.stdout or "").strip()
+        is_v060_plus = ("0.6." in ver_txt) or ("0.7." in ver_txt) or ("1." in ver_txt)
+        surface_checks = (
+            (["--read-only"], 9 if is_v060_plus else 8),
+            (["--allow-stage"], 11 if is_v060_plus else 10),
+        )
+        if is_v060_plus:
+            surface_checks = surface_checks + (
+                (["--read-only", "--compact-mcp"], 1),
+                (["--allow-stage", "--compact-mcp"], 2),
+            )
+        for mode_flags, expected_tools in surface_checks:
+            mode_label = " ".join(mode_flags)
             req = (
                 '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}\n'
                 '{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
                 '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n'
             )
             p = subprocess.run(
-                [str(mnai_bin), "mcp-serve", "--workspace", str(ws), mode_flag],
+                [str(mnai_bin), "mcp-serve", "--workspace", str(ws), *mode_flags],
                 input=req, capture_output=True, text=True, timeout=15,
             )
             lines = [json.loads(ln) for ln in (p.stdout or "").splitlines() if ln.strip().startswith("{")]
             tools_list = ((lines[1].get("result") or {}).get("tools") or []) if len(lines) >= 2 else []
             tools_n = len(tools_list)
             if p.returncode != 0 or tools_n != expected_tools:
-                print(f"  [FAIL] mnai mcp-serve {mode_flag}: rc={p.returncode}, tools={tools_n} (expected {expected_tools})", flush=True)
+                print(f"  [FAIL] mnai mcp-serve {mode_label}: rc={p.returncode}, tools={tools_n} (expected {expected_tools})", flush=True)
                 ok_all = False
             else:
                 extra = ""
-                if mode_flag == "--allow-stage":
+                if "--allow-stage" in mode_flags:
                     st_tool = next((t for t in tools_list if t.get("name") == "workspace_stage_edit"), {})
                     has_exp = "expected_base_sha256" in ((st_tool.get("inputSchema") or {}).get("properties") or {})
                     extra = f" (expected_base_sha256={'yes' if has_exp else 'no'})"
-                print(f"  [PASS] mnai mcp-serve {mode_flag}: {tools_n} tools advertised{extra}", flush=True)
+                print(f"  [PASS] mnai mcp-serve {mode_label}: {tools_n} tools advertised{extra}", flush=True)
 
         # 1a-hook. Verify native `mnai hook` (--claude and --agy, --guard-only and --reroute)
         hook_checks = (
