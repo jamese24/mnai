@@ -20,6 +20,19 @@ import time
 if not __debug__:
     raise SystemExit("ERROR: run test_mnai.py without Python -O so assertions execute")
 
+if os.name == "nt":
+    # Ensure test fixtures write canonical LF ("\n") rather than Windows CRLF so
+    # byte-exact slice, diff, revision-hash, and query assertions match mnai's binary I/O.
+    _orig_write_text = pathlib.Path.write_text
+
+    def _write_text_lf(self, data, encoding=None, errors=None, newline=None):
+        return _orig_write_text(
+            self, data, encoding=encoding, errors=errors,
+            newline="\n" if newline is None else newline,
+        )
+
+    pathlib.Path.write_text = _write_text_lf
+
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 STRICT_CFLAGS = "-std=c17 -Wall -Wextra -Werror -pedantic -O2"
