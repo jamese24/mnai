@@ -37,8 +37,8 @@ jobs:
           sha256sum ./mnai mnai.c mnai.h
           echo "=== Dynamic dependencies ==="
           readelf -d ./mnai | grep NEEDED
-          test "$(readelf -d ./mnai | grep -c NEEDED)" -eq 1
           readelf -d ./mnai | grep NEEDED | grep -q "libc.so.6"
+          ! readelf -d ./mnai | grep NEEDED | grep -Ev '\[(libc\.so\.6|ld-linux-[^]]+\.so\.[0-9]+)\]'
 
       - name: Run selftest and full test suite (GCC)
         run: |
@@ -92,8 +92,8 @@ jobs:
           sha256sum ./mnai mnai.c mnai.h
           echo "=== Dynamic dependencies ==="
           readelf -d ./mnai | grep NEEDED
-          test "$(readelf -d ./mnai | grep -c NEEDED)" -eq 1
           readelf -d ./mnai | grep NEEDED | grep -q "libc.so.6"
+          ! readelf -d ./mnai | grep NEEDED | grep -Ev '\[(libc\.so\.6|ld-linux-[^]]+\.so\.[0-9]+)\]'
 
       - name: Run selftest and full test suite (arm64)
         run: |

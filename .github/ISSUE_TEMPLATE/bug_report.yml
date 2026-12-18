@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a reproducible bug, build issue, or unexpected CLI/MCP behavior in mnai
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug!
+        - For security vulnerabilities or secret-guard bypasses, **do not** open a public issue — please use [GitHub Private Vulnerability Reporting](https://github.com/jamese24/mnai/security/advisories/new) (see `SECURITY.md`).
+        - Use minimal **synthetic** inputs only — never paste real secrets, API keys, private keys, or personal paths.
+
+  - type: input
+    id: version
+    attributes:
+      label: mnai version
+      description: Output of `mnai --version` (or commit SHA if built from source)
+      placeholder: "mnai 0.6.0"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Platform, filesystem, and build source
+      description: OS, CPU architecture, filesystem (e.g., macOS APFS case-insensitive, Linux ext4, Windows NTFS), and release binary vs. compiler version
+      placeholder: "macOS 15 arm64 (APFS case-insensitive), Apple clang / release binary"
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Minimal synthetic reproducer
+      description: Exact CLI command(s) or JSON-RPC MCP request(s) in a clean temporary workspace (synthetic files only — no real credentials)
+      placeholder: |
+        mkdir /tmp/repro && cd /tmp/repro
+        ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: observed_expected
+    attributes:
+      label: Observed vs. expected behavior
+      description: Paste the observed output/exit code and describe what you expected instead
+    validations:
+      required: true

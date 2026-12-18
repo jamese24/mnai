@@ -7195,6 +7195,24 @@ static bool mnai_win_stage_has_active_tx(void) {
     if (e2 != ERROR_FILE_NOT_FOUND && e2 != ERROR_PATH_NOT_FOUND) { return true; }
     return false;
 }
+static bool mnai_win_ensure_stage_subdir(const char *sub_dir, DWORD exp_vol) {
+    if (mnai_pal_is_symlink(sub_dir)) { return false; }
+    if (!mnai_pal_is_dir(sub_dir)) {
+        if (mnai_pal_mkdir_0700(sub_dir) != 0 && !mnai_pal_is_dir(sub_dir)) { return false; }
+    }
+    wchar_t wsub[1024];
+    if (!mnai_u8_to_w(sub_dir, wsub, 1024U)) { return false; }
+    HANDLE sh = CreateFileW(wsub, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (sh == INVALID_HANDLE_VALUE) { return false; }
+    BY_HANDLE_FILE_INFORMATION sfi;
+    bool ok = GetFileInformationByHandle(sh, &sfi) != 0 &&
+              (sfi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+              (sfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+              sfi.dwVolumeSerialNumber == exp_vol;
+    CloseHandle(sh);
+    return ok;
+}
 static HANDLE mnai_win_open_prev_dir(DWORD exp_vol, BY_HANDLE_FILE_INFORMATION *out_fi) {
     if (mnai_pal_is_symlink(".mnai-stage/.prev")) { return INVALID_HANDLE_VALUE; }
     if (!mnai_pal_is_dir(".mnai-stage/.prev")) {
