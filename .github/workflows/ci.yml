@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Ensure Clang is installed
         run: |
@@ -69,7 +69,7 @@ jobs:
           python3 benchmarks/live/verify_v030_receipts.py
 
       - name: Upload Linux x86_64 binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mnai-linux-x86_64
           path: dist/mnai-linux-x86_64
@@ -80,7 +80,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build release binary (GCC, strict ISO C17)
         run: |
@@ -100,14 +100,14 @@ jobs:
           ./mnai selftest
           MNAI_BIN="./mnai" python3 tests/test_mnai.py
 
-      - name: Stage and upload Linux arm64 binary artifact
+      - name: Stage Linux arm64 binary artifact
         run: |
           mkdir -p dist
           cp ./mnai dist/mnai-linux-arm64
           sha256sum dist/mnai-linux-arm64
 
       - name: Upload Linux arm64 binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mnai-linux-arm64
           path: dist/mnai-linux-arm64
@@ -118,7 +118,7 @@ jobs:
     runs-on: macos-15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build release binary (Apple Clang, strict ISO C17)
         run: |
@@ -145,7 +145,7 @@ jobs:
           shasum -a 256 dist/mnai-darwin-arm64
 
       - name: Upload macOS arm64 binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mnai-darwin-arm64
           path: dist/mnai-darwin-arm64
@@ -156,7 +156,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build release binary (MinGW-w64 GCC, strict ISO C17)
         shell: bash
@@ -187,7 +187,7 @@ jobs:
           sha256sum dist/mnai-windows-x86_64.exe
 
       - name: Upload Windows x86_64 binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mnai-windows-x86_64
           path: dist/mnai-windows-x86_64.exe
