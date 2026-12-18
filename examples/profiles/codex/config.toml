@@ -1,0 +1,20 @@
+# Codex CLI configuration for standalone mnai MCP server
+#
+# Copy into your project's .codex/config.toml (or pass the equivalent -c flags).
+# For zero-shell MCP-only mode, launch Codex with:
+#   codex exec --sandbox read-only \
+#     --disable shell_tool --disable unified_exec \
+#     --disable plugins --disable apps --disable sleep_tool \
+#     ...
+#
+# For staging edits (still zero-shell; live files untouched until operator `mnai apply`),
+# replace "--read-only" with "--allow-stage" in args below.
+
+[features]
+plugins = false
+apps = false
+sleep_tool = false
+
+[mcp_servers.workspace_mnai]
+command = "mnai"
+args = ["mcp-serve", "--workspace", ".", "--read-only"]

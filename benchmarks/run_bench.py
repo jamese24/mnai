@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Reproducible Tier 1 Deterministic Benchmark Suite (B1-B7) for mnai.
+Reproducible Tier 1 Deterministic Benchmark Suite (B1-B8) for mnai.
 
 Standard library only. Zero network calls. Runs entirely inside a disposable
 temporary directory and writes structured JSON metrics with binary provenance.
@@ -1078,8 +1078,215 @@ def bench_b7(mnai: Path, base_ws: Path) -> dict:
     }
 
 
+# --- Benchmark B8: v0.5.0 Capabilities (Regex NFA, Compiler Text, Query v2, Multi-File Stage/Apply, CLI Hook, MCP Diet) ---
+
+def bench_b8(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    ws = base_ws / "b8_v050"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # 1. Brace-glob + Thompson NFA regex + ReDoS linear-time immunity
+    src_dir = ws / "src"
+    src_dir.mkdir(exist_ok=True)
+    for i in range(40):
+        (src_dir / f"mod_{i:02d}.c").write_text(
+            f"#include \"mod_{i:02d}.h\"\nint dispatch_{i:02d}(int x) {{ return x + {i}; }}\n",
+            encoding="utf-8",
+        )
+        (src_dir / f"mod_{i:02d}.h").write_text(
+            f"int dispatch_{i:02d}(int x);\n",
+            encoding="utf-8",
+        )
+        (src_dir / f"notes_{i:02d}.txt").write_text(
+            f"dispatch_{i:02d} should be excluded by brace glob\n",
+            encoding="utf-8",
+        )
+    (ws / "redos.txt").write_text(("a" * 5000) + "\n", encoding="utf-8")
+
+    regex_st, regex_out, _ = timed_run(
+        [str(mnai), "search", "--regex", r"dispatch_[0-9]{2}\(", "--glob", "**/*.{c,h}", "--group-matches"],
+        ws, iters, warmup,
+    )
+    regex_obj = json.loads(regex_out.decode("utf-8"))
+    assert regex_obj["total_matches"] == 80 and regex_obj["scan_complete"] is True
+
+    redos_st, redos_out, _ = timed_run(
+        [str(mnai), "search", "--regex", "(a+)+b", "redos.txt"],
+        ws, min(iters, 30), warmup,
+    )
+    redos_obj = json.loads(redos_out.decode("utf-8"))
+    assert redos_obj["total_matches"] == 0 and redos_obj["scan_complete"] is True
+
+    list_sum_st, list_sum_out, _ = timed_run([str(mnai), "list", "--summary-only"], ws, iters, warmup)
+    list_sum_obj = json.loads(list_sum_out.decode("utf-8"))
+    assert list_sum_obj["summary_only"] is True and list_sum_obj["total_files"] >= 121
+
+    # 2. Compiler plain-text diagnostics (ANSI stripped before redaction, grouped by code/file)
+    tok = syn_gh_token("R1s2T3u4V5w6X7y8Z9a0B1c2D3e4F5g6H7i8")
+    clog_lines = []
+    for i in range(200):
+        clog_lines.append(f"In file included from src/mod_{i % 10:02d}.c:1:")
+        clog_lines.append(
+            f"\x1b[1msrc/mod_{i % 5:02d}.h:{10 + (i % 4)}:5:\x1b[0m \x1b[35mwarning:\x1b[0m unused parameter 'ctx' [-Wunused-parameter]"
+        )
+        clog_lines.append(f"   {10 + (i % 4)} | int dispatch_{i % 5:02d}(int ctx);")
+        clog_lines.append("      |     ^")
+    clog_lines.append(f"\x1b[1msrc/mod_01.c:42:9:\x1b[0m \x1b[31merror:\x1b[0m invalid token {tok} [-Wformat]")
+    clog_lines.append("\x1b[1msrc/mod_02.c:99:10:\x1b[0m \x1b[31mfatal error:\x1b[0m 'missing_config.h' file not found")
+    clog_bytes = ("\n".join(clog_lines) + "\n").encode("utf-8")
+    (ws / "build.log").write_bytes(clog_bytes)
+
+    diag_st, diag_out, _ = timed_run([str(mnai), "diagnostics", "build.log"], ws, iters, warmup)
+    diag_obj = json.loads(diag_out.decode("utf-8"))
+    assert diag_obj["format"] == "compiler-text-v1"
+    assert diag_obj["redacted"] is True and tok not in diag_out.decode("utf-8")
+    assert diag_obj["error_count"] == 2 and diag_obj["warning_count"] == 200
+
+    # 3. Query v2 typed filters + SQL-style aggregates + bounded top-K ordering (5,000 rows)
+    qcsv = ws / "metrics.csv"
+    with qcsv.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["region", "service", "amount", "latency_ms"])
+        for i in range(5000):
+            w.writerow([f"r{i % 12}", f"svc{i % 5}", (i % 97) * 10 + 5, round(1.5 + (i % 50) * 0.25, 2)])
+    qcsv_bytes = qcsv.stat().st_size
+
+    q2_st, q2_out, _ = timed_run(
+        [
+            str(mnai), "query", "metrics.csv",
+            "--filter", "amount:gt:250",
+            "--group-by", "region",
+            "--agg", "count(*)",
+            "--agg", "sum(amount)",
+            "--agg", "avg(latency_ms)",
+            "--order-by", "-sum(amount)",
+            "--count-only",
+            "--limit", "5",
+        ],
+        ws, iters, warmup,
+    )
+    q2_obj = json.loads(q2_out.decode("utf-8"))
+    assert len(q2_obj.get("groups_sorted", {}).get("region", [])) == 5 and q2_obj["matched_rows"] > 0
+
+    # 4. Atomic multi-file stage_edit(files[4]) + MCP schema budget check
+    stage_ws = base_ws / "b8_stage"
+    stage_ws.mkdir(parents=True, exist_ok=True)
+    for k in range(4):
+        (stage_ws / f"f{k}.txt").write_text(f"base line {k}\n", encoding="utf-8")
+    proc = subprocess.Popen(
+        [str(mnai), "mcp-serve", "--workspace", str(stage_ws), "--allow-stage"],
+        cwd=str(stage_ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        r_init, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+        r_list, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools_bytes = len(json.dumps(r_list["result"]["tools"], separators=(",", ":")).encode("utf-8"))
+        instr_bytes = len(r_init["result"].get("instructions", "").encode("utf-8"))
+        assert tools_bytes <= 6500 and (tools_bytes + instr_bytes) <= 7000
+
+        req_id = 3
+        mstage_samples = []
+        last_receipt = ""
+        files_arg = [{"path": f"f{k}.txt", "content": f"staged line {k}\n"} for k in range(4)]
+        for it in range(warmup + min(iters, 30)):
+            r_st, dt = mcp_send_recv(proc, {
+                "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                "params": {"name": "workspace_stage_edit", "arguments": {"dry_run": False, "files": files_arg, "include_diff": True}},
+            })
+            req_id += 1
+            sc = r_st["result"]["structuredContent"]
+            assert sc["batch"] is True and sc["file_count"] == 4 and len(sc["stage_receipt"]) == 64
+            last_receipt = sc["stage_receipt"]
+            if it >= warmup:
+                mstage_samples.append(dt)
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=10)
+    mstage_st = stats_ms(mstage_samples)
+
+    # Verify CLI apply --receipt + discard lifecycle
+    p_app = subprocess.run([str(mnai), "apply", "--receipt", last_receipt, "--all"], cwd=str(stage_ws), capture_output=True, check=True)
+    app_obj = json.loads(p_app.stdout.decode("utf-8"))
+    assert app_obj["applied_count"] == 4 and (stage_ws / "f0.txt").read_text("utf-8") == "staged line 0\n"
+
+    # 5. CLI PreToolUse hook latency (--claude and --agy, guard allow + secret-file/Bash deny + reroute deny)
+    claude_allow = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "src/mod_00.c"}, "cwd": str(ws)}).encode("utf-8")
+    claude_deny = json.dumps({"tool_name": "Read", "tool_input": {"file_path": ".env"}, "cwd": str(ws)}).encode("utf-8")
+    claude_bash_deny = json.dumps({"tool_name": "Bash", "tool_input": {"command": "cat .env"}, "cwd": str(ws)}).encode("utf-8")
+    claude_reroute = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "src/mod_00.c"}, "cwd": str(ws)}).encode("utf-8")
+    agy_deny = json.dumps({"toolCall": {"name": "read_file", "args": {"Path": str(ws / ".env")}}, "cwd": str(ws)}).encode("utf-8")
+    agy_bash_deny = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "cat .env"}}, "cwd": str(ws)}).encode("utf-8")
+    agy_reroute = json.dumps({"toolCall": {"name": "read_file", "args": {"Path": "src/mod_00.c"}}, "cwd": str(ws)}).encode("utf-8")
+
+    hk_cl_allow, hk_cl_a_out, _ = timed_run([str(mnai), "hook", "--claude", "--guard-only"], ws, iters, warmup, stdin_bytes=claude_allow, expected_rc=0)
+    hk_cl_deny, hk_cl_d_out, _ = timed_run([str(mnai), "hook", "--claude", "--guard-only"], ws, iters, warmup, stdin_bytes=claude_deny, expected_rc=0)
+    hk_cl_bash_deny, hk_cl_bd_out, _ = timed_run([str(mnai), "hook", "--claude", "--guard-only"], ws, iters, warmup, stdin_bytes=claude_bash_deny, expected_rc=0)
+    hk_cl_reroute, hk_cl_rr_out, _ = timed_run([str(mnai), "hook", "--claude", "--reroute"], ws, iters, warmup, stdin_bytes=claude_reroute, expected_rc=0)
+    hk_agy_deny, hk_agy_d_out, _ = timed_run([str(mnai), "hook", "--agy", "--guard-only"], ws, iters, warmup, stdin_bytes=agy_deny, expected_rc=0)
+    hk_agy_bash_deny, hk_agy_bd_out, _ = timed_run([str(mnai), "hook", "--agy", "--guard-only"], ws, iters, warmup, stdin_bytes=agy_bash_deny, expected_rc=0)
+    hk_agy_reroute, hk_agy_rr_out, _ = timed_run([str(mnai), "hook", "--agy", "--reroute"], ws, iters, warmup, stdin_bytes=agy_reroute, expected_rc=0)
+    assert json.loads(hk_cl_a_out.decode("utf-8")) == {}
+    assert json.loads(hk_cl_d_out.decode("utf-8"))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert json.loads(hk_cl_bd_out.decode("utf-8"))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    cl_rr_obj = json.loads(hk_cl_rr_out.decode("utf-8"))["hookSpecificOutput"]
+    assert cl_rr_obj["permissionDecision"] == "deny" and "workspace_read" in cl_rr_obj.get("permissionDecisionReason", "")
+    assert json.loads(hk_agy_d_out.decode("utf-8"))["decision"] == "deny"
+    assert json.loads(hk_agy_bd_out.decode("utf-8"))["decision"] == "deny"
+    agy_rr_obj = json.loads(hk_agy_rr_out.decode("utf-8"))
+    assert agy_rr_obj["decision"] == "deny" and "workspace_read" in agy_rr_obj.get("reason", "")
+
+    return {
+        "mcp_schema_budget": {
+            "tools_list_bytes": tools_bytes,
+            "instructions_bytes": instr_bytes,
+            "combined_bytes": tools_bytes + instr_bytes,
+            "within_budget": bool(tools_bytes <= 6500 and (tools_bytes + instr_bytes) <= 7000),
+        },
+        "search_v2_regex_brace_glob": {
+            "total_matches": regex_obj["total_matches"],
+            "timing": regex_st,
+        },
+        "search_v2_redos_linear_5000a": {
+            "pattern": "(a+)+b",
+            "input_bytes": 5001,
+            "timing": redos_st,
+        },
+        "list_v2_summary_only": {
+            "total_files": list_sum_obj["total_files"],
+            "timing": list_sum_st,
+        },
+        "diagnostics_v2_compiler_text": {
+            "raw_bytes": len(clog_bytes),
+            "reduced_bytes": len(diag_out),
+            "byte_reduction_pct": reduction_pct(len(clog_bytes), len(diag_out)),
+            "error_count_including_fatal": diag_obj["error_count"],
+            "redacted": diag_obj["redacted"],
+            "timing": diag_st,
+        },
+        "query_v2_aggregates_topk_5000rows": {
+            "raw_csv_bytes": qcsv_bytes,
+            "reduced_bytes": len(q2_out),
+            "byte_reduction_pct": reduction_pct(qcsv_bytes, len(q2_out)),
+            "timing": q2_st,
+        },
+        "multifile_stage_edit_4files_mcp": {
+            "applied_count": app_obj["applied_count"],
+            "timing": mstage_st,
+        },
+        "cli_hook_pretooluse": {
+            "claude_guard_allow": hk_cl_allow,
+            "claude_guard_deny": hk_cl_deny,
+            "claude_guard_bash_deny": hk_cl_bash_deny,
+            "claude_reroute_deny": hk_cl_reroute,
+            "agy_guard_deny_exit0": hk_agy_deny,
+            "agy_guard_bash_deny_exit0": hk_agy_bash_deny,
+            "agy_reroute_deny_exit0": hk_agy_reroute,
+        },
+    }
+
+
 def main():
-    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B7)")
+    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B8)")
     ap.add_argument("--bin", required=True, help="Path to compiled mnai binary")
     ap.add_argument("--iterations", type=int, default=50, help="Timed iterations per group (default: 50)")
     ap.add_argument("--warmup", type=int, default=3, help="Warmup iterations (default: 3)")
@@ -1121,6 +1328,7 @@ def main():
             ("B5_diagnostics_sanitizer", lambda: bench_b5(mnai, ws, args.iterations, args.warmup)),
             ("B6_diff_stage_checkpoint_f1b", lambda: bench_b6(mnai, ws, args.iterations, args.warmup)),
             ("B7_security_scorecard", lambda: bench_b7(mnai, ws)),
+            ("B8_v050_capabilities", lambda: bench_b8(mnai, ws, args.iterations, args.warmup)),
         ]:
             t0 = time.perf_counter()
             results["groups"][gid] = fn()

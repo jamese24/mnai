@@ -1,0 +1,71 @@
+Third-Party Notices and Attribution for S6 Benchmark Fixtures
+==============================================================
+
+This directory (`benchmarks/live/fixtures/s6/`) and the `S6` benchmark tasks
+in `benchmarks/live/s6_neutral.py` reference or include permissive/public-domain
+materials under the following licenses (zero copyleft components):
+
+1. `jqlang/jq` (`jq-1.7.1`, commit `71c2ab509a8628dbbad4bc7b3f98a64aa90d3297`)
+   and `jq_clang_build.log`
+   ---------------------------------------------------------------------------
+   - Upstream repository: https://github.com/jqlang/jq (tag `jq-1.7.1`, fetched
+     outside this repository at benchmark runtime and verified against tree
+     SHA-256 `b5e06c776f813575d092b18f3a604c54dd65773f516bfe255ecef4792783227e`).
+   - `jq_clang_build.log` (committed here) is a host-path-scrubbed plain-text
+     compiler diagnostic log captured by running Apple clang 21.0.0
+     (`cc -fsyntax-only -std=c11 -Wall -Wextra -Wpedantic -Wunused-parameter -Isrc src/*.c`)
+     over `jqlang/jq` `jq-1.7.1`.
+   - `jq` C source (`src/*.c`, `src/*.h`) is Copyright (C) 2012 Stephen Dolan
+     and contributors, licensed under the MIT License:
+
+       Permission is hereby granted, free of charge, to any person obtaining a
+       copy of this software and associated documentation files (the "Software"),
+       to deal in the Software without restriction, including without limitation
+       the rights to use, copy, modify, merge, publish, distribute, sublicense,
+       and/or sell copies of the Software, and to permit persons to whom the
+       Software is furnished to do so, subject to the following conditions:
+
+       The above copyright notice and this permission notice shall be included
+       in all copies or substantial portions of the Software.
+
+       THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+       OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+       MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+       IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+       CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+       TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+       SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+   - Additional upstream `jq-1.7.1` tree notices (see upstream `COPYING`):
+     * `src/decNumber/` (IBM `decNumber` library): ICU License (permissive,
+       non-copyleft).
+     * `src/jv_dtoa.c` (David M. Gay `dtoa`): permissive MIT-style notice.
+     * `docs/`: Creative Commons Attribution 3.0 (`CC-BY-3.0`; not read or
+       exercised by `S6_J3` or `S6_H1`, which inspect `src/` only).
+
+2. `hukkin/tomli` (`v2.4.0`, commit `a678e6fdeffa89bd28e4ecc148b926a4e1bbbc7b`)
+   ---------------------------------------------------------------------------
+   - Upstream repository: https://github.com/hukkin/tomli (tag `2.4.0`, fetched
+     outside this repository at benchmark runtime for `S5` and `S6_R3`, and
+     verified against tree SHA-256
+     `720e7e2edcb27992fa52c1d01333f9fe45c9122df8f6fdd30d9da5f7e06b7e05`).
+   - Copyright (c) 2021 Taneli Hukkinen, licensed under the MIT License (same
+     MIT grant as above).
+
+3. `penguins.csv` (Palmer Penguins Dataset — `S6_D1`)
+   ---------------------------------------------------------------------------
+   - Source: Palmer Penguins dataset (`allisonhorst/palmerpenguins`,
+     https://github.com/allisonhorst/palmerpenguins).
+   - Attribution: Data originally collected and made available by Dr. Kristen
+     Gorman and the Palmer Station, Antarctica LTER (a member of the Long Term
+     Ecological Research Network), and packaged by Allison Horst, Alison Hill,
+     and Kristen Gorman.
+   - License: Creative Commons Zero v1.0 Universal (`CC0-1.0`,
+     https://creativecommons.org/publicdomain/zero/1.0/).
+
+4. `releases.json` (Synthetic Package Registry Dataset — `S6_H2`)
+   ---------------------------------------------------------------------------
+   - Deterministically generated at benchmark workspace setup by
+     `_generate_releases_json_obj()` in `benchmarks/live/s6_neutral.py`.
+   - License: Dedicated under Creative Commons Zero v1.0 Universal (`CC0-1.0`,
+     https://creativecommons.org/publicdomain/zero/1.0/).

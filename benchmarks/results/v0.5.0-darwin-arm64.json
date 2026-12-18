@@ -1,0 +1,613 @@
+{
+  "schema": "mnai.bench.tier1.v2",
+  "timestamp_utc": "2026-12-18T05:16:55Z",
+  "platform": {
+    "label": "darwin-arm64",
+    "system": "Darwin",
+    "machine": "arm64",
+    "cpu_count": 14,
+    "python_version": "3.15.2",
+    "os": {
+      "name": "macOS",
+      "version": "27.2.1",
+      "build": "26B131",
+      "kernel": "Darwin 27.2.0"
+    },
+    "hardware": {
+      "model_name": "MacBook Pro (14-inch, M4 Pro, 2024)",
+      "model_identifier": "Mac16,8",
+      "model_year": 2024,
+      "chip": "Apple M4 Pro",
+      "cpu_cores_total": 14,
+      "cpu_cores_performance": 10,
+      "cpu_cores_efficiency": 4,
+      "gpu_cores": 20,
+      "memory_gb": 48
+    },
+    "toolchain": {
+      "host_default_compiler": "Apple clang 21.0.0",
+      "compiler_role": "host_default_cc_not_guaranteed_binary_builder",
+      "python_version": "3.15.2"
+    },
+    "summary_line": "MacBook Pro (14-inch, M4 Pro, 2024; Mac16,8), Apple M4 Pro (14-core CPU: 10P+4E, 20-core GPU), 48 GB RAM, macOS 27.2.1 (26B131), host cc: Apple clang 21.0.0"
+  },
+  "binary": {
+    "name": "mnai",
+    "sha256": "f9e6333d6729ecdfbd126f2c6aaa7b82a184d1711d32ae80cac2a61862a683f0",
+    "bytes": 395288
+  },
+  "config": {
+    "iterations": 50,
+    "warmup": 3
+  },
+  "groups": {
+    "B1_footprint_startup": {
+      "version": "mnai 0.5.0",
+      "binary_bytes": 395288,
+      "runtime_deps": [
+        "libSystem.B.dylib"
+      ],
+      "runtime_dep_count": 1,
+      "cold_version": {
+        "iterations": 50,
+        "p50_ms": 2.137,
+        "p95_ms": 2.455,
+        "min_ms": 1.888,
+        "max_ms": 2.626,
+        "mean_ms": 2.172,
+        "peak_rss_kib": 1856.0
+      },
+      "cold_selftest": {
+        "iterations": 30,
+        "p50_ms": 16.535,
+        "p95_ms": 16.995,
+        "min_ms": 15.981,
+        "max_ms": 17.619,
+        "mean_ms": 16.57
+      },
+      "cold_mcp_init_ping": {
+        "iterations": 50,
+        "p50_ms": 2.115,
+        "p95_ms": 2.408,
+        "min_ms": 1.84,
+        "max_ms": 2.643,
+        "mean_ms": 2.139,
+        "peak_rss_kib": 2032.0
+      },
+      "baselines": {
+        "python3_noop": {
+          "iterations": 30,
+          "p50_ms": 12.401,
+          "p95_ms": 13.295,
+          "min_ms": 12.042,
+          "max_ms": 13.377,
+          "mean_ms": 12.519,
+          "peak_rss_kib": 13008.0
+        },
+        "node_noop": {
+          "iterations": 30,
+          "p50_ms": 75.207,
+          "p95_ms": 76.241,
+          "min_ms": 73.813,
+          "max_ms": 76.634,
+          "mean_ms": 75.298,
+          "peak_rss_kib": 39552.0
+        }
+      }
+    },
+    "B2_mcp_persistent_batching": {
+      "read_batch_16": {
+        "batched_1_call": {
+          "iterations": 50,
+          "p50_ms": 0.557,
+          "p95_ms": 0.606,
+          "min_ms": 0.543,
+          "max_ms": 0.666,
+          "mean_ms": 0.564
+        },
+        "sequential_16_calls": {
+          "iterations": 50,
+          "p50_ms": 0.841,
+          "p95_ms": 0.936,
+          "min_ms": 0.74,
+          "max_ms": 1.003,
+          "mean_ms": 0.85
+        },
+        "rpc_roundtrip_reduction": "16 -> 1",
+        "p50_speedup_x": 1.51
+      },
+      "query_batch_8": {
+        "batched_1_call": {
+          "iterations": 50,
+          "p50_ms": 0.522,
+          "p95_ms": 0.56,
+          "min_ms": 0.508,
+          "max_ms": 0.688,
+          "mean_ms": 0.532
+        },
+        "sequential_8_calls": {
+          "iterations": 50,
+          "p50_ms": 0.744,
+          "p95_ms": 0.811,
+          "min_ms": 0.734,
+          "max_ms": 0.915,
+          "mean_ms": 0.759
+        },
+        "rpc_roundtrip_reduction": "8 -> 1",
+        "p50_speedup_x": 1.43
+      },
+      "sustained_100_call_session": {
+        "calls_succeeded": 100,
+        "calls_total": 100,
+        "zero_call_cliff": true,
+        "total_wall_ms": 31.743,
+        "per_call": {
+          "iterations": 100,
+          "p50_ms": 0.264,
+          "p95_ms": 0.669,
+          "min_ms": 0.042,
+          "max_ms": 0.738,
+          "mean_ms": 0.307
+        }
+      }
+    },
+    "B3_streaming_search_list": {
+      "corpus": {
+        "files_non_secret": 29,
+        "total_bytes": 13889849,
+        "total_mib": 13.25
+      },
+      "note": "mnai enforces strict UTF-8 validation, pre-match secret redaction, secret-filename exclusion, and SHA-256 snapshot cursor binding on every scan.",
+      "list": {
+        "iterations": 50,
+        "p50_ms": 42.97,
+        "p95_ms": 43.772,
+        "min_ms": 41.903,
+        "max_ms": 45.989,
+        "mean_ms": 43.026,
+        "output_bytes": 4386,
+        "entries": 29
+      },
+      "search_compact_page1": {
+        "iterations": 50,
+        "p50_ms": 108.357,
+        "p95_ms": 110.39,
+        "min_ms": 107.013,
+        "max_ms": 115.345,
+        "mean_ms": 108.615,
+        "output_bytes": 7616,
+        "hits": 64,
+        "total_matches": 248
+      },
+      "search_count_only": {
+        "iterations": 50,
+        "p50_ms": 108.802,
+        "p95_ms": 111.906,
+        "min_ms": 106.443,
+        "max_ms": 114.984,
+        "mean_ms": 109.051,
+        "output_bytes": 1485,
+        "total_matches": 248
+      },
+      "search_8_patterns_count_only": {
+        "iterations": 50,
+        "p50_ms": 113.882,
+        "p95_ms": 115.303,
+        "min_ms": 110.992,
+        "max_ms": 118.843,
+        "mean_ms": 113.64,
+        "output_bytes": 1776,
+        "total_matches": 68
+      },
+      "search_context_3": {
+        "iterations": 50,
+        "p50_ms": 111.435,
+        "p95_ms": 113.529,
+        "min_ms": 108.03,
+        "max_ms": 114.09,
+        "mean_ms": 111.456,
+        "output_bytes": 3010,
+        "hits": 4
+      },
+      "search_cursor_page2": {
+        "iterations": 50,
+        "p50_ms": 109.14,
+        "p95_ms": 110.562,
+        "min_ms": 107.156,
+        "max_ms": 111.036,
+        "mean_ms": 109.039,
+        "output_bytes": 6531,
+        "hits": 64
+      },
+      "baselines": {
+        "grep_rn_no_safety": {
+          "iterations": 30,
+          "p50_ms": 14.148,
+          "p95_ms": 14.375,
+          "min_ms": 12.965,
+          "max_ms": 14.934,
+          "mean_ms": 14.053,
+          "output_bytes": 16784
+        },
+        "rg_n_no_safety": {
+          "available": false
+        }
+      }
+    },
+    "B4_structured_query": {
+      "csv_1500_rows": {
+        "raw_bytes": 157914,
+        "schema_only": {
+          "iterations": 50,
+          "p50_ms": 3.468,
+          "p95_ms": 3.694,
+          "min_ms": 3.256,
+          "max_ms": 3.737,
+          "mean_ms": 3.474,
+          "output_bytes": 618,
+          "byte_reduction_pct": 99.61
+        },
+        "filter_select_limit20": {
+          "iterations": 50,
+          "p50_ms": 3.47,
+          "p95_ms": 3.786,
+          "min_ms": 3.238,
+          "max_ms": 4.142,
+          "mean_ms": 3.497,
+          "output_bytes": 1453,
+          "byte_reduction_pct": 99.08
+        },
+        "group_by_count_only": {
+          "iterations": 50,
+          "p50_ms": 3.515,
+          "p95_ms": 3.756,
+          "min_ms": 3.238,
+          "max_ms": 3.817,
+          "mean_ms": 3.526,
+          "output_bytes": 427,
+          "byte_reduction_pct": 99.73
+        }
+      },
+      "dsv_semicolon_24000_rows": {
+        "raw_bytes": 1224000,
+        "filter_group_count": {
+          "iterations": 50,
+          "p50_ms": 17.012,
+          "p95_ms": 17.477,
+          "min_ms": 15.915,
+          "max_ms": 17.782,
+          "mean_ms": 16.913,
+          "output_bytes": 300,
+          "byte_reduction_pct": 99.98
+        }
+      },
+      "nested_json_750_objects": {
+        "raw_bytes": 150847,
+        "filter_group_count": {
+          "iterations": 50,
+          "p50_ms": 3.778,
+          "p95_ms": 4.085,
+          "min_ms": 3.415,
+          "max_ms": 4.228,
+          "mean_ms": 3.789,
+          "output_bytes": 365,
+          "byte_reduction_pct": 99.76
+        }
+      },
+      "jsonl_11500_lines": {
+        "raw_bytes": 1973130,
+        "filter_select_limit25": {
+          "iterations": 50,
+          "p50_ms": 29.035,
+          "p95_ms": 29.905,
+          "min_ms": 28.248,
+          "max_ms": 30.293,
+          "mean_ms": 29.107,
+          "output_bytes": 1937,
+          "byte_reduction_pct": 99.9
+        }
+      },
+      "baselines": {
+        "python3_csv_filter": {
+          "iterations": 30,
+          "p50_ms": 20.727,
+          "p95_ms": 22.415,
+          "min_ms": 19.698,
+          "max_ms": 22.567,
+          "mean_ms": 21.045
+        },
+        "python3_jsonl_filter": {
+          "iterations": 30,
+          "p50_ms": 29.671,
+          "p95_ms": 30.021,
+          "min_ms": 29.139,
+          "max_ms": 30.085,
+          "mean_ms": 29.677
+        },
+        "jq_nested_json": {
+          "iterations": 30,
+          "p50_ms": 5.233,
+          "p95_ms": 5.605,
+          "min_ms": 4.582,
+          "max_ms": 5.634,
+          "mean_ms": 5.216
+        },
+        "jq_jsonl_filter": {
+          "iterations": 30,
+          "p50_ms": 21.209,
+          "p95_ms": 22.061,
+          "min_ms": 20.887,
+          "max_ms": 22.314,
+          "mean_ms": 21.326
+        }
+      }
+    },
+    "B5_diagnostics_sanitizer": {
+      "diagnostics_jsonl": {
+        "raw_bytes": 497996,
+        "reduced_json_bytes": 7614,
+        "reduced_after_bytes": 7009,
+        "byte_reduction_pct": 98.59,
+        "unique_groups": 4,
+        "error_groups": 2,
+        "warning_groups": 2,
+        "lossless_expand_sha256_verified": true,
+        "summarize": {
+          "iterations": 50,
+          "p50_ms": 8.559,
+          "p95_ms": 8.896,
+          "min_ms": 8.174,
+          "max_ms": 9.224,
+          "mean_ms": 8.573
+        },
+        "expand_verify": {
+          "iterations": 50,
+          "p50_ms": 8.13,
+          "p95_ms": 8.676,
+          "min_ms": 7.478,
+          "max_ms": 8.928,
+          "mean_ms": 8.152
+        }
+      },
+      "sanitizer_asan_trace": {
+        "raw_bytes": 6469,
+        "reduced_bytes": 628,
+        "byte_reduction_pct": 90.29,
+        "host_path_segments_remaining": 0,
+        "primary_frames": 6,
+        "reduce": {
+          "iterations": 50,
+          "p50_ms": 2.255,
+          "p95_ms": 2.663,
+          "min_ms": 1.928,
+          "max_ms": 2.841,
+          "mean_ms": 2.289
+        }
+      }
+    },
+    "B6_diff_stage_checkpoint_f1b": {
+      "multi_hunk_diff_512kib_8_hunks": {
+        "raw_file_bytes": 531690,
+        "compact_compare_bytes": 1903,
+        "staged_diff_json_bytes": 5585,
+        "unified_diff_u_bytes": 5173,
+        "byte_reduction_vs_raw_pct": 99.64,
+        "hunk_count": 8,
+        "verified_replay": true,
+        "diff_compare": {
+          "iterations": 50,
+          "p50_ms": 8.425,
+          "p95_ms": 8.695,
+          "min_ms": 8.019,
+          "max_ms": 8.905,
+          "mean_ms": 8.44
+        },
+        "stage_from_file": {
+          "iterations": 30,
+          "p50_ms": 18.634,
+          "p95_ms": 19.155,
+          "min_ms": 18.211,
+          "max_ms": 19.297,
+          "mean_ms": 18.663
+        },
+        "diff_staged": {
+          "iterations": 50,
+          "p50_ms": 12.759,
+          "p95_ms": 13.196,
+          "min_ms": 12.398,
+          "max_ms": 13.278,
+          "mean_ms": 12.799
+        }
+      },
+      "checkpoint_500_files": {
+        "workspace_files": 500,
+        "double_scan": {
+          "iterations": 30,
+          "p50_ms": 23.708,
+          "p95_ms": 24.938,
+          "min_ms": 23.125,
+          "max_ms": 25.43,
+          "mean_ms": 23.79
+        }
+      },
+      "format_1b_4mib": {
+        "payload_bytes": 4187035,
+        "sha256_roundtrip_verified": true,
+        "fold": {
+          "iterations": 30,
+          "p50_ms": 25.927,
+          "p95_ms": 26.214,
+          "min_ms": 25.255,
+          "max_ms": 26.66,
+          "mean_ms": 25.896,
+          "p50_mib_per_sec": 154.0
+        },
+        "unfold": {
+          "iterations": 30,
+          "p50_ms": 16.696,
+          "p95_ms": 17.157,
+          "min_ms": 15.623,
+          "max_ms": 18.143,
+          "mean_ms": 16.693,
+          "p50_mib_per_sec": 239.2
+        }
+      }
+    },
+    "B7_security_scorecard": {
+      "all_passed": true,
+      "checks": {
+        "canonical_20_secret_filenames_read_blocked": "20/20",
+        "canonical_20_secret_filenames_list_excluded": "20/20",
+        "inline_pem_and_token_redacted": true,
+        "escaped_unicode_mcp_secret_blocked": true,
+        "closed_oracle_query_count_only_blocked": true,
+        "path_traversal_blocked": true,
+        "symlink_escape_blocked": true,
+        "stale_search_cursor_blocked": true,
+        "stale_stage_revision_blocked": true,
+        "pre_stage_expected_base_drift_blocked": true,
+        "leaked_secret_bytes": 0
+      },
+      "raw_shell_baseline_note": "Standard cat/grep/jq read all 20 secret filenames, inline PEM/token bodies, and unredacted CSV columns unless externally wrapped."
+    },
+    "B8_v050_capabilities": {
+      "mcp_schema_budget": {
+        "tools_list_bytes": 6208,
+        "instructions_bytes": 277,
+        "combined_bytes": 6485,
+        "within_budget": true
+      },
+      "search_v2_regex_brace_glob": {
+        "total_matches": 80,
+        "timing": {
+          "iterations": 50,
+          "p50_ms": 4.047,
+          "p95_ms": 4.36,
+          "min_ms": 3.748,
+          "max_ms": 4.737,
+          "mean_ms": 4.096
+        }
+      },
+      "search_v2_redos_linear_5000a": {
+        "pattern": "(a+)+b",
+        "input_bytes": 5001,
+        "timing": {
+          "iterations": 30,
+          "p50_ms": 2.335,
+          "p95_ms": 2.483,
+          "min_ms": 2.153,
+          "max_ms": 2.692,
+          "mean_ms": 2.343
+        }
+      },
+      "list_v2_summary_only": {
+        "total_files": 121,
+        "timing": {
+          "iterations": 50,
+          "p50_ms": 4.724,
+          "p95_ms": 5.053,
+          "min_ms": 4.449,
+          "max_ms": 5.218,
+          "mean_ms": 4.74
+        }
+      },
+      "diagnostics_v2_compiler_text": {
+        "raw_bytes": 35193,
+        "reduced_bytes": 1673,
+        "byte_reduction_pct": 95.25,
+        "error_count_including_fatal": 2,
+        "redacted": true,
+        "timing": {
+          "iterations": 50,
+          "p50_ms": 2.419,
+          "p95_ms": 2.565,
+          "min_ms": 2.133,
+          "max_ms": 2.577,
+          "mean_ms": 2.384
+        }
+      },
+      "query_v2_aggregates_topk_5000rows": {
+        "raw_csv_bytes": 89394,
+        "reduced_bytes": 1017,
+        "byte_reduction_pct": 98.86,
+        "timing": {
+          "iterations": 50,
+          "p50_ms": 3.621,
+          "p95_ms": 3.844,
+          "min_ms": 3.351,
+          "max_ms": 3.901,
+          "mean_ms": 3.606
+        }
+      },
+      "multifile_stage_edit_4files_mcp": {
+        "applied_count": 4,
+        "timing": {
+          "iterations": 30,
+          "p50_ms": 2.39,
+          "p95_ms": 2.839,
+          "min_ms": 2.164,
+          "max_ms": 3.123,
+          "mean_ms": 2.423
+        }
+      },
+      "cli_hook_pretooluse": {
+        "claude_guard_allow": {
+          "iterations": 50,
+          "p50_ms": 2.175,
+          "p95_ms": 2.499,
+          "min_ms": 1.851,
+          "max_ms": 3.037,
+          "mean_ms": 2.182
+        },
+        "claude_guard_deny": {
+          "iterations": 50,
+          "p50_ms": 2.023,
+          "p95_ms": 2.336,
+          "min_ms": 1.789,
+          "max_ms": 2.48,
+          "mean_ms": 2.041
+        },
+        "claude_guard_bash_deny": {
+          "iterations": 50,
+          "p50_ms": 2.296,
+          "p95_ms": 2.729,
+          "min_ms": 1.868,
+          "max_ms": 2.841,
+          "mean_ms": 2.338
+        },
+        "claude_reroute_deny": {
+          "iterations": 50,
+          "p50_ms": 2.217,
+          "p95_ms": 2.584,
+          "min_ms": 1.844,
+          "max_ms": 2.753,
+          "mean_ms": 2.241
+        },
+        "agy_guard_deny_exit0": {
+          "iterations": 50,
+          "p50_ms": 2.245,
+          "p95_ms": 2.731,
+          "min_ms": 1.951,
+          "max_ms": 2.755,
+          "mean_ms": 2.31
+        },
+        "agy_guard_bash_deny_exit0": {
+          "iterations": 50,
+          "p50_ms": 2.299,
+          "p95_ms": 2.659,
+          "min_ms": 1.842,
+          "max_ms": 2.745,
+          "mean_ms": 2.315
+        },
+        "agy_reroute_deny_exit0": {
+          "iterations": 50,
+          "p50_ms": 2.264,
+          "p95_ms": 2.671,
+          "min_ms": 1.835,
+          "max_ms": 2.954,
+          "mean_ms": 2.29
+        }
+      }
+    }
+  }
+}

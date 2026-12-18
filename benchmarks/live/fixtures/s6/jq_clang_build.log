@@ -1,0 +1,657 @@
+In file included from src/builtin.c:38:
+In file included from src/builtin.h:5:
+src/bytecode.h:49:13: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   49 |   jv (*fptr)();
+      |             ^
+      |              void
+In file included from src/builtin.c:38:
+In file included from src/builtin.h:6:
+src/compile.h:19:15: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   19 | block gen_noop();
+      |               ^
+      |                void
+In file included from src/builtin.c:47:
+src/util.h:33:68: warning: unused parameter 'is_tty' [-Wunused-parameter]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |                                                                    ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+   55 | BINOPS
+      | ^
+src/builtin.h:11:3: note: expanded from macro 'BINOPS'
+   11 |   BINOP(plus) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:12:3: note: expanded from macro 'BINOPS'
+   12 |   BINOP(minus) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:13:3: note: expanded from macro 'BINOPS'
+   13 |   BINOP(multiply) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:14:3: note: expanded from macro 'BINOPS'
+   14 |   BINOP(divide) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:15:3: note: expanded from macro 'BINOPS'
+   15 |   BINOP(mod) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:16:3: note: expanded from macro 'BINOPS'
+   16 |   BINOP(equal) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:17:3: note: expanded from macro 'BINOPS'
+   17 |   BINOP(notequal) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:18:3: note: expanded from macro 'BINOPS'
+   18 |   BINOP(less) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:19:3: note: expanded from macro 'BINOPS'
+   19 |   BINOP(lesseq) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:20:3: note: expanded from macro 'BINOPS'
+   20 |   BINOP(greater) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:55:1: warning: unused parameter 'jq' [-Wunused-parameter]
+src/builtin.h:21:3: note: expanded from macro 'BINOPS'
+   21 |   BINOP(greatereq) \
+      |   ^
+src/builtin.c:51:32: note: expanded from macro 'BINOP'
+   51 | static jv f_ ## name(jq_state *jq, jv input, jv a, jv b) { \
+      |                                ^
+src/builtin.c:253:30: warning: unused parameter 'jq' [-Wunused-parameter]
+  253 | static jv f_negate(jq_state *jq, jv input) {
+      |                              ^
+src/builtin.c:262:34: warning: unused parameter 'jq' [-Wunused-parameter]
+  262 | static jv f_startswith(jq_state *jq, jv a, jv b) {
+      |                                  ^
+src/builtin.c:278:32: warning: unused parameter 'jq' [-Wunused-parameter]
+  278 | static jv f_endswith(jq_state *jq, jv a, jv b) {
+      |                                ^
+src/builtin.c:472:32: warning: unused parameter 'jq' [-Wunused-parameter]
+  472 | static jv f_contains(jq_state *jq, jv a, jv b) {
+      |                                ^
+src/builtin.c:480:28: warning: unused parameter 'jq' [-Wunused-parameter]
+  480 | static jv f_dump(jq_state *jq, jv input) {
+      |                            ^
+src/builtin.c:484:34: warning: unused parameter 'jq' [-Wunused-parameter]
+  484 | static jv f_json_parse(jq_state *jq, jv input) {
+      |                                  ^
+src/builtin.c:493:32: warning: unused parameter 'jq' [-Wunused-parameter]
+  493 | static jv f_tonumber(jq_state *jq, jv input) {
+      |                                ^
+src/builtin.c:507:30: warning: unused parameter 'jq' [-Wunused-parameter]
+  507 | static jv f_length(jq_state *jq, jv input) {
+      |                              ^
+src/builtin.c:526:32: warning: unused parameter 'jq' [-Wunused-parameter]
+  526 | static jv f_tostring(jq_state *jq, jv input) {
+      |                                ^
+src/builtin.c:534:38: warning: unused parameter 'jq' [-Wunused-parameter]
+  534 | static jv f_utf8bytelength(jq_state *jq, jv input) {
+      |                                      ^
+src/builtin.c:780:28: warning: unused parameter 'jq' [-Wunused-parameter]
+  780 | static jv f_keys(jq_state *jq, jv input) {
+      |                            ^
+src/builtin.c:788:37: warning: unused parameter 'jq' [-Wunused-parameter]
+  788 | static jv f_keys_unsorted(jq_state *jq, jv input) {
+      |                                     ^
+src/builtin.c:796:28: warning: unused parameter 'jq' [-Wunused-parameter]
+  796 | static jv f_sort(jq_state *jq, jv input){
+      |                            ^
+src/builtin.c:804:36: warning: unused parameter 'jq' [-Wunused-parameter]
+  804 | static jv f_sort_by_impl(jq_state *jq, jv input, jv keys) {
+      |                                    ^
+src/builtin.c:814:37: warning: unused parameter 'jq' [-Wunused-parameter]
+  814 | static jv f_group_by_impl(jq_state *jq, jv input, jv keys) {
+      |                                     ^
+src/builtin.c:1038:29: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1038 | static jv f_match(jq_state *jq, jv input, jv regex, jv modifiers, jv testmode) {
+      |                             ^
+src/builtin.c:1080:27: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1080 | static jv f_min(jq_state *jq, jv x) {
+      |                           ^
+src/builtin.c:1084:27: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1084 | static jv f_max(jq_state *jq, jv x) {
+      |                           ^
+src/builtin.c:1088:35: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1088 | static jv f_min_by_impl(jq_state *jq, jv x, jv y) {
+      |                                   ^
+src/builtin.c:1092:35: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1092 | static jv f_max_by_impl(jq_state *jq, jv x, jv y) {
+      |                                   ^
+src/builtin.c:1097:28: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1097 | static jv f_type(jq_state *jq, jv input) {
+      |                            ^
+src/builtin.c:1103:34: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1103 | static jv f_isinfinite(jq_state *jq, jv input) {
+      |                                  ^
+src/builtin.c:1114:29: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1114 | static jv f_isnan(jq_state *jq, jv input) {
+      |                             ^
+src/builtin.c:1125:32: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1125 | static jv f_isnormal(jq_state *jq, jv input) {
+      |                                ^
+src/builtin.c:1136:32: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1136 | static jv f_infinite(jq_state *jq, jv input) {
+      |                                ^
+src/builtin.c:1141:27: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1141 | static jv f_nan(jq_state *jq, jv input) {
+      |                           ^
+src/builtin.c:1146:29: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1146 | static jv f_error(jq_state *jq, jv input) {
+      |                             ^
+src/builtin.c:1155:27: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1155 | static jv f_env(jq_state *jq, jv input) {
+      |                           ^
+src/builtin.c:1200:36: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1200 | static jv f_string_split(jq_state *jq, jv a, jv b) {
+      |                                    ^
+src/builtin.c:1207:38: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1207 | static jv f_string_explode(jq_state *jq, jv a) {
+      |                                      ^
+src/builtin.c:1214:38: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1214 | static jv f_string_indexes(jq_state *jq, jv a, jv b) {
+      |                                      ^
+src/builtin.c:1218:38: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1218 | static jv f_string_implode(jq_state *jq, jv a) {
+      |                                      ^
+src/builtin.c:1246:31: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1246 | static jv f_setpath(jq_state *jq, jv a, jv b, jv c) { return jv_setpath(a, b, c); }
+      |                               ^
+src/builtin.c:1251:32: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1251 | static jv f_delpaths(jq_state *jq, jv a, jv b) { return jv_delpaths(a, b); }
+      |                                ^
+src/builtin.c:1252:27: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1252 | static jv f_has(jq_state *jq, jv a, jv b) { return jv_has(a, b); }
+      |                           ^
+src/builtin.c:1425:32: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1425 | static jv f_strptime(jq_state *jq, jv a, jv b) {
+      |                                ^
+src/builtin.c:1520:30: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1520 | static jv f_mktime(jq_state *jq, jv a) {
+      |                              ^
+src/builtin.c:1567:30: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1567 | static jv f_gmtime(jq_state *jq, jv a) {
+      |                              ^
+src/builtin.c:1604:33: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1604 | static jv f_localtime(jq_state *jq, jv a) {
+      |                                 ^
+src/builtin.c:1638:32: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1638 | static jv f_strftime(jq_state *jq, jv a, jv b) {
+      |                                ^
+src/builtin.c:1668:37: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1668 | static jv f_strflocaltime(jq_state *jq, jv a, jv b) {
+      |                                     ^
+src/builtin.c:1684:27: warning: unused parameter 'jq' [-Wunused-parameter]
+ 1684 | static jv f_now(jq_state *jq, jv a) {
+      |                           ^
+src/builtin.c:1843:10: fatal error: 'src/builtin.inc' file not found
+ 1843 | #include "src/builtin.inc"
+      |          ^~~~~~~~~~~~~~~~~
+56 warnings and 1 error generated.
+In file included from src/bytecode.c:5:
+src/bytecode.h:49:13: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   49 |   jv (*fptr)();
+      |             ^
+      |              void
+In file included from src/bytecode.c:5:
+In file included from src/bytecode.h:5:
+src/jv.h:52:12: warning: unused function 'jv_is_valid' [-Wunused-function]
+   52 | static int jv_is_valid(jv x) { return jv_get_kind(x) != JV_KIND_INVALID; }
+      |            ^~~~~~~~~~~
+2 warnings generated.
+In file included from src/compile.c:6:
+In file included from src/compile.h:5:
+src/bytecode.h:49:13: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   49 |   jv (*fptr)();
+      |             ^
+      |              void
+In file included from src/compile.c:6:
+src/compile.h:19:15: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   19 | block gen_noop();
+      |               ^
+      |                void
+src/compile.c:132:15: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+  132 | block gen_noop() {
+      |               ^
+      |                void
+src/compile.c:276:12: warning: unused function 'inst_is_binder' [-Wunused-function]
+  276 | static int inst_is_binder(inst *i, int bindflags) {
+      |            ^~~~~~~~~~~~~~
+4 warnings generated.
+In file included from src/execute.c:10:
+src/bytecode.h:49:13: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   49 |   jv (*fptr)();
+      |             ^
+      |              void
+In file included from src/execute.c:13:
+In file included from src/jq_parser.h:4:
+src/compile.h:19:15: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   19 | block gen_noop();
+      |               ^
+      |                void
+In file included from src/execute.c:19:
+src/util.h:33:68: warning: unused parameter 'is_tty' [-Wunused-parameter]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |                                                                    ^
+src/util.h:33:13: warning: unused function 'priv_fwrite' [-Wunused-function]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |             ^~~~~~~~~~~
+4 warnings generated.
+src/inject_errors.c:40:3: warning: assigning to 'FILE *(*)(const char *, const char *)' (aka 'struct __sFILE *(*)(const char *, const char *)') from 'void *' converts between void pointer and function pointer [-Wpedantic]
+   40 |   GET_REAL(fopen);
+      |   ^~~~~~~~~~~~~~~
+src/inject_errors.c:25:20: note: expanded from macro 'GET_REAL'
+   25 |       real_ ## sym = dlsym(RTLD_NEXT, #sym);  \
+      |                    ^ ~~~~~~~~~~~~~~~~~~~~~~
+src/inject_errors.c:60:3: warning: assigning to 'int (*)(FILE *)' (aka 'int (*)(struct __sFILE *)') from 'void *' converts between void pointer and function pointer [-Wpedantic]
+   60 |   GET_REAL(fclose);
+      |   ^~~~~~~~~~~~~~~~
+src/inject_errors.c:25:20: note: expanded from macro 'GET_REAL'
+   25 |       real_ ## sym = dlsym(RTLD_NEXT, #sym);  \
+      |                    ^ ~~~~~~~~~~~~~~~~~~~~~~
+src/inject_errors.c:70:3: warning: assigning to 'char *(*)(char *, int, FILE *)' (aka 'char *(*)(char *, int, struct __sFILE *)') from 'void *' converts between void pointer and function pointer [-Wpedantic]
+   70 |   GET_REAL(fgets);
+      |   ^~~~~~~~~~~~~~~
+src/inject_errors.c:25:20: note: expanded from macro 'GET_REAL'
+   25 |       real_ ## sym = dlsym(RTLD_NEXT, #sym);  \
+      |                    ^ ~~~~~~~~~~~~~~~~~~~~~~
+src/inject_errors.c:78:3: warning: assigning to 'size_t (*)(void *, size_t, size_t, FILE *)' (aka 'unsigned long (*)(void *, unsigned long, unsigned long, struct __sFILE *)') from 'void *' converts between void pointer and function pointer [-Wpedantic]
+   78 |   GET_REAL(fread);
+      |   ^~~~~~~~~~~~~~~
+src/inject_errors.c:25:20: note: expanded from macro 'GET_REAL'
+   25 |       real_ ## sym = dlsym(RTLD_NEXT, #sym);  \
+      |                    ^ ~~~~~~~~~~~~~~~~~~~~~~
+src/inject_errors.c:86:3: warning: assigning to 'size_t (*)(const void *, size_t, size_t, FILE *)' (aka 'unsigned long (*)(const void *, unsigned long, unsigned long, struct __sFILE *)') from 'void *' converts between void pointer and function pointer [-Wpedantic]
+   86 |   GET_REAL(fwrite);
+      |   ^~~~~~~~~~~~~~~~
+src/inject_errors.c:25:20: note: expanded from macro 'GET_REAL'
+   25 |       real_ ## sym = dlsym(RTLD_NEXT, #sym);  \
+      |                    ^ ~~~~~~~~~~~~~~~~~~~~~~
+src/inject_errors.c:94:3: warning: assigning to 'int (*)(FILE *)' (aka 'int (*)(struct __sFILE *)') from 'void *' converts between void pointer and function pointer [-Wpedantic]
+   94 |   GET_REAL(ferror);
+      |   ^~~~~~~~~~~~~~~~
+src/inject_errors.c:25:20: note: expanded from macro 'GET_REAL'
+   25 |       real_ ## sym = dlsym(RTLD_NEXT, #sym);  \
+      |                    ^ ~~~~~~~~~~~~~~~~~~~~~~
+src/inject_errors.c:104:3: warning: assigning to 'void (*)(FILE *)' (aka 'void (*)(struct __sFILE *)') from 'void *' converts between void pointer and function pointer [-Wpedantic]
+  104 |   GET_REAL(clearerr);
+      |   ^~~~~~~~~~~~~~~~~~
+src/inject_errors.c:25:20: note: expanded from macro 'GET_REAL'
+   25 |       real_ ## sym = dlsym(RTLD_NEXT, #sym);  \
+      |                    ^ ~~~~~~~~~~~~~~~~~~~~~~
+7 warnings generated.
+src/jq_test.c:11:20: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   11 | static void jv_test();
+      |                    ^
+      |                     void
+src/jq_test.c:334:20: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+  334 | static void jv_test() {
+      |                    ^
+      |                     void
+2 warnings generated.
+In file included from src/jv.c:47:
+src/util.h:33:68: warning: unused parameter 'is_tty' [-Wunused-parameter]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |                                                                    ^
+src/jv.c:122:11: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+  122 | jv jv_true() {
+      |           ^
+      |            void
+src/jv.c:126:12: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+  126 | jv jv_false() {
+      |            ^
+      |             void
+src/jv.c:130:11: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+  130 | jv jv_null() {
+      |           ^
+      |            void
+src/jv.c:158:14: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+  158 | jv jv_invalid() {
+      |              ^
+      |               void
+src/jv.c:961:12: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+  961 | jv jv_array() {
+      |            ^
+      |             void
+src/jv.c:1740:13: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+ 1740 | jv jv_object() {
+      |             ^
+      |              void
+src/jv.c:1828:29: warning: unused parameter 'object' [-Wunused-parameter]
+ 1828 | int jv_object_iter_valid(jv object, int i) {
+      |                             ^
+In file included from src/jv.c:47:
+src/util.h:33:13: warning: unused function 'priv_fwrite' [-Wunused-function]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |             ^~~~~~~~~~~
+9 warnings generated.
+src/jv_alloc.c:131:29: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+  131 | static void memory_exhausted() {
+      |                             ^
+      |                              void
+In file included from src/jv_alloc.c:4:
+In file included from src/jv_alloc.h:5:
+src/jv.h:52:12: warning: unused function 'jv_is_valid' [-Wunused-function]
+   52 | static int jv_is_valid(jv x) { return jv_get_kind(x) != JV_KIND_INVALID; }
+      |            ^~~~~~~~~~~
+2 warnings generated.
+src/jv_dtoa.c:302:1: error: unknown type name 'Exactly'
+  302 | Exactly one of IEEE_8087, IEEE_MC68k, VAX, or IBM should be defined.
+      | ^
+src/jv_dtoa.c:302:12: error: expected ';' after top level declarator
+  302 | Exactly one of IEEE_8087, IEEE_MC68k, VAX, or IBM should be defined.
+      |            ^
+      |            ;
+src/jv_dtoa.c:305:41: error: type specifier missing, defaults to 'int'; ISO C99 and later do not support implicit int [-Wimplicit-int]
+  305 | typedef union { double d; ULong L[2]; } U;
+      |                                         ^
+      |                                         int
+src/jv_dtoa.c:678:24: warning: unused parameter 'C' [-Wunused-parameter]
+  678 |  (struct dtoa_context* C, ULong x)
+      |                        ^
+src/jv_dtoa.c:708:24: warning: unused parameter 'C' [-Wunused-parameter]
+  708 |  (struct dtoa_context* C, ULong *y)
+      |                        ^
+src/jv_dtoa.c:962:24: warning: unused parameter 'C' [-Wunused-parameter]
+  962 |  (struct dtoa_context* C, Bigint *a, Bigint *b)
+      |                        ^
+src/jv_dtoa.c:1082:27: error: unknown type name 'U'
+ 1082 |  (struct dtoa_context* C, U *x)
+      |                           ^
+src/jv_dtoa.c:1085:3: error: expected ';' after expression
+ 1085 |         U u;
+      |          ^
+      |          ;
+src/jv_dtoa.c:1085:4: error: use of undeclared identifier 'u'
+ 1085 |         U u;
+      |           ^
+src/jv_dtoa.c:1096:10: error: use of undeclared identifier 'u'
+ 1096 |                 word0(&u) = L;
+      |                        ^
+src/jv_dtoa.c:1097:10: error: use of undeclared identifier 'u'
+ 1097 |                 word1(&u) = 0;
+      |                        ^
+src/jv_dtoa.c:1115:15: error: use of undeclared identifier 'u'
+ 1115 |         return dval(&u);
+      |                      ^
+src/jv_dtoa.c:1085:2: warning: expression result unused [-Wunused-value]
+ 1085 |         U u;
+      |         ^
+src/jv_dtoa.c:1124:3: error: expected ';' after expression
+ 1124 |         U d;
+      |          ^
+      |          ;
+src/jv_dtoa.c:1124:4: error: use of undeclared identifier 'd'
+ 1124 |         U d;
+      |           ^
+src/jv_dtoa.c:1142:3: error: use of undeclared identifier 'd'
+ 1142 |                 d0 = Exp_1 | y >> (Ebits - k);
+      |                 ^~
+src/jv_dtoa.c:1128:19: note: expanded from macro 'd0'
+ 1128 | #define d0 word0(&d)
+      |                   ^
+src/jv_dtoa.c:1144:3: error: use of undeclared identifier 'd'
+ 1144 |                 d1 = y << ((32-Ebits) + k) | w >> (Ebits - k);
+      |                 ^~
+src/jv_dtoa.c:1129:19: note: expanded from macro 'd1'
+ 1129 | #define d1 word1(&d)
+      |                   ^
+src/jv_dtoa.c:1149:3: error: use of undeclared identifier 'd'
+ 1149 |                 d0 = Exp_1 | y << k | z >> (32 - k);
+      |                 ^~
+src/jv_dtoa.c:1128:19: note: expanded from macro 'd0'
+ 1128 | #define d0 word0(&d)
+      |                   ^
+src/jv_dtoa.c:1151:3: error: use of undeclared identifier 'd'
+ 1151 |                 d1 = z << k | y >> (32 - k);
+      |                 ^~
+src/jv_dtoa.c:1129:19: note: expanded from macro 'd1'
+ 1129 | #define d1 word1(&d)
+      |                   ^
+src/jv_dtoa.c:1154:3: error: use of undeclared identifier 'd'
+ 1154 |                 d0 = Exp_1 | y;
+      |                 ^~
+src/jv_dtoa.c:1128:19: note: expanded from macro 'd0'
+ 1128 | #define d0 word0(&d)
+      |                   ^
+src/jv_dtoa.c:1155:3: error: use of undeclared identifier 'd'
+ 1155 |                 d1 = z;
+      |                 ^~
+src/jv_dtoa.c:1129:19: note: expanded from macro 'd1'
+ 1129 | #define d1 word1(&d)
+      |                   ^
+src/jv_dtoa.c:1181:15: error: use of undeclared identifier 'd'
+ 1181 |         return dval(&d);
+      |                      ^
+src/jv_dtoa.c:1124:2: warning: expression result unused [-Wunused-value]
+ 1124 |         U d;
+      |         ^
+src/jv_dtoa.c:1186:27: error: unknown type name 'U'
+ 1186 |  (struct dtoa_context* C, U *d, int *e, int *bits)
+      |                           ^
+fatal error: too many errors emitted, stopping now [-ferror-limit=]
+5 warnings and 20 errors generated.
+In file included from src/jv_dtoa_tsd.c:5:
+src/jv_dtoa_tsd.h:3:42: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+    3 | struct dtoa_context *tsd_dtoa_context_get();
+      |                                          ^
+      |                                           void
+src/jv_dtoa_tsd.c:22:26: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   22 | void jv_tsd_dtoa_ctx_fini() {
+      |                          ^
+      |                           void
+src/jv_dtoa_tsd.c:31:26: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   31 | void jv_tsd_dtoa_ctx_init() {
+      |                          ^
+      |                           void
+src/jv_dtoa_tsd.c:39:49: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   39 | inline struct dtoa_context *tsd_dtoa_context_get() {
+      |                                                 ^
+      |                                                  void
+src/jv_dtoa_tsd.c:40:17: warning: static variable 'dtoa_ctx_once' is used in an inline function with external linkage [-Wstatic-in-inline]
+   40 |   pthread_once(&dtoa_ctx_once, jv_tsd_dtoa_ctx_init); // cannot fail
+      |                 ^
+src/jv_dtoa_tsd.h:3:1: note: use 'static' to give inline function 'tsd_dtoa_context_get' internal linkage
+    3 | struct dtoa_context *tsd_dtoa_context_get();
+      | ^
+      | static 
+src/jv_dtoa_tsd.c:9:23: note: 'dtoa_ctx_once' declared here
+    9 | static pthread_once_t dtoa_ctx_once = PTHREAD_ONCE_INIT;
+      |                       ^
+src/jv_dtoa_tsd.c:40:32: warning: static function 'jv_tsd_dtoa_ctx_init' is used in an inline function with external linkage [-Wstatic-in-inline]
+   40 |   pthread_once(&dtoa_ctx_once, jv_tsd_dtoa_ctx_init); // cannot fail
+      |                                ^
+src/jv_dtoa_tsd.h:3:1: note: use 'static' to give inline function 'tsd_dtoa_context_get' internal linkage
+    3 | struct dtoa_context *tsd_dtoa_context_get();
+      | ^
+      | static 
+src/jv_dtoa_tsd.c:31:6: note: 'jv_tsd_dtoa_ctx_init' declared here
+   31 | void jv_tsd_dtoa_ctx_init() {
+      |      ^
+src/jv_dtoa_tsd.c:41:72: warning: static variable 'dtoa_ctx_key' is used in an inline function with external linkage [-Wstatic-in-inline]
+   41 |   struct dtoa_context *ctx = (struct dtoa_context*)pthread_getspecific(dtoa_ctx_key);
+      |                                                                        ^
+src/jv_dtoa_tsd.h:3:1: note: use 'static' to give inline function 'tsd_dtoa_context_get' internal linkage
+    3 | struct dtoa_context *tsd_dtoa_context_get();
+      | ^
+      | static 
+src/jv_dtoa_tsd.c:11:22: note: 'dtoa_ctx_key' declared here
+   11 | static pthread_key_t dtoa_ctx_key;
+      |                      ^
+src/jv_dtoa_tsd.c:45:29: warning: static variable 'dtoa_ctx_key' is used in an inline function with external linkage [-Wstatic-in-inline]
+   45 |     if (pthread_setspecific(dtoa_ctx_key, ctx) != 0) {
+      |                             ^
+src/jv_dtoa_tsd.h:3:1: note: use 'static' to give inline function 'tsd_dtoa_context_get' internal linkage
+    3 | struct dtoa_context *tsd_dtoa_context_get();
+      | ^
+      | static 
+src/jv_dtoa_tsd.c:11:22: note: 'dtoa_ctx_key' declared here
+   11 | static pthread_key_t dtoa_ctx_key;
+      |                      ^
+In file included from src/jv_dtoa_tsd.c:7:
+In file included from src/jv_alloc.h:5:
+src/jv.h:52:12: warning: unused function 'jv_is_valid' [-Wunused-function]
+   52 | static int jv_is_valid(jv x) { return jv_get_kind(x) != JV_KIND_INVALID; }
+      |            ^~~~~~~~~~~
+9 warnings generated.
+In file included from src/jv_print.c:14:
+src/jv_dtoa_tsd.h:3:42: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+    3 | struct dtoa_context *tsd_dtoa_context_get();
+      |                                          ^
+      |                                           void
+src/jv_print.c:70:73: warning: unused parameter 'is_tty' [-Wunused-parameter]
+   70 | static void put_buf(const char *s, int len, FILE *fout, jv *strout, int is_tty) {
+      |                                                                         ^
+In file included from src/jv_print.c:12:
+src/jv.h:52:12: warning: unused function 'jv_is_valid' [-Wunused-function]
+   52 | static int jv_is_valid(jv x) { return jv_get_kind(x) != JV_KIND_INVALID; }
+      |            ^~~~~~~~~~~
+3 warnings generated.
+In file included from src/lexer.l:4:
+In file included from src/compile.h:5:
+src/bytecode.h:49:13: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   49 |   jv (*fptr)();
+      |             ^
+      |              void
+In file included from src/lexer.l:4:
+src/compile.h:19:15: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   19 | block gen_noop();
+      |               ^
+      |                void
+src/lexer.l:165:29: warning: unused parameter 'currstate' [-Wunused-parameter]
+  165 | static int enter(int c, int currstate, yyscan_t yyscanner) {
+      |                             ^
+src/lexer.l:178:32: warning: unused parameter 'extra' [-Wunused-parameter]
+  178 | void* yyalloc(size_t sz, void* extra) {
+      |                                ^
+src/lexer.l:181:43: warning: unused parameter 'extra' [-Wunused-parameter]
+  181 | void* yyrealloc(void* p, size_t sz, void* extra) {
+      |                                           ^
+src/lexer.l:184:28: warning: unused parameter 'extra' [-Wunused-parameter]
+  184 | void yyfree(void* p, void* extra) {
+      |                            ^
+In file included from src/lexer.l:3:
+In file included from src/jv_alloc.h:5:
+src/jv.h:52:12: warning: unused function 'jv_is_valid' [-Wunused-function]
+   52 | static int jv_is_valid(jv x) { return jv_get_kind(x) != JV_KIND_INVALID; }
+      |            ^~~~~~~~~~~
+src/lexer.c:2270:16: warning: unused function 'yy_top_state' [-Wunused-function]
+ 2270 |     static int yy_top_state  (yyscan_t yyscanner)
+      |                ^~~~~~~~~~~~
+8 warnings generated.
+In file included from src/linker.c:15:
+In file included from src/jq_parser.h:4:
+In file included from src/compile.h:5:
+src/bytecode.h:49:13: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   49 |   jv (*fptr)();
+      |             ^
+      |              void
+In file included from src/linker.c:15:
+In file included from src/jq_parser.h:4:
+src/compile.h:19:15: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   19 | block gen_noop();
+      |               ^
+      |                void
+In file included from src/linker.c:20:
+src/util.h:33:68: warning: unused parameter 'is_tty' [-Wunused-parameter]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |                                                                    ^
+src/linker.c:51:44: warning: unused parameter 'jq' [-Wunused-parameter]
+   51 | static jv build_lib_search_chain(jq_state *jq, jv search_path, jv jq_origin, jv lib_origin) {
+      |                                            ^
+In file included from src/linker.c:20:
+src/util.h:33:13: warning: unused function 'priv_fwrite' [-Wunused-function]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |             ^~~~~~~~~~~
+5 warnings generated.
+In file included from src/main.c:33:
+In file included from src/compile.h:5:
+src/bytecode.h:49:13: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   49 |   jv (*fptr)();
+      |             ^
+      |              void
+In file included from src/main.c:33:
+src/compile.h:19:15: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   19 | block gen_noop();
+      |               ^
+      |                void
+In file included from src/main.c:37:
+src/util.h:33:68: warning: unused parameter 'is_tty' [-Wunused-parameter]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |                                                                    ^
+src/main.c:38:10: fatal error: 'src/version.h' file not found
+   38 | #include "src/version.h"
+      |          ^~~~~~~~~~~~~~~
+3 warnings and 1 error generated.
+In file included from src/parser.y:6:
+In file included from src/compile.h:5:
+src/bytecode.h:49:13: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   49 |   jv (*fptr)();
+      |             ^
+      |              void
+In file included from src/parser.y:6:
+src/compile.h:19:15: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+   19 | block gen_noop();
+      |               ^
+      |                void
+src/parser.y:139:35: warning: unused parameter 'answer' [-Wunused-parameter]
+  139 | void yyerror(YYLTYPE* loc, block* answer, int* errors,
+      |                                   ^
+src/parser.y:140:61: warning: unused parameter 'lexer_param_ptr' [-Wunused-parameter]
+  140 |              struct locfile* locations, struct lexer_param* lexer_param_ptr, const char *s){
+      |                                                             ^
+src/parser.c:2407:9: warning: variable 'yynerrs' set but not used [-Wunused-but-set-variable]
+ 2407 |     int yynerrs = 0;
+      |         ^
+5 warnings generated.
+In file included from src/util.c:65:
+src/util.h:33:68: warning: unused parameter 'is_tty' [-Wunused-parameter]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |                                                                    ^
+src/util.c:101:12: warning: a function declaration without a prototype is deprecated in all versions of C [-Wstrict-prototypes]
+  101 | jv get_home() {
+      |            ^
+      |             void
+src/util.c:351:42: warning: unused parameter 'jq' [-Wunused-parameter]
+  351 | jv jq_util_input_next_input_cb(jq_state *jq, void *data) {
+      |                                          ^
+In file included from src/util.c:65:
+src/util.h:33:13: warning: unused function 'priv_fwrite' [-Wunused-function]
+   33 | static void priv_fwrite(const char *s, size_t len, FILE *fout, int is_tty) {
+      |             ^~~~~~~~~~~
+4 warnings generated.
