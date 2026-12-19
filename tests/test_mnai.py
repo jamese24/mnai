@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Standalone zero-dependency test suite for mnai v0.6.0 (ISO C17 CLI + Format 1B + stdio MCP)."""
+"""Standalone zero-dependency test suite for mnai v0.6.1 (ISO C17 CLI + Format 1B + stdio MCP)."""
 
 import hashlib
 import json
@@ -129,7 +129,7 @@ def check_01_build_selftest_and_reserved(build_dir):
     assert "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" in out, out
 
     ver = run_cmd([str(mnai_bin), "--version"], cwd=build_dir)
-    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.6.0", ver.stdout
+    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.6.1", ver.stdout
 
     mt_all = run_cmd([str(mnai_bin), "mcp-tools"], cwd=build_dir)
     assert mt_all.returncode == 0, mt_all.stderr.decode()
@@ -749,7 +749,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     raw_out = res.stdout.decode("utf-8")
     assert pem_secret_marker not in raw_out and dotenv_secret not in raw_out
 
-    assert by_id[1]["result"]["serverInfo"]["version"] == "0.6.0"
+    assert by_id[1]["result"]["serverInfo"]["version"] == "0.6.1"
     assert by_id[1]["result"]["supportedVersions"] == ["2025-11-25"]
     assert len(by_id[1]["result"].get("instructions", "")) <= 400
     ro_names = [t["name"] for t in by_id[2]["result"]["tools"]]
@@ -4838,6 +4838,617 @@ def check_22_v060_unicode_casefold_and_apple_fgetpath(mnai_bin, ws):
     )
 
 
+def check_23_v061_precision_recover_i128(mnai_bin, ws):
+    def _sha256(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()
+
+    def _file_id(p: pathlib.Path):
+        if os.name == "nt":
+            import ctypes
+
+            class _FILETIME(ctypes.Structure):
+                _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+            class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("dwFileAttributes", ctypes.c_uint32),
+                    ("ftCreationTime", _FILETIME),
+                    ("ftLastAccessTime", _FILETIME),
+                    ("ftLastWriteTime", _FILETIME),
+                    ("dwVolumeSerialNumber", ctypes.c_uint32),
+                    ("nFileSizeHigh", ctypes.c_uint32),
+                    ("nFileSizeLow", ctypes.c_uint32),
+                    ("nNumberOfLinks", ctypes.c_uint32),
+                    ("nFileIndexHigh", ctypes.c_uint32),
+                    ("nFileIndexLow", ctypes.c_uint32),
+                ]
+
+            k32 = ctypes.windll.kernel32
+            k32.CreateFileW.argtypes = [
+                ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+            ]
+            k32.CreateFileW.restype = ctypes.c_void_p
+            k32.GetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION)]
+            k32.GetFileInformationByHandle.restype = ctypes.c_int
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.restype = ctypes.c_int
+
+            h = k32.CreateFileW(str(p), 0x0080, 0x7, None, 3, 0x00200000, None)
+            if not h or h == ctypes.c_void_p(-1).value:
+                raise OSError(f"CreateFileW failed for {p}")
+            try:
+                info = _BY_HANDLE_FILE_INFORMATION()
+                if not k32.GetFileInformationByHandle(h, ctypes.byref(info)):
+                    raise OSError(f"GetFileInformationByHandle failed for {p}")
+                return int(info.dwVolumeSerialNumber), (int(info.nFileIndexHigh) << 32) | int(info.nFileIndexLow)
+            finally:
+                k32.CloseHandle(h)
+        st = os.lstat(p)
+        return int(st.st_dev), int(st.st_ino)
+
+    def _stage_file(sub_ws: pathlib.Path, rel: str, content: bytes):
+        st_dir = sub_ws / ".mnai-stage"
+        before = set(os.listdir(st_dir)) if st_dir.is_dir() else set()
+        r = run_cmd([str(mnai_bin), "stage", rel, content.decode("utf-8")], cwd=sub_ws)
+        assert r.returncode == 0, (rel, r.returncode, r.stdout, r.stderr)
+        after = set(os.listdir(st_dir)) - before
+        revs = [x for x in after if x.endswith(".rev")]
+        props = [x for x in after if not x.endswith(".rev") and not x.startswith(".")]
+        assert len(revs) == 1 and len(props) == 1, (rel, after)
+        rev_leaf = revs[0]
+        sp_leaf = props[0]
+        rev_sha = _sha256((st_dir / rev_leaf).read_bytes())
+        return sp_leaf, rev_leaf, rev_sha
+
+    def _make_v2_tx(state: str, tx_id: str, receipt: str, items):
+        lines = [
+            "mnai.apply.tx.v2",
+            f"state={state}",
+            f"tx_id={tx_id}",
+            f"receipt={receipt}",
+            f"count={len(items)}",
+        ]
+        for it in items:
+            lines.append("\t".join([
+                "item",
+                it["rel"],
+                it["sp_leaf"],
+                it["rev_leaf"],
+                it["tmp_leaf"],
+                it["bak_leaf"],
+                "1" if it["before_pres"] else "0",
+                str(it["before_len"]),
+                it["before_sha"],
+                str(it["after_len"]),
+                it["after_sha"],
+                str(it["before_id1"]),
+                str(it["before_id2"]),
+                str(it["tmp_id1"]),
+                str(it["tmp_id2"]),
+                str(it["bak_id1"]),
+                str(it["bak_id2"]),
+                it["rev_sha"],
+            ]))
+        body = ("\n".join(lines) + "\n").encode("utf-8")
+        return body + f"sha256={_sha256(body)}\n".encode("utf-8")
+
+    # ── Pillar A: Secret-prefix & path-boundary precision + MCP schema budgets ──
+    ws_a = ws / "pillar_a"
+    ws_a.mkdir()
+    stripe_keys = [
+        "sk" + "_live_" + "1234567890abcdef",
+        "sk" + "_test_" + "1234567890abcdef",
+        "rk" + "_live_" + "1234567890abcdef",
+        "rk" + "_test_" + "1234567890abcdef",
+    ]
+    (ws_a / "stripe.txt").write_text("\n".join(stripe_keys) + "\n", encoding="utf-8")
+    rd_stripe = run_cmd([str(mnai_bin), "read", "stripe.txt"], cwd=ws_a)
+    assert rd_stripe.returncode == 0, rd_stripe
+    rd_stripe_out = rd_stripe.stdout.decode("utf-8")
+    assert "[REDACTED]" in rd_stripe_out, rd_stripe_out
+    for sk in stripe_keys:
+        assert sk not in rd_stripe_out, (sk, rd_stripe_out)
+    (ws_a / "clean_target.txt").write_text("clean\n", encoding="utf-8")
+    st_stripe = run_cmd([str(mnai_bin), "stage", "clean_target.txt"], cwd=ws_a, stdin_data=(stripe_keys[0] + "\n").encode("utf-8"))
+    assert st_stripe.returncode != 0, st_stripe
+
+    aws_word = "AK" + "IA"
+    aws_real = aws_word + "1234567890123456"
+    sk_dash = "sk" + "-"
+    sk_loc = sk_dash + "SK"
+    sk_real = sk_dash + "1234567890abcdef"
+    (ws_a / "boundary.txt").write_text(
+        f"standalone {aws_word} ok\nlocale {sk_loc} and {sk_dash} ok\naws={aws_real}\ntok={sk_real}\n",
+        encoding="utf-8",
+    )
+    rd_bnd = run_cmd([str(mnai_bin), "read", "boundary.txt"], cwd=ws_a)
+    assert rd_bnd.returncode == 0, rd_bnd
+    bnd_out = rd_bnd.stdout.decode("utf-8")
+    assert f"standalone {aws_word} ok" in bnd_out, bnd_out
+    assert f"locale {sk_loc} and {sk_dash} ok" in bnd_out, bnd_out
+    assert "1234567890123456" not in bnd_out and "1234567890abcdef" not in bnd_out, bnd_out
+
+    (ws_a / "locales").mkdir()
+    (ws_a / "locales" / (sk_loc + ".json")).write_text('{"locale":"sk"}\n', encoding="utf-8")
+    (ws_a / "locales" / (sk_dash + "live1234.json")).write_text('{"secret":1}\n', encoding="utf-8")
+    (ws_a / "sl_ok").mkdir()
+    (ws_a / "sl_deny").mkdir()
+    (ws_a / "sl_ok" / "slovakia.txt").write_text("bratislava\n", encoding="utf-8")
+    (ws_a / "sl_deny" / ("slov" + aws_word + ".txt")).write_text("denied\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "read", "locales/" + sk_loc + ".json"], cwd=ws_a).returncode == 0
+    assert run_cmd([str(mnai_bin), "read", "locales/" + sk_dash + "live1234.json"], cwd=ws_a).returncode != 0
+    rd_sl_ok = run_cmd([str(mnai_bin), "read", "sl_ok/slovakia.txt"], cwd=ws_a)
+    assert rd_sl_ok.returncode == 0 and "bratislava" in rd_sl_ok.stdout.decode("utf-8"), rd_sl_ok
+    assert run_cmd([str(mnai_bin), "read", "sl_deny/slov" + aws_word + ".txt"], cwd=ws_a).returncode != 0
+
+    dotenv_name = "." + "en" + "v"
+    (ws_a / ".environments").mkdir()
+    (ws_a / ".environments" / "dev.yaml").write_text("env: dev\n", encoding="utf-8")
+    (ws_a / ".environments" / dotenv_name).write_text("SECRET=1\n", encoding="utf-8")
+    rd_env = run_cmd([str(mnai_bin), "read", ".environments/dev.yaml"], cwd=ws_a)
+    assert rd_env.returncode == 0 and "env: dev" in rd_env.stdout.decode("utf-8"), rd_env
+    ls_env = run_cmd([str(mnai_bin), "list"], cwd=ws_a)
+    ls_out = ls_env.stdout.decode("utf-8")
+    assert ls_env.returncode == 0 and ".environments/dev.yaml" in ls_out, ls_out
+    assert f".environments/{dotenv_name}" not in ls_out, ls_out
+    cs_env = run_cmd([str(mnai_bin), "code-slice", ".environments/dev.yaml", "1", "1"], cwd=ws_a)
+    assert cs_env.returncode == 0 and "env: dev" in cs_env.stdout.decode("utf-8"), cs_env
+    hk_env = run_cmd(
+        [str(mnai_bin), "hook", "--claude"],
+        cwd=ws_a,
+        stdin_data=json.dumps({
+            "cwd": str(ws_a),
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(ws_a / ".environments" / "dev.yaml")},
+        }).encode("utf-8"),
+    )
+    assert hk_env.returncode == 0 and json.loads(hk_env.stdout.decode("utf-8")) == {}, hk_env
+    assert run_cmd([str(mnai_bin), "read", f".environments/{dotenv_name}"], cwd=ws_a).returncode != 0
+
+    ls_env_dir = run_cmd([str(mnai_bin), "list", ".environments"], cwd=ws_a)
+    ls_env_dir_out = ls_env_dir.stdout.decode("utf-8")
+    ls_env_entries = [e["path"] for e in json.loads(ls_env_dir_out)["entries"]]
+    assert ls_env_dir.returncode == 0 and ls_env_entries == [".environments/dev.yaml"], ls_env_dir
+    sr_env_dir = run_cmd([str(mnai_bin), "search", "env", ".environments"], cwd=ws_a)
+    assert sr_env_dir.returncode == 0 and "dev.yaml" in sr_env_dir.stdout.decode("utf-8"), sr_env_dir
+    b_payload = json.dumps({
+        "ops": [
+            {"id": "r1", "op": "read", "path": "locales/" + sk_loc + ".json"},
+            {"id": "s1", "op": "search", "pattern": aws_word},
+        ]
+    })
+    b_env = run_cmd([str(mnai_bin), "batch", "--json", b_payload], cwd=ws_a)
+    if b_env.returncode == 2:
+        b_env = run_cmd([str(mnai_bin), "batch", "--json"], cwd=ws_a, stdin_data=b_payload.encode("utf-8"))
+    assert b_env.returncode == 0, (b_env.returncode, b_env.stdout, b_env.stderr)
+    b_obj = json.loads(b_env.stdout.decode("utf-8"))
+    b_res = b_obj.get("results", [])
+    assert len(b_res) == 2 and all(r.get("status") == "ALLOW" for r in b_res), b_obj
+
+    if os.name != "nt":
+        assert run_cmd([str(mnai_bin), "read", ".environments\\prod"], cwd=ws_a).returncode != 0
+        hk_bs = run_cmd(
+            [str(mnai_bin), "hook", "--claude"],
+            cwd=ws_a,
+            stdin_data=json.dumps({
+                "cwd": str(ws_a),
+                "tool_name": "Read",
+                "tool_input": {"file_path": f"{ws_a}/.environments\\prod"},
+            }).encode("utf-8"),
+        )
+        assert hk_bs.returncode == 0 and "deny" in hk_bs.stdout.decode("utf-8").lower(), hk_bs
+
+    ws_ef = ws / "pillar_a_envfile"
+    ws_ef.mkdir()
+    (ws_ef / ".environments").write_text("not_a_dir\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "read", ".environments"], cwd=ws_ef).returncode != 0
+
+    if os.name != "nt":
+        ws_es = ws / "pillar_a_envsym"
+        ws_es.mkdir()
+        (ws_es / "real_env").mkdir()
+        (ws_es / "real_env" / "dev.yaml").write_text("env: sym\n", encoding="utf-8")
+        os.symlink(str(ws_es / "real_env"), str(ws_es / ".environments"))
+        assert run_cmd([str(mnai_bin), "read", ".environments/dev.yaml"], cwd=ws_es).returncode != 0
+
+    init_list_reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    ]
+    _, def_by, _ = send_mcp(mnai_bin, ws_a, init_list_reqs)
+    def_tools = def_by[2]["result"]["tools"]
+    assert len(def_tools) == 11, len(def_tools)
+    diag_tool = [t for t in def_tools if t["name"] == "workspace_diagnostics"][0]
+    assert "by_code,by_file,groups" in diag_tool["description"], diag_tool["description"]
+    def_schema_bytes = len(json.dumps(def_by[2], separators=(",", ":")).encode("utf-8"))
+    def_instr_bytes = len(def_by[1]["result"].get("instructions", "").encode("utf-8"))
+    assert def_schema_bytes <= 6500, def_schema_bytes
+    assert def_schema_bytes + def_instr_bytes <= 7000, def_schema_bytes + def_instr_bytes
+
+    _, cmp_by, _ = send_mcp(mnai_bin, ws_a, init_list_reqs, extra_args=["--compact-mcp"])
+    cmp_tools = cmp_by[2]["result"]["tools"]
+    assert len(cmp_tools) == 2, len(cmp_tools)
+    cmp_bytes = (
+        len(json.dumps(cmp_by[2], separators=(",", ":")).encode("utf-8"))
+        + len(cmp_by[1]["result"].get("instructions", "").encode("utf-8"))
+    )
+    assert cmp_bytes <= 3000, cmp_bytes
+
+    _, cmpro_by, _ = send_mcp(mnai_bin, ws_a, init_list_reqs, extra_args=["--compact-mcp", "--read-only"])
+    cmpro_tools = cmpro_by[2]["result"]["tools"]
+    assert len(cmpro_tools) == 1, len(cmpro_tools)
+    cmpro_bytes = (
+        len(json.dumps(cmpro_by[2], separators=(",", ":")).encode("utf-8"))
+        + len(cmpro_by[1]["result"].get("instructions", "").encode("utf-8"))
+    )
+    assert cmpro_bytes <= 2200, cmpro_bytes
+
+    # Zero MCP exposure of apply, discard, stage-status, hook, or --recover
+    for tool_set in (def_tools, cmp_tools, cmpro_tools):
+        for t in tool_set:
+            tname = t["name"].lower()
+            for forbidden_name in ("apply", "discard", "stage-status", "stage_status", "hook", "recover"):
+                assert forbidden_name not in tname, tname
+        raw_schema = json.dumps(tool_set, separators=(",", ":"))
+        assert "--recover" not in raw_schema and "stage-status" not in raw_schema and "discard" not in raw_schema
+
+    # ── Pillar B: Exact 384/128-bit SUM/AVG + CSV & aggregate alias disambiguation ──
+    ws_b = ws / "pillar_b"
+    ws_b.mkdir()
+    int64_max = (1 << 63) - 1
+    p127 = 1 << 127
+    p191m1 = (1 << 191) - 1
+
+    def _write_jsonl(name: str, vals):
+        (ws_b / name).write_text("\n".join(f'{{"v":{v}}}' for v in vals) + "\n", encoding="utf-8")
+
+    _write_jsonl("sum_zero.jsonl", [int64_max, int64_max, -int64_max, -int64_max])
+    _write_jsonl("sum_127.jsonl", [p127, -(p127 - 1)])
+    _write_jsonl("sum_191a.jsonl", [p191m1, 1, -p191m1])
+    _write_jsonl("sum_191b.jsonl", [p191m1, -p191m1, 1])
+    _write_jsonl("avg_single.jsonl", [int64_max, int64_max, int64_max, 2052])
+    _write_jsonl("avg_sr1.jsonl", [9007199254740993, 0, 0])
+    _write_jsonl("avg_sr2.jsonl", [9007199254740993, 9007199254740993, 9007199254740993])
+    _write_jsonl("sum_empty.jsonl", [10])
+    _write_jsonl("sum_float.jsonl", [1.25, 2.5])
+    _write_jsonl("sum_float_int.jsonl", [0.5, 0.5])
+
+    (ws_b / "dup.csv").write_text("x,x,x__2\n1,2,3\n", encoding="utf-8")
+    (ws_b / "empty_hdr.csv").write_text(",\n1,2\n", encoding="utf-8")
+    (ws_b / "nohdr.csv").write_text("1,2\n", encoding="utf-8")
+    (ws_b / "nohdr3.csv").write_text("a,b,c\n1,2,3\n", encoding="utf-8")
+    (ws_b / "agg.csv").write_text("k,v,sum,count\na,10,1,2\na,20,3,4\nb,5,5,6\n", encoding="utf-8")
+    (ws_b / "ambig.jsonl").write_text('{"k":"a","v":1,"count":9}\n', encoding="utf-8")
+
+    q_reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "sum_zero.jsonl", "aggregates": ["sum(v) as s"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "sum_127.jsonl", "aggregates": ["sum(v) as s"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "sum_191a.jsonl", "aggregates": ["sum(v) as s"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "sum_191b.jsonl", "aggregates": ["sum(v) as s"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "avg_single.jsonl", "aggregates": ["avg(v) as a"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "sum_empty.jsonl", "filters": [{"field": "v", "op": "gt", "value": 100}], "aggregates": ["sum(v) as s"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "sum_float.jsonl", "aggregates": ["sum(v) as s"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "dup.csv", "schema_only": True}}},
+        {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "empty_hdr.csv", "schema_only": True}}},
+        {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "aggregates": ["sum(v) as t", "avg(v) as t"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "group_by": ["k"], "aggregates": ["sum(v) as count"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "group_by": ["k"], "aggregates": ["sum(v) as key"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "aggregates": ["sum(v) as count(*)"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "group_by": ["k"], "aggregates": ["sum(sum) as s_sum", "sum(count) as s_cnt"]}}},
+        {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "group_by": ["k"], "order_by": "count desc"}}},
+        {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "group_by": ["k"], "order_by": "count desc", "count_only": True}}},
+        {"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "group_by": ["k"], "order_by": "count desc", "schema_only": True}}},
+        {"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "group_by": ["k"], "order_by": "count desc", "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "ambig.jsonl", "filters": [{"field": "v", "op": "eq", "value": 999}], "group_by": ["k"], "order_by": "count desc"}}},
+        {"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "group_by": ["k"], "aggregates": ["avg(v) as total"], "order_by": "avg(v) asc"}}},
+        {"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "agg.csv", "group_by": ["k"], "aggregates": ["count(*)"], "order_by": "count(*) desc"}}},
+        {"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "avg_sr1.jsonl", "aggregates": ["avg(v) as a"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "avg_sr2.jsonl", "aggregates": ["avg(v) as a"], "limit": 0}}},
+        {"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "sum_float_int.jsonl", "aggregates": ["sum(v) as s"], "limit": 0}}},
+    ]
+    _, q_by, _ = send_mcp(mnai_bin, ws_b, q_reqs)
+    def _q_aggs(resp):
+        p = parse_mcp_payload(resp)
+        return p.get("aggregates", p.get("aggs", {}))
+    for qid, expected in ((2, 0), (3, 1), (4, 1), (5, 1)):
+        sv = _q_aggs(q_by[qid])["s"]
+        assert type(sv) is int and sv == expected, (qid, type(sv), sv)
+    assert _q_aggs(q_by[6])["a"] == (3 * int64_max + 2052) / 4
+    assert _q_aggs(q_by[23])["a"] == 3002399751580331.0, _q_aggs(q_by[23])
+    assert _q_aggs(q_by[24])["a"] == 9007199254740992.0, _q_aggs(q_by[24])
+    assert _q_aggs(q_by[7])["s"] is None
+    f_sum = _q_aggs(q_by[8])["s"]
+    assert isinstance(f_sum, float) and f_sum == 3.75, f_sum
+    fi_raw = q_by[25]["result"]["content"][0]["text"]
+    fi_val = _q_aggs(q_by[25])["s"]
+    assert type(fi_val) is float and fi_val == 1.0 and "1.0" in fi_raw, (fi_raw, type(fi_val), fi_val)
+    assert parse_mcp_payload(q_by[9])["columns"] == ["x", "x__3", "x__2"]
+    assert parse_mcp_payload(q_by[10])["columns"] == ["col0", "col1"]
+    for abst_id in (11, 12, 13, 14, 16, 17, 18, 19, 20, 21):
+        p = parse_mcp_payload(q_by[abst_id])
+        assert p.get("status") == "abstain", (abst_id, p)
+    grp_ok = parse_mcp_payload(q_by[15])
+    assert grp_ok["status"] == "ok", grp_ok
+    g_a = [g for g in grp_ok["groups_sorted"]["k"] if g["key"] == "a"][0]
+    g_a_aggs = g_a.get("aggregates", g_a.get("aggs", g_a))
+    assert g_a_aggs["s_sum"] == 4 and g_a_aggs["s_cnt"] == 6, g_a
+    ord_ok = parse_mcp_payload(q_by[22])
+    assert ord_ok["status"] == "ok" and ord_ok["groups_sorted"]["k"][0]["key"] == "a", ord_ok
+
+    q_cli_hdr = run_cmd([str(mnai_bin), "query", "nohdr.csv", "--headers", "x,", "--schema-only"], cwd=ws_b)
+    assert q_cli_hdr.returncode == 0 and json.loads(q_cli_hdr.stdout.decode("utf-8"))["columns"] == ["x", "col1"]
+    q_cli_red = run_cmd([str(mnai_bin), "query", "nohdr.csv", "--headers", f"{aws_real},{aws_word}9876543210987654", "--schema-only"], cwd=ws_b)
+    assert q_cli_red.returncode == 0 and json.loads(q_cli_red.stdout.decode("utf-8"))["columns"] == ["[REDACTED]", "[REDACTED]__2"]
+    q_cli_red3 = run_cmd([str(mnai_bin), "query", "nohdr3.csv", "--headers", "ghp,ghp,[REDACTED]"], cwd=ws_b)
+    assert q_cli_red3.returncode == 0, q_cli_red3
+    red3_obj = json.loads(q_cli_red3.stdout.decode("utf-8"))
+    red3_cols = red3_obj.get("columns") or list(red3_obj["rows"][0].keys())
+    assert len(red3_cols) == 3 and len(set(red3_cols)) == 3 and len(red3_obj["rows"][0]) == 3, red3_obj
+    pem_text, pem_marker = make_synthetic_pem()
+    q_cli_pem = run_cmd([str(mnai_bin), "query", "nohdr.csv", "--headers", pem_text.replace("\n", ",") + "tail", "--schema-only"], cwd=ws_b)
+    assert q_cli_pem.returncode == 0 and pem_marker not in q_cli_pem.stdout.decode("utf-8"), q_cli_pem.stdout
+
+    # ── Pillar C: Crash-recoverable multi-file apply --recover ──
+    ws_c = ws / "pillar_c"
+    ws_c.mkdir()
+
+    def _setup_mid_crash(sub_name: str, state: str = "PREPARED"):
+        sub = ws_c / sub_name
+        sub.mkdir()
+        a_before, a_after = b"a_before\n", b"a_after\n"
+        b_before, b_after = b"b_before\n", b"b_after\n"
+        (sub / "a.txt").write_bytes(a_before)
+        (sub / "b.txt").write_bytes(b_before)
+        a_bid1, a_bid2 = _file_id(sub / "a.txt")
+        b_bid1, b_bid2 = _file_id(sub / "b.txt")
+        a_sp, a_rev, a_rsha = _stage_file(sub, "a.txt", a_after)
+        b_sp, b_rev, b_rsha = _stage_file(sub, "b.txt", b_after)
+        is_win = (os.name == "nt")
+        a_bak_leaf = ("b_" + ("a" * 32) + ".bak") if is_win else "-"
+        b_bak_leaf = ("b_" + ("b" * 32) + ".bak") if is_win else "-"
+        a_bk1 = a_bk2 = b_bk1 = b_bk2 = 0
+        a_tmp_leaf = ".mnai-apply-00000001-a.tmp"
+        b_tmp_leaf = ".mnai-apply-00000001-b.tmp"
+        (sub / a_tmp_leaf).write_bytes(a_after)
+        a_tid1, a_tid2 = _file_id(sub / a_tmp_leaf)
+        (sub / b_tmp_leaf).write_bytes(b_after)
+        b_tid1, b_tid2 = _file_id(sub / b_tmp_leaf)
+        if is_win:
+            bak_dir = sub / ".mnai-stage" / ".bak"
+            bak_dir.mkdir(parents=True, exist_ok=True)
+            (bak_dir / a_bak_leaf).write_bytes(b"")
+            (bak_dir / b_bak_leaf).write_bytes(b"")
+            a_bk1, a_bk2 = _file_id(bak_dir / a_bak_leaf)
+            b_bk1, b_bk2 = _file_id(bak_dir / b_bak_leaf)
+            os.replace(sub / "a.txt", bak_dir / a_bak_leaf)
+            os.replace(sub / a_tmp_leaf, sub / "a.txt")
+        else:
+            sw = sub / ".swap_a"
+            os.rename(sub / "a.txt", sw)
+            os.rename(sub / a_tmp_leaf, sub / "a.txt")
+            os.rename(sw, sub / a_tmp_leaf)
+
+        items = [
+            {
+                "rel": "a.txt", "sp_leaf": a_sp, "rev_leaf": a_rev,
+                "tmp_leaf": a_tmp_leaf, "bak_leaf": a_bak_leaf,
+                "before_pres": True, "before_len": len(a_before), "before_sha": _sha256(a_before),
+                "after_len": len(a_after), "after_sha": _sha256(a_after),
+                "before_id1": a_bid1, "before_id2": a_bid2,
+                "tmp_id1": a_tid1, "tmp_id2": a_tid2,
+                "bak_id1": a_bk1, "bak_id2": a_bk2, "rev_sha": a_rsha,
+            },
+            {
+                "rel": "b.txt", "sp_leaf": b_sp, "rev_leaf": b_rev,
+                "tmp_leaf": b_tmp_leaf, "bak_leaf": b_bak_leaf,
+                "before_pres": True, "before_len": len(b_before), "before_sha": _sha256(b_before),
+                "after_len": len(b_after), "after_sha": _sha256(b_after),
+                "before_id1": b_bid1, "before_id2": b_bid2,
+                "tmp_id1": b_tid1, "tmp_id2": b_tid2,
+                "bak_id1": b_bk1, "bak_id2": b_bk2, "rev_sha": b_rsha,
+            },
+        ]
+        tx_bytes = _make_v2_tx(state, "1" * 64, "2" * 64, items)
+        (sub / ".mnai-stage" / ".mnai-tx").write_bytes(tx_bytes)
+        return sub, items, tx_bytes
+
+    # 1) Mid-apply crash -> stage-status --json -> INSPECT -> --rollback
+    c1, c1_items, _ = _setup_mid_crash("c1_rb")
+    ss1 = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=c1)
+    assert ss1.returncode == 0, ss1
+    ar1 = json.loads(ss1.stdout.decode("utf-8"))["apply_recovery"]
+    assert ar1["valid"] is True and ar1["can_rollback"] is True and ar1["can_resume"] is True, ar1
+    t_cls = {t["path"]: t["classification"] for t in ar1["targets"]}
+    assert t_cls == {"a.txt": "after", "b.txt": "before"}, t_cls
+
+    insp1 = run_cmd([str(mnai_bin), "apply", "--recover"], cwd=c1)
+    assert insp1.returncode == 0, insp1
+    insp1_obj = json.loads(insp1.stdout.decode("utf-8"))
+    assert insp1_obj["status"] == "INSPECT" and insp1_obj["state"] == "PREPARED", insp1_obj
+    assert (c1 / "a.txt").read_bytes() == b"a_after\n" and (c1 / ".mnai-stage" / ".mnai-tx").is_file()
+
+    rb1 = run_cmd([str(mnai_bin), "apply", "--recover", "--rollback"], cwd=c1)
+    assert rb1.returncode == 0, (rb1.stdout, rb1.stderr)
+    assert (c1 / "a.txt").read_bytes() == b"a_before\n"
+    assert (c1 / "b.txt").read_bytes() == b"b_before\n"
+    assert not (c1 / ".mnai-apply-00000001-b.tmp").exists()
+    assert not (c1 / ".mnai-stage" / ".mnai-tx").exists()
+    assert (c1 / ".mnai-stage" / c1_items[0]["sp_leaf"]).is_file()
+    assert (c1 / ".mnai-stage" / c1_items[1]["sp_leaf"]).is_file()
+
+    # 2) Mid-apply crash -> --resume
+    c2, c2_items, _ = _setup_mid_crash("c2_res")
+    res2 = run_cmd([str(mnai_bin), "apply", "--recover", "--resume"], cwd=c2)
+    assert res2.returncode == 0, (res2.stdout, res2.stderr)
+    assert (c2 / "a.txt").read_bytes() == b"a_after\n"
+    assert (c2 / "b.txt").read_bytes() == b"b_after\n"
+    assert not (c2 / ".mnai-apply-00000001-b.tmp").exists()
+    assert not (c2 / ".mnai-stage" / ".mnai-tx").exists()
+    assert not (c2 / ".mnai-stage" / c2_items[0]["sp_leaf"]).exists()
+    assert not (c2 / ".mnai-stage" / c2_items[1]["sp_leaf"]).exists()
+
+    # 3) Fail-closed security matrix
+    # 3a) Independent file with same bytes on !before_pres -> conflict, NOT deleted by rollback
+    c3 = ws_c / "c3_indep"
+    c3.mkdir()
+    n_after = b"new_content\n"
+    n_sp, n_rev, n_rsha = _stage_file(c3, "new.txt", n_after)
+    n_tmp = ".mnai-apply-00000003-n.tmp"
+    (c3 / n_tmp).write_bytes(n_after)
+    nt1, nt2 = _file_id(c3 / n_tmp)
+    (c3 / "new.txt").write_bytes(n_after)
+    (c3 / n_tmp).unlink()
+    tx3 = _make_v2_tx("PREPARED", "3" * 64, "4" * 64, [{
+        "rel": "new.txt", "sp_leaf": n_sp, "rev_leaf": n_rev,
+        "tmp_leaf": n_tmp, "bak_leaf": "-",
+        "before_pres": False, "before_len": 0, "before_sha": "absent",
+        "after_len": len(n_after), "after_sha": _sha256(n_after),
+        "before_id1": 0, "before_id2": 0, "tmp_id1": nt1, "tmp_id2": nt2,
+        "bak_id1": 0, "bak_id2": 0, "rev_sha": n_rsha,
+    }])
+    (c3 / ".mnai-stage" / ".mnai-tx").write_bytes(tx3)
+    ar3 = json.loads(run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=c3).stdout.decode("utf-8"))["apply_recovery"]
+    assert ar3["targets"][0]["classification"] == "conflict", ar3
+    assert run_cmd([str(mnai_bin), "apply", "--recover", "--rollback"], cwd=c3).returncode != 0
+    assert (c3 / "new.txt").is_file() and (c3 / "new.txt").read_bytes() == n_after
+
+    # 3b) Displaced user edit in tmp_leaf -> conflict, NOT deleted by resume
+    c4, _, _ = _setup_mid_crash("c4_tmp_edit")
+    (c4 / ".mnai-apply-00000001-b.tmp").write_bytes(b"user_edit_in_tmp\n")
+    ar4 = json.loads(run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=c4).stdout.decode("utf-8"))["apply_recovery"]
+    assert {t["path"]: t["classification"] for t in ar4["targets"]}["b.txt"] == "conflict", ar4
+    assert run_cmd([str(mnai_bin), "apply", "--recover", "--resume"], cwd=c4).returncode != 0
+    assert (c4 / ".mnai-apply-00000001-b.tmp").read_bytes() == b"user_edit_in_tmp\n"
+
+    # 3c) Legacy v1 journal -> fails closed
+    c5, _, _ = _setup_mid_crash("c5_legacy_v1")
+    (c5 / ".mnai-stage" / ".mnai-tx").write_text("mnai.apply.tx.v1\nstate=PREPARED\n", encoding="utf-8")
+    ar5 = json.loads(run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=c5).stdout.decode("utf-8"))["apply_recovery"]
+    assert ar5["valid"] is False, ar5
+    assert run_cmd([str(mnai_bin), "apply", "--recover", "--rollback"], cwd=c5).returncode != 0
+    assert run_cmd([str(mnai_bin), "apply", "--recover", "--resume"], cwd=c5).returncode != 0
+    assert (c5 / "a.txt").read_bytes() == b"a_after\n"
+
+    # 3d) Tampered checksum -> fails closed
+    c6, _, tx6 = _setup_mid_crash("c6_tampered")
+    bad_last = b"0" if tx6[-2:-1] != b"0" else b"1"
+    (c6 / ".mnai-stage" / ".mnai-tx").write_bytes(tx6[:-2] + bad_last + b"\n")
+    assert run_cmd([str(mnai_bin), "apply", "--recover", "--rollback"], cwd=c6).returncode != 0
+    assert (c6 / "a.txt").read_bytes() == b"a_after\n"
+
+    # 3e) Concurrent .mnai-stage-tx -> fails closed
+    c7, _, _ = _setup_mid_crash("c7_concurrent")
+    (c7 / ".mnai-stage" / ".mnai-stage-tx").write_text("busy\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "apply", "--recover", "--rollback"], cwd=c7).returncode != 0
+    assert (c7 / "a.txt").read_bytes() == b"a_after\n"
+
+    # 3f) Third-state live edit -> fails closed
+    c8, _, _ = _setup_mid_crash("c8_third")
+    (c8 / "a.txt").write_bytes(b"third_state_edit\n")
+    assert run_cmd([str(mnai_bin), "apply", "--recover", "--rollback"], cwd=c8).returncode != 0
+    assert run_cmd([str(mnai_bin), "apply", "--recover", "--resume"], cwd=c8).returncode != 0
+    assert (c8 / "a.txt").read_bytes() == b"third_state_edit\n"
+
+    # 4) Post-seal COMMITTED journal + user post-seal edit -> rollback fails closed, resume cleans up & preserves edit
+    c9, c9_items, _ = _setup_mid_crash("c9_committed", state="COMMITTED")
+    if os.name == "nt":
+        os.replace(c9 / "b.txt", c9 / ".mnai-stage" / ".bak" / c9_items[1]["bak_leaf"])
+    os.replace(c9 / ".mnai-apply-00000001-b.tmp", c9 / "b.txt")
+    (c9 / "a.txt").write_bytes(b"user_post_seal_edit\n")
+    assert run_cmd([str(mnai_bin), "apply", "--recover", "--rollback"], cwd=c9).returncode != 0
+    assert (c9 / "a.txt").read_bytes() == b"user_post_seal_edit\n"
+    res9 = run_cmd([str(mnai_bin), "apply", "--recover", "--resume"], cwd=c9)
+    assert res9.returncode == 0, (res9.stdout, res9.stderr)
+    assert (c9 / "a.txt").read_bytes() == b"user_post_seal_edit\n"
+    assert not (c9 / ".mnai-stage" / ".mnai-tx").exists()
+    assert not (c9 / ".mnai-stage" / c9_items[0]["sp_leaf"]).exists()
+
+    # 5) apply --force denies secret live file without creating .mnai-tx; .environments/dev.yaml v2 recovers cleanly
+    c10 = ws_c / "c10_secret_force"
+    c10.mkdir()
+    (c10 / "s.txt").write_bytes(b"clean1\n")
+    _stage_file(c10, "s.txt", b"clean2\n")
+    (c10 / "s.txt").write_text(f"tok={stripe_keys[0]}\n", encoding="utf-8")
+    assert run_cmd([str(mnai_bin), "apply", "--force", "s.txt"], cwd=c10).returncode != 0
+    assert not (c10 / ".mnai-stage" / ".mnai-tx").exists()
+
+    c11 = ws_c / "c11_envdir_recover"
+    c11.mkdir()
+    (c11 / ".environments").mkdir()
+    e_before, e_after = b"env: v1\n", b"env: v2\n"
+    (c11 / ".environments" / "dev.yaml").write_bytes(e_before)
+    eb1, eb2 = _file_id(c11 / ".environments" / "dev.yaml")
+    e_sp, e_rev, e_rsha = _stage_file(c11, ".environments/dev.yaml", e_after)
+    is_win = (os.name == "nt")
+    e_bak = ("b_" + ("e" * 32) + ".bak") if is_win else "-"
+    ebk1 = ebk2 = 0
+    e_tmp = ".mnai-apply-00000011-e.tmp"
+    (c11 / ".environments" / e_tmp).write_bytes(e_after)
+    et1, et2 = _file_id(c11 / ".environments" / e_tmp)
+    if is_win:
+        bak_dir11 = c11 / ".mnai-stage" / ".bak"
+        bak_dir11.mkdir(parents=True, exist_ok=True)
+        (bak_dir11 / e_bak).write_bytes(b"")
+        ebk1, ebk2 = _file_id(bak_dir11 / e_bak)
+        os.replace(c11 / ".environments" / "dev.yaml", bak_dir11 / e_bak)
+        os.replace(c11 / ".environments" / e_tmp, c11 / ".environments" / "dev.yaml")
+    else:
+        sw = c11 / ".environments" / ".swap_e"
+        os.rename(c11 / ".environments" / "dev.yaml", sw)
+        os.rename(c11 / ".environments" / e_tmp, c11 / ".environments" / "dev.yaml")
+        os.rename(sw, c11 / ".environments" / e_tmp)
+    tx11 = _make_v2_tx("PREPARED", "e" * 64, "f" * 64, [{
+        "rel": ".environments/dev.yaml", "sp_leaf": e_sp, "rev_leaf": e_rev,
+        "tmp_leaf": e_tmp, "bak_leaf": e_bak,
+        "before_pres": True, "before_len": len(e_before), "before_sha": _sha256(e_before),
+        "after_len": len(e_after), "after_sha": _sha256(e_after),
+        "before_id1": eb1, "before_id2": eb2, "tmp_id1": et1, "tmp_id2": et2,
+        "bak_id1": ebk1, "bak_id2": ebk2, "rev_sha": e_rsha,
+    }])
+    (c11 / ".mnai-stage" / ".mnai-tx").write_bytes(tx11)
+    rb11 = run_cmd([str(mnai_bin), "apply", "--recover", "--rollback"], cwd=c11)
+    assert rb11.returncode == 0 and (c11 / ".environments" / "dev.yaml").read_bytes() == e_before, rb11
+
+    if os.name != "nt":
+        c12, _, _ = _setup_mid_crash("c12_ro_resume")
+        b12 = c12 / "b.txt"
+        t12 = c12 / ".mnai-apply-00000001-b.tmp"
+        os.chmod(b12, 0o444)
+        os.chmod(t12, 0o444)
+        try:
+            res12 = run_cmd([str(mnai_bin), "apply", "--recover", "--resume"], cwd=c12)
+            assert res12.returncode == 0, (res12.stdout, res12.stderr)
+            assert (c12 / "a.txt").read_bytes() == b"a_after\n"
+            assert b12.read_bytes() == b"b_after\n"
+            assert not (c12 / ".mnai-stage" / ".mnai-tx").exists()
+        finally:
+            if b12.exists():
+                os.chmod(b12, 0o644)
+            if t12.exists():
+                os.chmod(t12, 0o644)
+
+    # 6) Invalid --recover CLI flag combos return rc == 2
+    bad_combos = [
+        ["apply", "--rollback"],
+        ["apply", "--resume"],
+        ["apply", "--recover", "--rollback", "--resume"],
+        ["apply", "--recover", "--all"],
+        ["apply", "--recover", "--dry-run"],
+        ["apply", "--recover", "--force"],
+        ["apply", "--recover", "a.txt"],
+    ]
+    for combo in bad_combos:
+        r_bad = run_cmd([str(mnai_bin)] + combo, cwd=c1)
+        assert r_bad.returncode == 2, (combo, r_bad.returncode, r_bad.stderr)
+
+    return (
+        f"stripe=4 schema_bytes={def_schema_bytes}/{cmp_bytes}/{cmpro_bytes} "
+        f"i128_aggs=7 aliases=10 recover_matrix=11 bad_cli={len(bad_combos)}"
+    )
+
+
 def main():
     t_start = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="mt-") as tmp:
@@ -4872,6 +5483,7 @@ def main():
             ("20_v050_c17_fix_round2_closures", check_20_v050_c17_fix_round2_closures),
             ("21_v060_batch_compound_stage_and_compact_mcp", check_21_v060_batch_compound_stage_and_compact_mcp),
             ("22_v060_unicode_casefold_and_apple_fgetpath", check_22_v060_unicode_casefold_and_apple_fgetpath),
+            ("23_v061_precision_recover_i128", check_23_v061_precision_recover_i128),
         ]
         for idx, (name, fn) in enumerate(cases, start=2):
             ws = root / f"w{idx:02d}"

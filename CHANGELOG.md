@@ -6,6 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.6.1] - 2026-12-19
+
+### Security
+
+- **Secret-Boundary & Redaction Precision:**
+  - Added Stripe key prefixes (`sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`) across screening and redaction.
+  - Narrowed false positives with boundary-safe exceptions for standalone `AKIA`/`sk-`/`sk-XX`, `locales/sk-SK.json`, and handle-verified real `.environments/` directories while preserving strict denial of symlinks, regular files named `.environments`, dotenv files, and `slovAKIA.txt`.
+  - Suppressed raw `live_sha256` on hardlinked targets in `stage-status`.
+  - Denied secret live files even under `apply --force`.
+
+### Added
+
+- **Crash-Recoverable Multi-File `apply` (`INCOMPLETE_APPLY_TX`):**
+  - Upgraded `.mnai-stage/.mnai-tx` to versioned, SHA-256-checksummed `mnai.apply.tx.v2` recording file/artifact identities and exact revision hashes.
+  - Added per-target `apply_recovery` classification (`before` / `after` / `conflict` / `ambiguous`) to `stage-status --json`.
+  - Added CLI-only `mnai apply --recover` (read-only inspect by default) and explicit `--rollback` / `--resume` with pre-mutation direction persistence, zero-TOCTOU swap/quarantine verification, terminal `COMMITTED`/`ROLLED_BACK` seals preserving post-seal edits on cleanup retry, and fail-closed rejection of legacy v1 journals, tampered journals, concurrent stage transactions, and conflicts.
+- **Exact Wide-Integer `SUM()` & CSV/Aggregate Alias Disambiguation:**
+  - Replaced 64-bit integer sum fallback with portable unsigned-limb C17 exact integer accumulation (zero `__int128`, zero `-lm`, permutation-independent across all parseable integer tokens, exact canonical decimal JSON output across `[-2^127, 2^127-1]`, and single-rounding IEEE-754 `AVG`).
+  - Added deterministic post-redaction CSV duplicate-header disambiguation (`x,x,x__2` -> `x,x__3,x__2`).
+  - Enforced strict aggregate alias uniqueness and unambiguous `order_by` resolution.
+
+### Changed
+
+- **MCP Diagnostics Wording & Test/Benchmark Coverage:**
+  - Clarified `workspace_diagnostics` description (`by_code,by_file,groups`) while preserving `v0.6.0` schema byte caps.
+  - Expanded `tests/test_mnai.py` to `23/23` checks and Tier 1 benchmarks to `B1`–`B10`.
+
+---
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

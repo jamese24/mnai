@@ -1531,8 +1531,314 @@ def bench_b9(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
     }
 
 
+def _file_id(p: Path) -> tuple[int, int]:
+    if os.name == "nt":
+        import ctypes
+
+        class _FILETIME(ctypes.Structure):
+            _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+
+        class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("dwFileAttributes", ctypes.c_uint32),
+                ("ftCreationTime", _FILETIME),
+                ("ftLastAccessTime", _FILETIME),
+                ("ftLastWriteTime", _FILETIME),
+                ("dwVolumeSerialNumber", ctypes.c_uint32),
+                ("nFileSizeHigh", ctypes.c_uint32),
+                ("nFileSizeLow", ctypes.c_uint32),
+                ("nNumberOfLinks", ctypes.c_uint32),
+                ("nFileIndexHigh", ctypes.c_uint32),
+                ("nFileIndexLow", ctypes.c_uint32),
+            ]
+
+        k32 = ctypes.windll.kernel32
+        k32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        k32.CreateFileW.restype = ctypes.c_void_p
+        k32.GetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION)]
+        k32.GetFileInformationByHandle.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
+
+        h = k32.CreateFileW(str(p), 0x0080, 0x7, None, 3, 0x00200000, None)
+        if not h or h == ctypes.c_void_p(-1).value:
+            raise OSError(f"CreateFileW failed for {p}")
+        try:
+            info = _BY_HANDLE_FILE_INFORMATION()
+            if not k32.GetFileInformationByHandle(h, ctypes.byref(info)):
+                raise OSError(f"GetFileInformationByHandle failed for {p}")
+            return int(info.dwVolumeSerialNumber), (int(info.nFileIndexHigh) << 32) | int(info.nFileIndexLow)
+        finally:
+            k32.CloseHandle(h)
+    st = os.lstat(p)
+    return int(st.st_dev), int(st.st_ino)
+
+
+def _build_v2_apply_fixture(mnai: Path, ws: Path, tx_tag: str) -> None:
+    """Create a deterministic mid-apply v2 journal fixture (a.txt applied, b.txt pending)."""
+    ws.mkdir(parents=True, exist_ok=True)
+    a_before = b"alpha_before_v0\n"
+    a_after = b"alpha_after_v1\n"
+    b_before = b"beta_before_v0\n"
+    b_after = b"beta_after_v1\n"
+    (ws / "a.txt").write_bytes(a_before)
+    (ws / "b.txt").write_bytes(b_before)
+
+    subprocess.run([str(mnai), "stage", "a.txt", a_after.decode("utf-8")], cwd=str(ws), capture_output=True, check=True)
+    subprocess.run([str(mnai), "stage", "b.txt", b_after.decode("utf-8")], cwd=str(ws), capture_output=True, check=True)
+    st_obj = json.loads(
+        subprocess.run([str(mnai), "stage-status", "--json"], cwd=str(ws), capture_output=True, text=True, check=True).stdout
+    )
+    receipt = st_obj["stage_receipt"]
+
+    stg = ws / ".mnai-stage"
+    is_win = (os.name == "nt")
+    bak_dir = stg / ".bak"
+    if is_win:
+        bak_dir.mkdir(exist_ok=True)
+
+    rows = []
+    for idx, (rel, bef, aft, applied) in enumerate((
+        ("a.txt", a_before, a_after, True),
+        ("b.txt", b_before, b_after, False),
+    )):
+        bef_sha = sha256_bytes(bef)
+        aft_sha = sha256_bytes(aft)
+        rel_sha = sha256_bytes(rel.encode("utf-8"))
+        sp_leaf = f"s_{rel}.stg"
+        rev_leaf = f"r_{rel_sha}_{aft_sha}.rev"
+        rev_sha = sha256_bytes((stg / rev_leaf).read_bytes())
+        tmp_leaf = f".mnai-apply-{tx_tag}-{idx}.tmp"
+        bak_leaf = f"b_{rel_sha[:32]}.bak" if is_win else "-"
+
+        bef_id1, bef_id2 = _file_id(ws / rel)
+        tmp_path = ws / tmp_leaf
+        tmp_path.write_bytes(aft)
+        tmp_id1, tmp_id2 = _file_id(tmp_path)
+        bak_id1, bak_id2 = 0, 0
+        if is_win:
+            bak_path = bak_dir / bak_leaf
+            bak_path.write_bytes(b"")
+            bak_id1, bak_id2 = _file_id(bak_path)
+            if applied:
+                os.replace(ws / rel, bak_path)
+                os.replace(tmp_path, ws / rel)
+        elif applied:
+            sw = ws / f".swap_{idx}"
+            os.rename(ws / rel, sw)
+            os.rename(tmp_path, ws / rel)
+            os.rename(sw, tmp_path)
+
+        rows.append("\t".join([
+            "item", rel, sp_leaf, rev_leaf, tmp_leaf, bak_leaf,
+            "1", str(len(bef)), bef_sha, str(len(aft)), aft_sha,
+            str(bef_id1), str(bef_id2),
+            str(tmp_id1), str(tmp_id2),
+            str(bak_id1), str(bak_id2),
+            rev_sha,
+        ]))
+
+    tx_id = sha256_bytes(f"bench_b10_tx_{tx_tag}_{receipt}".encode("utf-8"))
+    body = (
+        "mnai.apply.tx.v2\n"
+        "state=PREPARED\n"
+        f"tx_id={tx_id}\n"
+        f"receipt={receipt}\n"
+        f"count={len(rows)}\n"
+        + "\n".join(rows)
+        + "\n"
+    ).encode("utf-8")
+    trailer = f"sha256={sha256_bytes(body)}\n".encode("utf-8")
+    (stg / ".mnai-tx").write_bytes(body + trailer)
+
+
+def bench_b10(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    """B10: v0.6.1 precision boundaries, exact i128/i192 query + CSV disambiguation, v2 apply recovery, and MCP schema budget."""
+    ver = parse_mnai_semver(mnai)
+    if ver < (0, 6, 1):
+        return {
+            "skipped": True,
+            "reason": f"requires mnai >= 0.6.1 (detected {ver[0]}.{ver[1]}.{ver[2]})",
+        }
+
+    n_run = min(iters, 30)
+    ws = base_ws / "b10_v061"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # 1. Precision boundary scorecard
+    pb_ws = ws / "precision_ok"
+    (pb_ws / "locales").mkdir(parents=True, exist_ok=True)
+    env_dir_name = "." + "environments"
+    (pb_ws / env_dir_name).mkdir(parents=True, exist_ok=True)
+
+    stripe_tok = "sk" + "_live_" + "1234567890abcdefghijklmn"
+    (pb_ws / "payments.txt").write_text(f"gateway_key={stripe_tok}\nmode=prod\n", encoding="utf-8")
+    (pb_ws / "locales" / "sk-SK.json").write_text('{"locale":"Slovak","greeting":"Ahoj"}\n', encoding="utf-8")
+    (pb_ws / env_dir_name / "dev.yaml").write_text("env: dev\nreplicas: 2\n", encoding="utf-8")
+    (pb_ws / "slovakia.txt").write_text("bratislava\n", encoding="utf-8")
+
+    p_stripe = subprocess.run([str(mnai), "read", "payments.txt"], cwd=str(pb_ws), capture_output=True, text=True, check=True)
+    stripe_obj = json.loads(p_stripe.stdout)
+    assert stripe_obj["redacted"] is True and stripe_tok not in p_stripe.stdout
+
+    sk_st, sk_out, _ = timed_run([str(mnai), "read", "locales/sk-SK.json"], pb_ws, n_run, warmup)
+    sk_obj = json.loads(sk_out.decode("utf-8"))
+    assert sk_obj["redacted"] is False and "Ahoj" in sk_obj["content"]
+
+    env_rel = env_dir_name + "/dev.yaml"
+    env_st, env_out, _ = timed_run([str(mnai), "read", env_rel], pb_ws, n_run, warmup)
+    env_obj = json.loads(env_out.decode("utf-8"))
+    assert env_obj["redacted"] is False and "replicas: 2" in env_obj["content"]
+
+    p_sl_ok = subprocess.run([str(mnai), "read", "slovakia.txt"], cwd=str(pb_ws), capture_output=True, text=True, check=True)
+    assert "bratislava" in json.loads(p_sl_ok.stdout)["content"]
+
+    # Separate workspace for exact-case slovAKIA.txt deny (safe on case-insensitive APFS) + .environments symlink deny
+    pb_deny_ws = ws / "precision_deny"
+    pb_deny_ws.mkdir(parents=True, exist_ok=True)
+    akia_name = "slov" + "AKIA" + ".txt"
+    (pb_deny_ws / akia_name).write_text("top=secret_akia_marker\n", encoding="utf-8")
+    p_sl_deny = subprocess.run([str(mnai), "read", akia_name], cwd=str(pb_deny_ws), capture_output=True, text=True, check=False)
+    assert p_sl_deny.returncode == 2 and p_sl_deny.stderr.strip() == "DENY"
+
+    sym_target = pb_deny_ws / "real_envs"
+    sym_target.mkdir(exist_ok=True)
+    (sym_target / "dev.yaml").write_text("env: symlinked\n", encoding="utf-8")
+    env_sym_denied = False
+    try:
+        os.symlink("real_envs", pb_deny_ws / env_dir_name)
+        p_sym = subprocess.run([str(mnai), "read", env_rel], cwd=str(pb_deny_ws), capture_output=True, text=True, check=False)
+        assert p_sym.returncode == 2 and p_sym.stderr.strip() == "DENY"
+        env_sym_denied = True
+    except OSError:
+        env_sym_denied = False
+
+    # 2. Exact i128/i192 query sum(v) + deterministic CSV duplicate-header disambiguation
+    q_ws = ws / "query_i128"
+    q_ws.mkdir(parents=True, exist_ok=True)
+    v127 = 1 << 127
+    v63 = (1 << 63) - 1
+    (q_ws / "wide_128.jsonl").write_text(
+        f'{{"v":{v127}}}\n{{"v":{-(v127 - 1)}}}\n', encoding="utf-8"
+    )
+    (q_ws / "wide_63.jsonl").write_text(
+        f'{{"v":{v63}}}\n{{"v":{v63}}}\n{{"v":{-v63}}}\n{{"v":{-v63}}}\n', encoding="utf-8"
+    )
+    (q_ws / "dup_hdr.csv").write_text("x,x,x__2\n1,2,3\n4,5,6\n", encoding="utf-8")
+
+    q128_st, q128_out, _ = timed_run([str(mnai), "query", "wide_128.jsonl", "--agg", "sum(v)"], q_ws, n_run, warmup)
+    q128_obj = json.loads(q128_out.decode("utf-8"))
+    sum128 = q128_obj.get("aggregates", {}).get("sum(v)")
+    assert type(sum128) is int and sum128 == 1, q128_obj
+
+    q63_st, q63_out, _ = timed_run([str(mnai), "query", "wide_63.jsonl", "--agg", "sum(v)"], q_ws, n_run, warmup)
+    q63_obj = json.loads(q63_out.decode("utf-8"))
+    sum63 = q63_obj.get("aggregates", {}).get("sum(v)")
+    assert type(sum63) is int and sum63 == 0, q63_obj
+
+    qcsv_st, qcsv_out, _ = timed_run([str(mnai), "query", "dup_hdr.csv", "--schema-only"], q_ws, n_run, warmup)
+    qcsv_obj = json.loads(qcsv_out.decode("utf-8"))
+    csv_cols = qcsv_obj.get("columns") or qcsv_obj.get("headers") or []
+    assert csv_cols == ["x", "x__3", "x__2"], qcsv_obj
+
+    # 3. apply --recover v2 (inspect timing + resume & rollback verification)
+    rec_insp_ws = ws / "recover_inspect"
+    _build_v2_apply_fixture(mnai, rec_insp_ws, "insp")
+    ss_st, ss_out, _ = timed_run([str(mnai), "stage-status", "--json"], rec_insp_ws, n_run, warmup)
+    ss_obj = json.loads(ss_out.decode("utf-8"))
+    assert ss_obj.get("apply_recovery", {}).get("valid") is True, ss_obj
+
+    ri_st, ri_out, _ = timed_run([str(mnai), "apply", "--recover"], rec_insp_ws, n_run, warmup)
+    ri_obj = json.loads(ri_out.decode("utf-8"))
+    assert ri_obj.get("status") == "INSPECT" and (rec_insp_ws / ".mnai-stage" / ".mnai-tx").is_file(), ri_obj
+
+    rec_res_ws = ws / "recover_resume"
+    _build_v2_apply_fixture(mnai, rec_res_ws, "resm")
+    p_res = subprocess.run([str(mnai), "apply", "--recover", "--resume"], cwd=str(rec_res_ws), capture_output=True, text=True, check=True)
+    assert (rec_res_ws / "a.txt").read_text(encoding="utf-8") == "alpha_after_v1\n"
+    assert (rec_res_ws / "b.txt").read_text(encoding="utf-8") == "beta_after_v1\n"
+    assert not (rec_res_ws / ".mnai-stage" / ".mnai-tx").exists(), p_res.stdout
+
+    rec_rb_ws = ws / "recover_rollback"
+    _build_v2_apply_fixture(mnai, rec_rb_ws, "roll")
+    p_rb = subprocess.run([str(mnai), "apply", "--recover", "--rollback"], cwd=str(rec_rb_ws), capture_output=True, text=True, check=True)
+    assert (rec_rb_ws / "a.txt").read_text(encoding="utf-8") == "alpha_before_v0\n"
+    assert (rec_rb_ws / "b.txt").read_text(encoding="utf-8") == "beta_before_v0\n"
+    assert not (rec_rb_ws / ".mnai-stage" / ".mnai-tx").exists(), p_rb.stdout
+
+    # 4. MCP schema budget v0.6.1 + updated workspace_diagnostics description
+    mcp_ws = ws / "mcp_budget"
+    mcp_ws.mkdir(parents=True, exist_ok=True)
+    surfaces = {}
+    diag_desc = ""
+    for label, flags in (
+        ("default_11", ["--allow-stage"]),
+        ("compact_2", ["--allow-stage", "--compact-mcp"]),
+        ("compact_ro_1", ["--read-only", "--compact-mcp"]),
+    ):
+        proc = subprocess.Popen(
+            [str(mnai), "mcp-serve", "--workspace", str(mcp_ws), *flags],
+            cwd=str(mcp_ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            r_init, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+            r_list, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+            tools = r_list["result"]["tools"]
+            if label == "default_11":
+                for t in tools:
+                    if t.get("name") == "workspace_diagnostics":
+                        diag_desc = t.get("description", "")
+            tl_line_bytes = len(json.dumps(r_list, separators=(",", ":")).encode("utf-8"))
+            instr_bytes = len(r_init["result"].get("instructions", "").encode("utf-8"))
+            surfaces[label] = {
+                "tool_count": len(tools),
+                "tools_list_envelope_bytes": tl_line_bytes,
+                "instructions_bytes": instr_bytes,
+                "combined_bytes": tl_line_bytes + instr_bytes,
+            }
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            proc.wait(timeout=10)
+
+    assert surfaces["default_11"]["tool_count"] == 11
+    assert surfaces["default_11"]["tools_list_envelope_bytes"] <= 6500, surfaces["default_11"]
+    assert surfaces["default_11"]["combined_bytes"] <= 7000, surfaces["default_11"]
+    assert surfaces["compact_2"]["combined_bytes"] <= 3000, surfaces["compact_2"]
+    assert surfaces["compact_ro_1"]["combined_bytes"] <= 2200, surfaces["compact_ro_1"]
+    assert "by_code,by_file,groups" in diag_desc, diag_desc
+
+    return {
+        "precision_boundary_scorecard": {
+            "stripe_key_redacted": True,
+            "locales_sk_sk_allow": sk_st,
+            "environments_real_dir_allow": env_st,
+            "environments_symlink_denied": env_sym_denied,
+            "slovakia_exact_case_deny_vs_lower_allow": True,
+        },
+        "query_i128_exact_and_csv_disambig": {
+            "sum_i128_exact_1": {**q128_st, "value": str(sum128)},
+            "sum_i63_cancel_0": {**q63_st, "value": str(sum63)},
+            "csv_dup_header_disambig": {**qcsv_st, "columns": csv_cols},
+        },
+        "apply_recover_v2": {
+            "stage_status_json": ss_st,
+            "apply_recover_inspect": ri_st,
+            "resume_verified": True,
+            "rollback_verified": True,
+        },
+        "mcp_schema_budget_v061": {
+            "surfaces": surfaces,
+            "workspace_diagnostics_desc_verified": True,
+        },
+    }
+
+
 def main():
-    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B9)")
+    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B10)")
     ap.add_argument("--bin", required=True, help="Path to compiled mnai binary")
     ap.add_argument("--iterations", type=int, default=50, help="Timed iterations per group (default: 50)")
     ap.add_argument("--warmup", type=int, default=3, help="Warmup iterations (default: 3)")
@@ -1578,6 +1884,7 @@ def main():
             ("B7_security_scorecard", lambda: bench_b7(mnai, ws)),
             ("B8_v050_capabilities", lambda: bench_b8(mnai, ws, args.iterations, args.warmup)),
             ("B9_v060_batch_pipeline", lambda: bench_b9(mnai, ws, args.iterations, args.warmup)),
+            ("B10_v061_precision_recover_i128", lambda: bench_b10(mnai, ws, args.iterations, args.warmup)),
         ]
         wanted = None if args.groups.strip().lower() == "all" else {g.strip() for g in args.groups.split(",") if g.strip()}
         for gid, fn in all_groups:
