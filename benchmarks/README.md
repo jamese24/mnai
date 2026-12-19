@@ -1,6 +1,6 @@
 # `mnai` Benchmarks
 
-This directory contains the reproducible **Tier 1 deterministic benchmark suite** (`run_bench.py`, groups `B1`–`B9`), privacy-scrubbed host hardware/OS/compiler collector (`host_env.py`), and recorded reference JSON results (**`v0.6.0`** plus the immutable **`v0.5.0`**, **`v0.4.0`**, and **`v0.3.0`** archives).
+This directory contains the reproducible **Tier 1 deterministic benchmark suite** (`run_bench.py`, groups `B1`–`B10`), privacy-scrubbed host hardware/OS/compiler collector (`host_env.py`), and recorded reference JSON results (**`v0.6.0`** plus the immutable **`v0.5.0`**, **`v0.4.0`**, and **`v0.3.0`** archives).
 
 ## Quick Reproduction (Zero Dependencies, Offline)
 
@@ -10,7 +10,7 @@ This directory contains the reproducible **Tier 1 deterministic benchmark suite*
 # 1. Build mnai from the repository root (or use a verified release binary)
 make
 
-# 2. Run all 9 benchmark groups (B1-B9), 50 timed iterations per group
+# 2. Run all 10 benchmark groups (B1-B10), 50 timed iterations per group
 python3 benchmarks/run_bench.py \
   --bin ./mnai \
   --iterations 50 \
@@ -29,7 +29,7 @@ python3 benchmarks/run_bench.py \
 
 ---
 
-## Benchmark Groups (`B1`–`B9`)
+## Benchmark Groups (`B1`–`B10`)
 
 | Group | Focus | What It Measures |
 | :--- | :--- | :--- |
@@ -42,6 +42,7 @@ python3 benchmarks/run_bench.py \
 | **`B7`** | **Security & Fail-Closed Scorecard** | Deterministic pass/fail verification: 20/20 canonical secret test paths (19-pattern denylist) blocked on `read` and excluded from `list`, inline PEM/token redaction (`0` leaked bytes), escaped Unicode `\u0067hp_` MCP probe blocked (`-32001`), closed-oracle `query --count-only` probe (`0` matches on redacted column), path traversal, symlink escape, stale search cursor, post-stage stale revision, and pre-stage `--expected-base-sha256` drift rejection. |
 | **`B8`** | **`v0.5.0` Capabilities & Hook Latency** | MCP schema budget check (`tools/list <= 6,500 B`, combined `<= 7,000 B`), brace-glob + Thompson NFA regex search + `(a+)+b` 5,000-byte ReDoS linear-time immunity, `list --summary-only`, plain-text `compiler-text-v1` diagnostics (`error:` + `fatal error:` + `warning:`) with ANSI stripping + redaction, `query` v2 SQL aggregates + top-K `order_by` over 5,000 rows, 4-file atomic MCP `workspace_stage_edit(files[])` staging RPC timing (with CLI `apply --receipt` verified once after timing), and cold `mnai hook --claude` / `--agy` (`--guard-only` allow, secret-file deny, Bash secret-command deny, and `--reroute` deny) latency. |
 | **`B9`** | **`v0.6.0` Batch Pipeline, Compound Stage & Compact MCP** | 4-mode MCP schema surface byte budgets (`default_11`, `readonly_9`, `compact_2`, `compact_ro_1`) and compact reduction %; heterogeneous 3-op `workspace_batch` (`1` call vs `3` sequential); 4-op `$ref` pipeline (`reads_from`/`paths_from`) + mixed-secret zero-oracle & all-secret hard-deny checks; cold CLI `mnai batch` (`3` ops); compound 4-file `workspace_stage_edit(files[], include_diff, checkpoint)` staging RPC timing (with CLI `apply --receipt` verified once after timing); and cold `mnai hook --claude`/`--agy --reroute --compact-mcp` latency. |
+| **`B10`** | **`v0.6.1` Precision, Exact `i128` Query, `apply --recover` & MCP Parity** | `B10_v061_precision_recover_i128`: `v0.6.1` precision boundaries, wide-integer exact `SUM`/CSV disambiguation, crash-recoverable `apply --recover` v2 (`inspect`, `--resume`, `--rollback`), and MCP schema budget parity (`default_11`, `compact_2`, `compact_ro_1`). |
 
 ---
 
