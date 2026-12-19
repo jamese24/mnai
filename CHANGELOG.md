@@ -6,6 +6,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.7.0] - 2026-12-19
+
+### Added
+
+- **`workspace_diagnostics` v3 (`summary_only`, `group_by`, `min_count`):**
+  - Added `--summary-only` / `summary_only` (omits per-group entries while retaining `by_code`, `by_file`, counts, and `unique_groups`/`filtered_out_groups`), `--group-by code|file|location` / `group_by`, and `--min-count N` / `min_count` filtering across CLI, MCP, and `workspace_batch`.
+  - Unified MCP, batch, and CLI argument validation with repairable `-32602` / `ERR_ARGS` responses.
+  - Preserved `diag_files` `$ref` capture in `workspace_batch` under `summary_only=true` + `min_count`, piping only qualifying files into downstream `read`/`guard_scan` steps.
+- **`workspace_query` R-7 Percentiles & Grouped `having`:**
+  - Added percentile aggregates (`median(field)` and `p1(field)`..`p99(field)`) using R-7 linear interpolation (exact for integer/exact-integer endpoints; IEEE-754 double interpolation otherwise), finite nonzero subnormal support, shared per-field sorted sample populations, and a bounded `1,048,576`-sample per-aggregate cap.
+  - Added grouped `having` filters (`--having F:OP:V` / `having[]`, up to 4 conditions) with exact 128-bit `SUM` and wide integer-vs-double comparisons, omitting pre-filter `histograms` and `rows` so `groups_sorted` reflects post-`having` state consistently.
+- **Tier 1 & Tier 2 Verification Expansion:**
+  - Expanded `tests/test_mnai.py` to `24/24` checks (`check_24`) and Tier 1 benchmarks to `B1`–`B11` (`B11_v070_diag_v3_percentiles_having`).
+  - Extended Tier 2 live benchmarks with lean shell controls (`A_lean_shell`, `A_lean_shell_guarded`), edit lean controls on `S4`/`S5`, warm-prefix multi-turn sessions (`S7_MT1`/`S7_MT2`), and the sibling held-out neutral suite `benchmarks/live/s7_heldout.py` (`X3`/`X5`/`X6`), leaving `s6_neutral.py` and all immutable `v0.3.0`–`v0.6.0` archives untouched.
+
+### Changed
+
+- **Query & Diagnostics Input-Handling Precision:**
+  - Finite nonzero subnormal floats are now accepted in query numeric parsing; empty `in: []` filter/having arrays match nothing instead of empty strings; `workspace_diagnostics` requires strictly one of `path` or `source`; and invalid `glob`/`expected_sha256` inputs return repairable `-32602` / `ERR_ARGS` errors.
+- **MCP Schema Budget Rebalance:**
+  - Rebalanced MCP schema budgets to accommodate `diagnostics` v3, `having`, and `aggregates` object-form (`oneOf: string | object`) schema advertising while preserving strict caps: `default_11 <= 6,600 B` (including 61-char string JSON-RPC IDs), combined (`tools/list` + `initialize.instructions`) `<= 7,000 B`, `compact_2 <= 3,000 B`, and `compact_ro_1 <= 2,200 B`.
+
+---
+
 ## [0.6.1] - 2026-12-19
 
 ### Security

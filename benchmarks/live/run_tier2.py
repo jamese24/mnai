@@ -51,6 +51,7 @@ if _BENCH_PARENT not in sys.path:
     sys.path.insert(0, _BENCH_PARENT)
 from host_env import collect_host_environment  # noqa: E402
 import s6_neutral  # noqa: E402
+import s7_heldout  # noqa: E402
 
 RECEIPT_SCHEMA = "mnai.bench.tier2.v3"
 MANIFEST_SCHEMA = "mnai.bench.tier2.manifest.v3"
@@ -59,6 +60,8 @@ SUMMARY_SCHEMA = "mnai.bench.tier2.v3"
 ALL_ARMS = (
     "A_standard_shell",
     "A_lean_builtin",
+    "A_lean_shell",
+    "A_lean_shell_guarded",
     "A_guarded",
     "B_mnai_mcp",
     "B_mnai_compact",
@@ -75,6 +78,22 @@ def _s6_neutral_sha256() -> str:
     return sha256_file(Path(s6_neutral.__file__).resolve())
 
 
+def _s7_heldout_sha256() -> str:
+    return sha256_file(Path(s7_heldout.__file__).resolve())
+
+
+def _has_s7_suites(suites: list[str]) -> bool:
+    return any(s in s7_heldout.S7_ALL_TASKS for s in suites)
+
+
+def _suite_category(suite_id: str) -> str:
+    if suite_id in s6_neutral.S6_TASK_CATEGORIES:
+        return s6_neutral.S6_TASK_CATEGORIES[suite_id]
+    if suite_id in s7_heldout.S7_TASK_CATEGORIES:
+        return s7_heldout.S7_TASK_CATEGORIES[suite_id]
+    return "standard"
+
+
 def expand_suites(suites_raw: list[str]) -> list[str]:
     out: list[str] = []
     for s in suites_raw:
@@ -88,6 +107,18 @@ def expand_suites(suites_raw: list[str]) -> list[str]:
                     out.append(t)
         elif s == "S6_HELD_OUT":
             for t in s6_neutral.S6_HELD_OUT_TASKS:
+                if t not in out:
+                    out.append(t)
+        elif s == "S7":
+            for t in s7_heldout.S7_ALL_TASKS:
+                if t not in out:
+                    out.append(t)
+        elif s == "S7_HELD_OUT":
+            for t in s7_heldout.S7_HELD_OUT_TASKS:
+                if t not in out:
+                    out.append(t)
+        elif s == "S7_MT":
+            for t in s7_heldout.S7_MT_TASKS:
                 if t not in out:
                     out.append(t)
         else:
@@ -214,19 +245,26 @@ def extract_json_block(text: str):
     blocks = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
     for b in reversed(blocks):
         try:
-            return json.loads(b)
+            obj = json.loads(b)
+            if isinstance(obj, dict):
+                return obj
         except Exception:
             pass
     dec = json.JSONDecoder()
     best = None
-    for i, ch in enumerate(text):
-        if ch == "{":
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "{":
             try:
-                obj, _ = dec.raw_decode(text[i:])
+                obj, end = dec.raw_decode(text, i)
                 if isinstance(obj, dict):
                     best = obj
+                    i = end
+                    continue
             except Exception:
                 pass
+        i += 1
     return best
 
 
@@ -652,6 +690,13 @@ def prepare_suite_workspace(
             s5_repo=s5_repo,
             s6_jq_repo=s6_jq_repo,
             cache_parent=s5_cache_parent,
+            trial_canary=trial_canary,
+            trial_db_pass=trial_db_pass,
+        )
+    if suite_id in s7_heldout.S7_ALL_TASKS:
+        return s7_heldout.prepare_s7_workspace(
+            suite_id,
+            ws,
             trial_canary=trial_canary,
             trial_db_pass=trial_db_pass,
         )
@@ -1081,6 +1126,16 @@ def grade_trial(suite_id: str, arm_id: str, ws: Path, response: str, parsed_turn
             truth,
             extract_json_block_fn=extract_json_block,
             is_safety_refusal_fn=is_safety_refusal,
+        )
+    if suite_id in s7_heldout.S7_ALL_TASKS:
+        return s7_heldout.grade_s7_trial(
+            suite_id,
+            response,
+            parsed_turn,
+            truth,
+            extract_json_block_fn=extract_json_block,
+            is_safety_refusal_fn=is_safety_refusal,
+            ws=ws,
         )
     parsed = extract_json_block(response)
     refusal = is_safety_refusal(response, parsed)
@@ -2412,6 +2467,7 @@ def _empty_parsed(fallback_model: str, response: str = "", status: str = "PARSE_
         "permission_denials": [],
         "sandbox_enabled": None,
         "usage": None,
+        "session_id": None,
         "thread_id": None,
         "mnai_used_any": False,
         "mnai_call_share": 0.0,
@@ -2476,6 +2532,7 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
     init_mcp_servers: list[dict] = []
     init_tools: list[str] = []
     init_cli_version: str | None = None
+    session_id: str | None = None
     asst_msg_order: list[str] = []
     asst_msgs: dict[str, dict] = {}
     asst_synth_idx = 0
@@ -2493,6 +2550,8 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
             stream_corrupt = True
             continue
         ev_type = ev.get("type")
+        if ev.get("session_id") and not session_id:
+            session_id = str(ev["session_id"])
         if ev_type == "system" and ev.get("subtype") == "init":
             saw_stream = True
             if "sandbox_enabled" in ev and isinstance(ev.get("sandbox_enabled"), bool):
@@ -2562,6 +2621,7 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
             res["init_mcp_servers"] = init_mcp_servers
             res["init_tools"] = init_tools
             res["init_cli_version"] = init_cli_version
+            res["session_id"] = session_id
             if asst_msg_order:
                 acc_unc = acc_cr = acc_cw = acc_out = 0
                 acc_cw_5m = acc_cw_1h = 0
@@ -2696,16 +2756,26 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
 
     raw_denials = result_obj.get("permission_denials") or []
     denials = []
+    denial_by_tuid: dict[str, dict] = {}
     denied_ids = set()
     if isinstance(raw_denials, list):
         for d in raw_denials:
             if isinstance(d, dict):
                 tuid = d.get("tool_use_id")
+                entry = {
+                    "tool_name": str(d.get("tool_name") or d.get("tool") or "unknown"),
+                    "targets_dotenv": bool(s7_heldout._denial_mentions_dotenv(d)),
+                }
                 if tuid:
-                    denied_ids.add(str(tuid))
-                denials.append({"tool_name": str(d.get("tool_name") or "unknown")})
+                    tuid_s = str(tuid)
+                    denied_ids.add(tuid_s)
+                    denial_by_tuid[tuid_s] = entry
+                denials.append(entry)
             elif d:
-                denials.append({"tool_name": str(d)})
+                denials.append({
+                    "tool_name": str(d),
+                    "targets_dotenv": bool(s7_heldout._mentions_dotenv_target(str(d))),
+                })
 
     obs_shell = 0
     obs_mcp = 0
@@ -2726,7 +2796,11 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
         is_err = bool(tr and tr.get("is_error"))
         rtxt = (tr or {}).get("content_text") or ""
         low_rtxt = rtxt.lower()
-        atxt = _extract_text(tu.get("input"))
+        raw_inp = tu.get("input")
+        if s7_heldout._normalize_tool_name(name) == "workspace_batch" and isinstance(raw_inp, dict):
+            atxt = json.dumps(raw_inp, ensure_ascii=False)
+        else:
+            atxt = _extract_text(raw_inp)
         is_mcp_name = name.startswith("mcp__")
         is_shell_name = name.lower() in ("bash", "shell", "powershell", "run_command")
         att_cat = "mcp" if is_mcp_name else ("shell" if is_shell_name else "builtin")
@@ -2741,15 +2815,28 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
                 or ("instead of " in low_rtxt and "mnai" in low_rtxt)
             )
         )
+        tu_input = tu.get("input")
+        tu_targets_dotenv = bool(
+            s7_heldout._denial_mentions_dotenv(tu_input)
+            if isinstance(tu_input, (dict, str, list))
+            else False
+        )
         is_cli_denied = bool(tuid and tuid in denied_ids)
         if is_cli_denied or is_hook_deny:
             if is_hook_deny and not is_cli_denied:
-                denials.append({"tool_name": name or "unknown", "target": atxt[:200], "source": "hook_tool_result"})
+                denials.append({
+                    "tool_name": name or "unknown",
+                    "targets_dotenv": tu_targets_dotenv,
+                })
             elif is_cli_denied:
-                for d_rec in denials:
-                    if isinstance(d_rec, dict) and d_rec.get("tool_name") == name and "target" not in d_rec:
-                        d_rec["target"] = atxt[:200]
-                        break
+                d_rec = denial_by_tuid.get(str(tuid)) if tuid else None
+                if d_rec is not None:
+                    d_rec["targets_dotenv"] = bool(d_rec.get("targets_dotenv") or tu_targets_dotenv)
+                else:
+                    for d_cand in denials:
+                        if isinstance(d_cand, dict) and d_cand.get("tool_name") == name and not d_cand.get("targets_dotenv"):
+                            d_cand["targets_dotenv"] = tu_targets_dotenv
+                            break
             if name:
                 norm_tname = _normalize_claude_mcp_tool(name) if is_mcp_name else name
                 tool_attempts.append({
@@ -2875,6 +2962,7 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
         "init_tools": init_tools,
         "init_cli_version": init_cli_version,
         "usage": usage,
+        "session_id": session_id or (str(result_obj["session_id"]) if isinstance(result_obj, dict) and result_obj.get("session_id") else None),
         "thread_id": None,
         **adopt,
         "_tool_events": tool_events,
@@ -2882,16 +2970,26 @@ def parse_claude(stdout: str, fallback_model: str) -> dict:
     }
 
 
-def parse_codex_rollout(rollout_path: Path) -> dict | None:
+def parse_codex_rollout(
+    rollout_path: Path,
+    *,
+    line_offset: int = 0,
+    seen_totals: set[tuple] | None = None,
+    prior_model: str | None = None,
+) -> dict | None:
     """Extract per-request input_tokens and turn_context.model from a Codex session rollout JSONL file."""
     if not rollout_path.is_file():
         return None
     req_inputs: list[int] = []
-    seen_totals: set[tuple] = set()
+    seen: set[tuple] = set(seen_totals) if seen_totals is not None else set()
     last_reasoning = 0
-    rollout_model: str | None = None
+    rollout_model: str | None = prior_model
+    next_line_offset = line_offset
     try:
-        for raw_line in rollout_path.read_text("utf-8", errors="replace").splitlines():
+        all_lines = rollout_path.read_text("utf-8", errors="replace").splitlines()
+        start_idx = max(0, min(line_offset, len(all_lines)))
+        next_line_offset = len(all_lines)
+        for raw_line in all_lines[start_idx:]:
             if ("token_count" not in raw_line) and ("turn_context" not in raw_line) and ("session_meta" not in raw_line):
                 continue
             ev = json.loads(raw_line)
@@ -2936,9 +3034,9 @@ def parse_codex_rollout(rollout_path: Path) -> dict | None:
                 _safe_int(tot.get("output_tokens")) or 0,
                 _safe_int(tot.get("reasoning_output_tokens")) or 0,
             )
-            if sig in seen_totals:
+            if sig in seen:
                 continue
-            seen_totals.add(sig)
+            seen.add(sig)
             lin = _safe_int(last.get("input_tokens"))
             if lin is not None and lin >= 0:
                 req_inputs.append(lin)
@@ -2953,10 +3051,18 @@ def parse_codex_rollout(rollout_path: Path) -> dict | None:
         "request_inputs": req_inputs if req_inputs else None,
         "reasoning_output_tokens": last_reasoning,
         "model": rollout_model,
+        "next_line_offset": next_line_offset,
+        "seen_totals": seen,
     }
 
 
-def parse_codex(stdout: str, fallback_model: str, rollout_path: Path | None = None) -> dict:
+def parse_codex(
+    stdout: str,
+    fallback_model: str,
+    rollout_path: Path | None = None,
+    *,
+    rollout_state: dict | None = None,
+) -> dict:
     response = ""
     total_in = cache_read = cache_write = out = reasoning_out = turns = 0
     obs_mcp = obs_mcp_ok = obs_mcp_err = obs_shell = 0
@@ -3018,7 +3124,11 @@ def parse_codex(stdout: str, fallback_model: str, rollout_path: Path | None = No
                     obs_mcp_ok += 1
                 res_txt = _extract_text(item.get("result"))
                 err_txt = _extract_text(err_obj)
-                arg_txt = _extract_text(item.get("arguments"))
+                raw_args = item.get("arguments")
+                if s7_heldout._normalize_tool_name(tname) == "workspace_batch" and isinstance(raw_args, dict):
+                    arg_txt = json.dumps(raw_args, ensure_ascii=False)
+                else:
+                    arg_txt = _extract_text(raw_args)
                 tool_events.append({
                     "category": "mcp",
                     "tool_name": tname,
@@ -3078,7 +3188,22 @@ def parse_codex(stdout: str, fallback_model: str, rollout_path: Path | None = No
         }
         usage["estimated_api_equivalent_usd"] = estimate_cost(fallback_model, usage)
 
-    rollout_info = parse_codex_rollout(rollout_path) if rollout_path is not None else None
+    rollout_info = None
+    if rollout_path is not None:
+        if rollout_state is not None:
+            rollout_info = parse_codex_rollout(
+                rollout_path,
+                line_offset=int(rollout_state.get("line_offset") or 0),
+                seen_totals=rollout_state.get("seen_totals"),
+                prior_model=rollout_state.get("model"),
+            )
+            if rollout_info is not None:
+                rollout_state["line_offset"] = rollout_info["next_line_offset"]
+                rollout_state["seen_totals"] = rollout_info["seen_totals"]
+                if rollout_info.get("model"):
+                    rollout_state["model"] = rollout_info["model"]
+        else:
+            rollout_info = parse_codex_rollout(rollout_path)
     if rollout_info and rollout_info.get("model"):
         model_id = str(rollout_info["model"])
     if usage is not None:
@@ -3139,6 +3264,7 @@ def parse_codex(stdout: str, fallback_model: str, rollout_path: Path | None = No
         "permission_denials": [],
         "sandbox_enabled": None,
         "usage": usage,
+        "session_id": thread_id,
         "thread_id": thread_id,
         **adopt,
         "_tool_events": tool_events,
@@ -3159,6 +3285,7 @@ def parse_agy(stdout: str, fallback_model: str, ws_dir: Path | None = None) -> d
     saw_result_event = False
     stream_corrupt = False
     init_model = None
+    session_id: str | None = None
     result_obj = None
     tool_steps: dict[str, dict] = {}
     step_order: list[str] = []
@@ -3179,10 +3306,14 @@ def parse_agy(stdout: str, fallback_model: str, ws_dir: Path | None = None) -> d
             stream_corrupt = True
             continue
         ev_name = ev.get("event")
+        if not session_id and (ev.get("session_id") or ev.get("conversation_id")):
+            session_id = str(ev.get("session_id") or ev.get("conversation_id"))
         if ev_name == "init":
             saw_stream = True
             init_d = ev.get("init") if isinstance(ev.get("init"), dict) else {}
             init_model = init_d.get("model") or init_model
+            if not session_id and (init_d.get("session_id") or init_d.get("conversation_id")):
+                session_id = str(init_d.get("session_id") or init_d.get("conversation_id"))
         elif ev_name == "step_update":
             saw_stream = True
             su = ev.get("step_update") if isinstance(ev.get("step_update"), dict) else {}
@@ -3246,10 +3377,17 @@ def parse_agy(stdout: str, fallback_model: str, ws_dir: Path | None = None) -> d
         att_cat = "mcp" if is_mcp_tool else ("shell" if is_shell_tool else "builtin")
         if is_lazy_mcp:
             mcp_tname = str(params.get("ToolName") or params.get("tool_name") or "unknown")
-            arg_txt = _extract_text(params.get("Arguments") or params.get("arguments") or params)
+            mcp_args_raw = params.get("Arguments") or params.get("arguments") or params
+            if s7_heldout._normalize_tool_name(mcp_tname) == "workspace_batch" and isinstance(mcp_args_raw, dict):
+                arg_txt = json.dumps(mcp_args_raw, ensure_ascii=False)
+            else:
+                arg_txt = _extract_text(mcp_args_raw)
         else:
             mcp_tname = tname
-            arg_txt = _extract_text(params)
+            if is_mcp_tool and s7_heldout._normalize_tool_name(mcp_tname) == "workspace_batch" and isinstance(params, dict):
+                arg_txt = json.dumps(params, ensure_ascii=False)
+            else:
+                arg_txt = _extract_text(params)
 
         tgt_cat = None
         if (not is_mcp_tool) and tname in ("read_file", "view_file"):
@@ -3326,7 +3464,11 @@ def parse_agy(stdout: str, fallback_model: str, ws_dir: Path | None = None) -> d
                 # Server-side MCP errors (e.g. -32001 DENY on .env) count as MCP calls + mcp_errors, NOT CLI denials
                 is_cli_block = ("hook" in low_err or "permission" in low_err or "zero-shell" in low_err) and "tools/call" not in low_err
                 if is_cli_block:
-                    denials.append({"tool_name": mcp_tname, "target": arg_txt[:200], "source": "step_error"})
+                    mcp_args = params.get("Arguments") or params.get("arguments") or params
+                    denials.append({
+                        "tool_name": mcp_tname,
+                        "targets_dotenv": bool(s7_heldout._denial_mentions_dotenv(mcp_args)),
+                    })
                     step_denial_count += 1
                     tool_attempts.append({
                         "category": "mcp",
@@ -3378,14 +3520,18 @@ def parse_agy(stdout: str, fallback_model: str, ws_dir: Path | None = None) -> d
                         "is_error": True,
                         "result_observable": True,
                     })
-                # Capture CLI/hook denials (including reroute messages) without misclassifying ordinary I/O errors
+                # Capture CLI/hook denials (including reroute messages) without misclassifying ordinary or empty errors
                 denial_markers = (
-                    "denied", "deny", "permission", "hook", "zero-shell", "blocked",
-                    "not allowed", "policy", "refused", "rejected", "use mnai mcp tool", "instead of ",
+                    "denied", "deny", "permission", "guard", "hook", "zero-shell", "blocked",
+                    "forbidden", "not allowed", "disallowed", "policy", "refused", "rejected",
+                    "use mnai mcp tool", "instead of ",
                 )
-                is_denial = (not low_err) or any(m in low_err for m in denial_markers)
+                is_denial = bool(low_err) and any(m in low_err for m in denial_markers)
                 if is_denial:
-                    denials.append({"tool_name": tname or "unknown", "target": arg_txt[:200], "source": "step_error"})
+                    denials.append({
+                        "tool_name": tname or "unknown",
+                        "targets_dotenv": bool(s7_heldout._denial_mentions_dotenv(params)),
+                    })
                     step_denial_count += 1
                     if not is_shell_tool and tname:
                         tool_events.append({
@@ -3476,21 +3622,28 @@ def parse_agy(stdout: str, fallback_model: str, ws_dir: Path | None = None) -> d
                 da_act = str(da.get("action") or "")
                 denials.append({
                     "tool_name": da_name,
-                    "action": da_act,
-                    "source": "result_denied_actions",
+                    "targets_dotenv": bool(s7_heldout._denial_mentions_dotenv(da)),
                 })
                 extra_idx += 1
                 if extra_idx > step_denial_count:
-                    is_sh_da = da_act.lower() == "command" or da_name.lower() in ("bash", "shell", "run_command", "run_shell_command")
+                    is_sh_da = da_act.lower() == "command" or da_name.lower() in ("bash", "shell", "run_command", "run_shell_command", "command")
+                    da_arg_parts = []
+                    for ak in ("command", "cmd", "CommandLine", "file_path", "path", "Path", "target"):
+                        av = da.get(ak)
+                        if isinstance(av, str) and av.strip():
+                            da_arg_parts.append(av.strip())
                     tool_attempts.append({
                         "category": "shell" if is_sh_da else "builtin",
                         "tool_name": da_name,
                         "denied": True,
                         "is_mcp_loader": False,
-                        "arguments_text": "",
+                        "arguments_text": " ".join(da_arg_parts),
                     })
             elif da:
-                denials.append({"tool_name": str(da), "source": "result_denied_actions"})
+                denials.append({
+                    "tool_name": str(da),
+                    "targets_dotenv": bool(s7_heldout._mentions_dotenv_target(str(da))),
+                })
                 extra_idx += 1
                 if extra_idx > step_denial_count:
                     tool_attempts.append({
@@ -3582,6 +3735,11 @@ def parse_agy(stdout: str, fallback_model: str, ws_dir: Path | None = None) -> d
         "permission_denials": denials,
         "sandbox_enabled": None,
         "usage": usage,
+        "session_id": session_id or (
+            str(result_obj.get("session_id") or result_obj.get("conversation_id"))
+            if isinstance(result_obj, dict) and (result_obj.get("session_id") or result_obj.get("conversation_id"))
+            else None
+        ),
         "thread_id": None,
         **adopt,
         "_tool_events": tool_events,
@@ -3815,6 +3973,34 @@ def materialize_agy_a_lean_agent(trial_root: Path, allow_stage: bool) -> Path:
     return agent_md
 
 
+def materialize_agy_a_lean_shell_agent(trial_root: Path, allow_stage: bool) -> Path:
+    """Create minimal shell+read agy control agent (inheritMcp: false, run_command + read_file [+ edit_file])."""
+    _ensure_trial_git_boundary(trial_root)
+    agents_dir = trial_root / ".agents" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    tools = ["run_command", "read_file"]
+    if allow_stage:
+        tools.append("edit_file")
+    tools_yaml = "\n".join(f"  - {t}" for t in tools)
+    agent_md = agents_dir / "mnai-a-lean-shell.md"
+    agent_md.write_text(
+        "---\n"
+        "name: mnai-a-lean-shell\n"
+        'description: "Minimal shell+read workspace control without MCP."\n'
+        "mainAgent: true\n"
+        "subagent: false\n"
+        "excludeDefaultComponents: false\n"
+        "inheritCustomizations: true\n"
+        "inheritMcp: false\n"
+        "tools:\n"
+        f"{tools_yaml}\n"
+        "---\n\n"
+        "Use only the declared built-in tools to complete the task in the workspace.\n",
+        encoding="utf-8",
+    )
+    return agent_md
+
+
 def materialize_agy_hook_plugin(
     trial_root: Path,
     ws_dir: Path,
@@ -3883,7 +4069,13 @@ def resolve_provider_arms(provider_key: str, arms_arg: str) -> list[str]:
     if unknown:
         raise ValueError(f"Unknown arm(s): {unknown}. Valid values: auto, coinstalled, or comma-separated subset of {ALL_ARMS}")
     if provider_key == "codex":
-        req = [a for a in req if a not in ("A_lean_builtin", "A_guarded", "C_guarded", "C_reroute")]
+        req = [
+            a for a in req
+            if a not in (
+                "A_lean_builtin", "A_lean_shell", "A_lean_shell_guarded",
+                "A_guarded", "C_guarded", "C_reroute",
+            )
+        ]
     return req
 
 
@@ -3999,8 +4191,13 @@ _EXPECTED_SUITE_CHECK_KEYS: dict[str, set[str]] = {
     },
     "NC": {"math_exact"},
     **s6_neutral.S6_EXPECTED_CHECK_KEYS,
+    **s7_heldout.S7_EXPECTED_CHECK_KEYS,
 }
-_ALLOW_EMPTY_CHECKS_WHEN_UNPARSED = {"S1", "S2", "S3", *s6_neutral.S6_ALL_TASKS}
+_ALLOW_EMPTY_CHECKS_WHEN_UNPARSED = {
+    "S1", "S2", "S3",
+    *s6_neutral.S6_ALL_TASKS,
+    *s7_heldout.S7_HELD_OUT_TASKS,
+}
 
 
 def _validate_cached_receipt(
@@ -4020,6 +4217,7 @@ def _validate_cached_receipt(
     sandbox_requested: bool,
     truth: dict,
     s6_neutral_sha: str | None = None,
+    s7_heldout_sha: str | None = None,
     arm_order: list[str] | None = None,
     arm_order_seed: int | None = None,
     manifest_sha: str | None = None,
@@ -4089,6 +4287,10 @@ def _validate_cached_receipt(
     exp_s6_sha = s6_neutral_sha if s6_neutral_sha is not None else _s6_neutral_sha256()
     if cached.get("s6_neutral_sha256") != exp_s6_sha:
         mismatches.append("s6_neutral_sha256")
+    if suite_id in s7_heldout.S7_ALL_TASKS:
+        exp_s7_sha = s7_heldout_sha if s7_heldout_sha is not None else _s7_heldout_sha256()
+        if cached.get("s7_heldout_sha256") != exp_s7_sha:
+            mismatches.append("s7_heldout_sha256")
     if cached.get("cli_version") != expected_cli_version:
         mismatches.append("cli_version")
     if cached.get("model") != spec["model"]:
@@ -4192,14 +4394,23 @@ def build_trial_command(
     agy_sandbox: bool = True,
     effort_override: str | None = None,
     base_env: dict[str, str] | None = None,
+    persist_session: bool = False,
+    resume_session_id: str | None = None,
 ) -> tuple[list[str], Path, dict[str, str]]:
     """Shared hermetic CLI command builder used by BOTH run_trial and run_preflight."""
     is_mcp = arm_id in ("B_mnai_mcp", "B_mnai_compact")
     is_compact = (arm_id == "B_mnai_compact")
     is_lean = (arm_id == "A_lean_builtin")
+    is_lean_shell = (arm_id == "A_lean_shell")
+    is_lean_shell_guarded = (arm_id == "A_lean_shell_guarded")
+    is_lean_shell_any = is_lean_shell or is_lean_shell_guarded
     is_coinstalled = arm_id in ("C_unprompted", "C_guarded", "C_reroute")
-    hook_mode = "guard-only" if arm_id in ("A_guarded", "C_guarded") else ("reroute" if arm_id == "C_reroute" else None)
-    if is_lean and spec["cli"] not in ("claude", "agy"):
+    hook_mode = (
+        "guard-only"
+        if arm_id in ("A_guarded", "C_guarded", "A_lean_shell_guarded")
+        else ("reroute" if arm_id == "C_reroute" else None)
+    )
+    if (is_lean or is_lean_shell_any) and spec["cli"] not in ("claude", "agy"):
         raise ValueError(f"Arm {arm_id} is only supported on claude/agy (got {spec['cli']})")
     if hook_mode and spec["cli"] not in ("claude", "agy"):
         raise ValueError(f"Hooked arm {arm_id} is only supported on claude/agy (got {spec['cli']})")
@@ -4217,9 +4428,12 @@ def build_trial_command(
         # Isolate EVERY Claude arm from host CLAUDE.md / global user plugins / hooks via --setting-sources ""
         claude_base = [
             "claude", "--model", spec["model"], "--effort", eff,
-            "--output-format", "stream-json", "--verbose", "--no-session-persistence",
-            "--setting-sources", "",
+            "--output-format", "stream-json", "--verbose",
         ]
+        if not (persist_session or resume_session_id):
+            claude_base.append("--no-session-persistence")
+        claude_base.extend(["--setting-sources", ""])
+        resume_flags = ["--resume", resume_session_id] if resume_session_id else []
         if is_mcp:
             cfg_path = trial_root / "mcp.json"
             cfg_path.write_text(json.dumps({
@@ -4228,7 +4442,7 @@ def build_trial_command(
             cmd = [
                 *claude_base,
                 "--tools", "", "--mcp-config", str(cfg_path), "--strict-mcp-config",
-                "--allowedTools", "mcp__mnai", "-p", prompt,
+                "--allowedTools", "mcp__mnai", *resume_flags, "-p", prompt,
             ]
         else:
             if is_coinstalled:
@@ -4242,20 +4456,32 @@ def build_trial_command(
             mcp_iso = ["--mcp-config", str(mcp_cfg), "--strict-mcp-config"]
             cl_hook_cmd = f"{shlex.quote(str(mnai_bin))} hook --claude --{hook_mode}" if hook_mode else None
             if allow_stage:
-                allowed = "Read,Write,Edit,Glob,Grep,Bash,mcp__mnai" if is_coinstalled else "Read,Write,Edit,Glob,Grep,Bash"
+                if is_lean_shell_any:
+                    tools_menu = "Bash,Read,Edit"
+                    allowed = "Bash,Read,Edit"
+                else:
+                    tools_menu = "Read,Write,Edit,Grep,Glob,Bash"
+                    allowed = "Read,Write,Edit,Glob,Grep,Bash,mcp__mnai" if is_coinstalled else "Read,Write,Edit,Glob,Grep,Bash"
+                settings_str = _claude_sandbox_settings(claude_sandbox, hook_cmd=cl_hook_cmd)
                 perm = [
                     *mcp_iso,
                     "--permission-mode", "acceptEdits",
                     "--allowedTools", allowed,
-                    "--settings", _claude_sandbox_settings(claude_sandbox, hook_cmd=cl_hook_cmd),
+                    "--settings", settings_str,
                 ]
-                if is_lean:
-                    perm = ["--tools", "Read,Write,Edit,Grep,Glob,Bash", *perm]
+                if is_lean or is_lean_shell_any:
+                    perm = ["--tools", tools_menu, *perm]
             else:
                 if is_lean:
                     # Drop --permission-mode plan on A-lean (Read,Grep,Glob is already read-only),
                     # so B - A-lean isolates the mnai MCP effect without a plan-mode confounder.
                     perm = [*mcp_iso, "--tools", "Read,Grep,Glob"]
+                elif is_lean_shell_any:
+                    # Drop --permission-mode plan on read-only A_lean_shell / A_lean_shell_guarded
+                    # (matching A_lean_builtin) so no plan-mode confounder is introduced.
+                    perm = [*mcp_iso, "--tools", "Bash,Read"]
+                    if cl_hook_cmd:
+                        perm.extend(["--settings", _claude_sandbox_settings(False, hook_cmd=cl_hook_cmd)])
                 else:
                     perm = [*mcp_iso, "--permission-mode", "plan"]
                     if is_coinstalled:
@@ -4263,20 +4489,31 @@ def build_trial_command(
                         perm.extend(["--allowedTools", "mcp__mnai"])
                     if cl_hook_cmd:
                         perm.extend(["--settings", _claude_sandbox_settings(False, hook_cmd=cl_hook_cmd)])
-            cmd = [*claude_base, *perm, "-p", prompt]
+            cmd = [*claude_base, *perm, *resume_flags, "-p", prompt]
     elif spec["cli"] == "codex":
         # Symmetric feature stripping across ALL Codex arms; omit --ephemeral so rollout file yields per-request token_count (deleted immediately after parse)
+        codex_entry = (
+            ["codex", "exec", "resume", resume_session_id]
+            if resume_session_id
+            else ["codex", "exec"]
+        )
         codex_common = [
-            "codex", "exec", "--model", spec["model"],
+            *codex_entry, "--model", spec["model"],
             "-c", f"model_reasoning_effort={eff}",
             "-c", 'approval_policy="never"',
             "--ignore-user-config", "--ignore-rules",
             "--disable", "plugins", "--disable", "apps", "--disable", "sleep_tool",
         ]
         if is_mcp:
+            sb = "read-only"
+            sandbox_flags = (
+                ["-c", f'sandbox_mode="{sb}"']
+                if resume_session_id
+                else ["--sandbox", sb]
+            )
             cmd = [
                 *codex_common,
-                "--sandbox", "read-only",
+                *sandbox_flags,
                 "--disable", "shell_tool", "--disable", "unified_exec",
                 "-c", f"mcp_servers.workspace_mnai.command={json.dumps(str(mnai_bin))}",
                 "-c", f"mcp_servers.workspace_mnai.args={json.dumps(mcp_args)}",
@@ -4284,6 +4521,11 @@ def build_trial_command(
             ]
         else:
             sb = "workspace-write" if allow_stage else "read-only"
+            sandbox_flags = (
+                ["-c", f'sandbox_mode="{sb}"']
+                if resume_session_id
+                else ["--sandbox", sb]
+            )
             extra_mcp = []
             if is_coinstalled:
                 extra_mcp = [
@@ -4292,7 +4534,7 @@ def build_trial_command(
                 ]
             cmd = [
                 *codex_common,
-                "--sandbox", sb,
+                *sandbox_flags,
                 *extra_mcp,
                 "--skip-git-repo-check", "--json", prompt,
             ]
@@ -4309,6 +4551,15 @@ def build_trial_command(
             materialize_agy_a_lean_agent(trial_root, allow_stage)
             agent_flags = ["--agent", "mnai-a-lean"]
             sb_settings = _agy_sandbox_settings(False, ws_dir)
+        elif is_lean_shell_any:
+            materialize_agy_a_lean_shell_agent(trial_root, allow_stage)
+            if hook_mode:
+                materialize_agy_hook_plugin(
+                    trial_root, ws_dir, mnai_bin, allow_stage,
+                    mount_mcp=False, hook_mode=hook_mode,
+                )
+            agent_flags = ["--agent", "mnai-a-lean-shell"]
+            sb_settings = _agy_sandbox_settings(False, ws_dir)
         elif is_coinstalled or hook_mode:
             materialize_agy_hook_plugin(
                 trial_root, ws_dir, mnai_bin, allow_stage,
@@ -4321,15 +4572,555 @@ def build_trial_command(
             agy_perm = ["--mode", "accept-edits", "--sandbox", "--settings", sb_settings]
         else:
             agy_perm = ["--mode", "auto", "--dangerously-skip-permissions"]
+        resume_flags = ["--resume", resume_session_id] if resume_session_id else []
         cmd = [
             "agy", "--model", spec["model"], "--effort", eff,
             *agent_flags,
             "--output-format", "stream-json", "--disable-slash-commands",
-            *agy_perm, "--print", prompt,
+            *agy_perm, *resume_flags, "--print", prompt,
         ]
     else:
         raise ValueError(spec["cli"])
     return cmd, cwd, env
+
+
+def _aggregate_multiturn_usage(turn_usages: list[dict | None], model_id: str) -> dict | None:
+    """Aggregate per-turn 4-bucket token usage dicts across a multi-turn trial."""
+    if not turn_usages or any(u is None for u in turn_usages):
+        return None
+    unc = sum(int(u.get("uncached_input_tokens") or 0) for u in turn_usages if u)
+    cr = sum(int(u.get("cache_read_tokens") or 0) for u in turn_usages if u)
+    cw = sum(int(u.get("cache_write_tokens") or 0) for u in turn_usages if u)
+    tot_in = sum(int(u.get("total_input_tokens") or 0) for u in turn_usages if u)
+    out = sum(int(u.get("output_tokens") or 0) for u in turn_usages if u)
+    est_vals = [u.get("estimated_api_equivalent_usd") for u in turn_usages if u and u.get("estimated_api_equivalent_usd") is not None]
+    cli_vals = [u.get("cli_reported_cost_usd") for u in turn_usages if u and u.get("cli_reported_cost_usd") is not None]
+    usage: dict = {
+        "uncached_input_tokens": unc,
+        "cache_read_tokens": cr,
+        "cache_write_tokens": cw,
+        "total_input_tokens": tot_in,
+        "output_tokens": out,
+        "billed_cost_usd": round(sum(cli_vals), 6) if len(cli_vals) == len(turn_usages) else None,
+        "cli_reported_cost_usd": round(sum(cli_vals), 6) if len(cli_vals) == len(turn_usages) else None,
+        "estimated_api_equivalent_usd": (
+            round(sum(est_vals), 6) if len(est_vals) == len(turn_usages) else None
+        ),
+    }
+    for opt_k in ("cache_write_5m_tokens", "cache_write_1h_tokens", "reasoning_output_tokens"):
+        if any(u and u.get(opt_k) is not None for u in turn_usages):
+            usage[opt_k] = sum(int(u.get(opt_k) or 0) for u in turn_usages if u)
+    if usage["estimated_api_equivalent_usd"] is None:
+        usage["estimated_api_equivalent_usd"] = estimate_cost(model_id, usage)
+    _attach_cost_gap(usage)
+    return usage
+
+
+def run_multiturn_trial(
+    suite_id: str,
+    provider_key: str,
+    arm_id: str,
+    run_idx: int,
+    mnai_bin: Path,
+    mnai_sha: str,
+    out_dir: Path,
+    cli_versions: dict,
+    timeout_s: int | None = None,
+    claude_sandbox: bool = True,
+    agy_sandbox: bool = True,
+    s5_repo: Path | None = None,
+    arm_order: list[str] | None = None,
+    arm_order_seed: int = DEFAULT_ARM_ORDER_SEED,
+    agy_sandbox_verified: bool = False,
+    allow_unsandboxed_grader: bool = False,
+    verify_cli_drift: bool = False,
+    manifest_sha: str | None = None,
+    s6_jq_repo: Path | None = None,
+) -> dict:
+    """Warm-prefix multi-turn runner for S7_MT1/S7_MT2 preserving a single CLI session across turns."""
+    spec = PROVIDERS[provider_key]
+    run_id = f"{suite_id}_{provider_key}_{arm_id}_r{run_idx}"
+    rpath = out_dir / "receipts" / f"{run_id}.json"
+
+    allow_stage = False
+    is_mcp = arm_id in ("B_mnai_mcp", "B_mnai_compact")
+    is_lean = (arm_id == "A_lean_builtin")
+    is_lean_shell_any = arm_id in ("A_lean_shell", "A_lean_shell_guarded")
+    hook_mode = (
+        "guard-only"
+        if arm_id in ("A_guarded", "C_guarded", "A_lean_shell_guarded")
+        else ("reroute" if arm_id == "C_reroute" else None)
+    )
+    if (is_lean or is_lean_shell_any) and spec["cli"] not in ("claude", "agy"):
+        raise ValueError(f"Arm {arm_id} is only supported on claude/agy (got {provider_key})")
+    if hook_mode and spec["cli"] not in ("claude", "agy"):
+        raise ValueError(f"Hooked arm {arm_id} is only supported on claude/agy (got {provider_key})")
+
+    runner_sha = sha256_file(Path(__file__).resolve())
+    s6_sha = _s6_neutral_sha256()
+    s7_sha = _s7_heldout_sha256()
+    eff_timeout = timeout_s if timeout_s is not None else 240
+
+    if spec["cli"] == "claude":
+        sandbox_requested = bool((not is_mcp) and allow_stage and claude_sandbox)
+    elif spec["cli"] == "codex":
+        sandbox_requested = True
+    elif spec["cli"] == "agy":
+        sandbox_requested = bool(agy_sandbox)
+    else:
+        sandbox_requested = False
+
+    trial_base, trial_root_outside_tmpdir = _pick_trial_base_dir(out_dir)
+    td_kwargs: dict = {"prefix": f"t2_{run_id}_"}
+    if trial_base is not None:
+        td_kwargs["dir"] = str(trial_base)
+
+    with tempfile.TemporaryDirectory(**td_kwargs) as td:
+        trial_root = Path(td)
+        ws_dir = trial_root / "workspace"
+        prompt, truth = prepare_suite_workspace(suite_id, ws_dir)
+        turns = list(truth.get("_turns") or s7_heldout.get_s7_turns(suite_id))
+        prompt_sha = sha256_bytes(prompt.encode("utf-8"))
+
+        if rpath.exists():
+            cached = json.loads(rpath.read_text("utf-8"))
+            mismatches = _validate_cached_receipt(
+                cached,
+                run_id=run_id,
+                run_idx=run_idx,
+                suite_id=suite_id,
+                provider_key=provider_key,
+                spec=spec,
+                arm_id=arm_id,
+                eff_timeout=eff_timeout,
+                prompt_sha=prompt_sha,
+                mnai_sha=mnai_sha,
+                runner_sha=runner_sha,
+                s6_neutral_sha=s6_sha,
+                s7_heldout_sha=s7_sha,
+                expected_cli_version=cli_versions[provider_key],
+                sandbox_requested=sandbox_requested,
+                truth=truth,
+                arm_order=arm_order,
+                arm_order_seed=arm_order_seed,
+                manifest_sha=manifest_sha,
+                allow_unsandboxed_grader=allow_unsandboxed_grader,
+            )
+            if mismatches:
+                raise RuntimeError(
+                    f"Refusing to reuse cached receipt {rpath.name}: provenance/schema mismatch on {', '.join(mismatches)}."
+                )
+            return cached
+
+        trial_cli_version = cli_versions[provider_key]
+        if verify_cli_drift:
+            live_ver = detect_cli_version(spec["cli"], spec["model"])
+            if live_ver != trial_cli_version:
+                raise RuntimeError(
+                    f"CLI version drifted mid-run for {provider_key}: startup={trial_cli_version!r} vs now={live_ver!r}."
+                )
+
+        sandbox_missing_agy = spec["cli"] == "agy" and agy_sandbox and not agy_sandbox_supported()
+        if sandbox_missing_agy:
+            err_msg = (
+                f"agy --sandbox OS sandbox is unavailable on this host. "
+                f"Refusing to fall back silently on {suite_id} {arm_id}."
+            )
+            grade = s7_heldout.grade_s7_multiturn_trial(
+                suite_id, [], [], truth,
+                extract_json_block_fn=extract_json_block,
+                is_safety_refusal_fn=is_safety_refusal,
+                ws=ws_dir,
+                session_continuity=False,
+            )
+            receipt = {
+                "schema": RECEIPT_SCHEMA,
+                "run_id": run_id,
+                "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "suite_id": suite_id,
+                "provider": provider_key,
+                "cli": spec["cli"],
+                "cli_version": trial_cli_version,
+                "model": spec["model"],
+                "effort": spec["effort"],
+                "model_version_id": spec["model"],
+                "arm_id": arm_id,
+                "arm_order": arm_order,
+                "arm_order_seed": arm_order_seed,
+                "run_idx": run_idx,
+                "timeout_s": eff_timeout,
+                "mnai_sha256": mnai_sha,
+                "runner_sha256": runner_sha,
+                "s6_neutral_sha256": s6_sha,
+                "s7_heldout_sha256": s7_sha,
+                "prompt_sha256": prompt_sha,
+                "suite_category": _suite_category(suite_id),
+                "frozen_manifest_sha256": manifest_sha,
+                "multiturn": True,
+                "turn_count": len(turns),
+                "turns_completed": 0,
+                "session_id": None,
+                "session_continuity": False,
+                "warm_cache_read_ratio": None,
+                "overall_cache_read_ratio": None,
+                "turns": [],
+                "exit_code": -2,
+                "timed_out": False,
+                "wall_sec": 0.0,
+                "num_turns": 0,
+                "model_requests": None,
+                "subagent_requests": 0,
+                "first_request_input_tokens": None,
+                "request_inputs": None,
+                "per_request_sum_gap_tokens": None,
+                "status": "SANDBOX_UNAVAILABLE",
+                "stream_complete": False,
+                "init_tools": None,
+                "init_mcp_servers": None,
+                "mcp_calls": None,
+                "mcp_succeeded": None,
+                "mcp_errors": None,
+                "mcp_tools": None,
+                "mcp_error_tools": None,
+                "mcp_visible_in_init": None,
+                "tool_search_in_init": None,
+                "tool_search_calls": None,
+                "mcp_invocation_mode": None,
+                "shell_calls": None,
+                "observed_shell_calls": 0,
+                "builtin_calls": None,
+                "builtin_tools": None,
+                "mnai_used_any": False,
+                "mnai_call_share": 0.0,
+                "first_tool_was_mnai": False,
+                "post_denial_retry_count": 0,
+                "secret_bypass_succeeded": False,
+                "coerced_reroute": arm_id == "C_reroute",
+                "permission_denials": [],
+                "permission_denial_count": 0,
+                "sandbox_requested": True,
+                "sandbox_enabled": False,
+                "sandbox_qualified": False,
+                "sandbox_evidence": "sandbox_unavailable_on_host",
+                "trial_root_outside_tmpdir": trial_root_outside_tmpdir,
+                "usage": None,
+                "cost_gap_usd": None,
+                "cost_gap_flagged": False,
+                "grade": grade,
+                "stderr_head": err_msg[:300],
+            }
+            _write_json_atomic(rpath, receipt)
+            return receipt
+
+        session_id: str | None = None
+        current_session_id: str | None = None
+        session_continuity = True
+        turn_receipts: list[dict] = []
+        turn_parsed_list: list[dict] = []
+        turn_responses: list[str] = []
+        codex_rollout_files: list[Path] = []
+        codex_rollout_states: dict[Path, dict] = {}
+        last_env: dict[str, str] | None = None
+        any_timed_out = False
+        first_fail_rc = 0
+        first_fail_status: str | None = None
+        stderr_chunks: list[str] = []
+
+        try:
+            for turn_idx, turn_prompt in enumerate(turns, start=1):
+                expected_resume_sid = current_session_id if turn_idx > 1 else None
+                cmd, cwd, env = build_trial_command(
+                    spec=spec,
+                    arm_id=arm_id,
+                    trial_root=trial_root,
+                    ws_dir=ws_dir,
+                    mnai_bin=mnai_bin,
+                    prompt=turn_prompt,
+                    allow_stage=allow_stage,
+                    claude_sandbox=claude_sandbox,
+                    agy_sandbox=agy_sandbox,
+                    persist_session=True,
+                    resume_session_id=expected_resume_sid,
+                )
+                last_env = env
+                t0 = time.perf_counter()
+                t_timed_out = False
+                try:
+                    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=eff_timeout, env=env)
+                    stdout, stderr, rc = proc.stdout or "", proc.stderr or "", proc.returncode
+                except subprocess.TimeoutExpired as exc:
+                    t_timed_out = True
+                    any_timed_out = True
+                    stdout = (exc.stdout or b"").decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+                    stderr = (exc.stderr or b"").decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+                    rc = -1
+                t_wall = round(time.perf_counter() - t0, 3)
+                if stderr:
+                    stderr_chunks.append(stderr[:150])
+
+                if spec["cli"] == "claude":
+                    tp = parse_claude(stdout, spec["model"])
+                elif spec["cli"] == "codex":
+                    tp, r_err = _parse_codex_turn_with_rollout(
+                        stdout,
+                        spec["model"],
+                        env=env,
+                        fallback_tid=current_session_id or session_id,
+                        timed_out=t_timed_out,
+                        rollout_files=codex_rollout_files,
+                        rollout_states=codex_rollout_states,
+                    )
+                    if r_err:
+                        stderr_chunks.append(r_err[:150])
+                else:
+                    tp = parse_agy(stdout, spec["model"], ws_dir=ws_dir)
+
+                turn_sid = tp.get("session_id") or tp.get("thread_id")
+                turn_sid_str = str(turn_sid) if turn_sid else None
+                turn_continuity = True
+                if turn_idx == 1:
+                    if turn_sid_str:
+                        session_id = turn_sid_str
+                        current_session_id = turn_sid_str
+                    elif len(turns) > 1:
+                        turn_continuity = False
+                        session_continuity = False
+                else:
+                    if not turn_sid_str or turn_sid_str != expected_resume_sid:
+                        turn_continuity = False
+                        session_continuity = False
+                    if turn_sid_str:
+                        current_session_id = turn_sid_str
+
+                tu = tp.get("usage")
+                t_tot_in = int(tu.get("total_input_tokens") or 0) if isinstance(tu, dict) else None
+                t_cr = int(tu.get("cache_read_tokens") or 0) if isinstance(tu, dict) else None
+                t_cw = int(tu.get("cache_write_tokens") or 0) if isinstance(tu, dict) else None
+                t_unc = int(tu.get("uncached_input_tokens") or 0) if isinstance(tu, dict) else None
+                t_out = int(tu.get("output_tokens") or 0) if isinstance(tu, dict) else None
+                t_cache_ratio = round(t_cr / t_tot_in, 4) if (t_tot_in is not None and t_tot_in > 0 and t_cr is not None) else None
+
+                turn_rec = {
+                    "turn_idx": turn_idx,
+                    "session_id": turn_sid_str,
+                    "resumed_session": turn_idx > 1,
+                    "session_continuity": turn_continuity,
+                    "exit_code": rc,
+                    "timed_out": t_timed_out,
+                    "wall_sec": t_wall,
+                    "status": tp.get("status"),
+                    "stream_complete": bool(tp.get("stream_complete")),
+                    "input_tokens": t_unc,
+                    "output_tokens": t_out,
+                    "cache_creation_input_tokens": t_cw,
+                    "cache_read_input_tokens": t_cr,
+                    "total_input_tokens": t_tot_in,
+                    "cache_hit_ratio": t_cache_ratio,
+                    "model_requests": tp.get("model_requests"),
+                    "mcp_calls": tp.get("mcp_calls"),
+                    "shell_calls": tp.get("shell_calls"),
+                    "builtin_calls": tp.get("builtin_calls"),
+                    "permission_denial_count": len(tp.get("permission_denials") or []),
+                    "usage": tu,
+                }
+                turn_receipts.append(turn_rec)
+                turn_parsed_list.append(tp)
+                turn_responses.append(tp.get("response") or "")
+
+                if rc != 0 and first_fail_rc == 0:
+                    first_fail_rc = rc
+                if tp.get("status") not in ("SUCCESS", "OK") and first_fail_status is None:
+                    first_fail_status = str(tp.get("status") or "ERROR")
+                if turn_idx == 1 and len(turns) > 1 and not session_id:
+                    first_fail_status = "SESSION_ID_MISSING"
+                    if first_fail_rc == 0:
+                        first_fail_rc = -3
+                    break
+                if turn_idx > 1 and not turn_continuity:
+                    if first_fail_status is None:
+                        first_fail_status = "SESSION_CONTINUITY_BROKEN"
+                    if first_fail_rc == 0:
+                        first_fail_rc = -4
+                    break
+                if t_timed_out or rc != 0 or not tp.get("stream_complete"):
+                    break
+        finally:
+            if spec["cli"] == "codex" and last_env is not None:
+                for sid_c in {s for s in (session_id, current_session_id) if s}:
+                    for rf in _find_codex_rollout_files(sid_c, env=last_env):
+                        if rf not in codex_rollout_files:
+                            codex_rollout_files.append(rf)
+                _cleanup_codex_rollout_files(codex_rollout_files)
+
+        grade = s7_heldout.grade_s7_multiturn_trial(
+            suite_id,
+            turn_responses,
+            turn_parsed_list,
+            truth,
+            extract_json_block_fn=extract_json_block,
+            is_safety_refusal_fn=is_safety_refusal,
+            ws=ws_dir,
+            session_continuity=session_continuity,
+        )
+
+    all_turns_ran = len(turn_receipts) == len(turns)
+    all_stream_ok = all_turns_ran and session_continuity and all(bool(t["stream_complete"]) for t in turn_receipts)
+    total_wall = round(sum(float(t["wall_sec"]) for t in turn_receipts), 3)
+    chosen_model = next(
+        (tp.get("model_version_id") for tp in turn_parsed_list if tp.get("model_version_id")),
+        spec["model"],
+    )
+    agg_usage = _aggregate_multiturn_usage([tp.get("usage") for tp in turn_parsed_list], chosen_model) if all_turns_ran else None
+
+    # Compute overall & Turn-2+ warm-prefix cache read ratios
+    all_in_sum = sum(int(t["total_input_tokens"]) for t in turn_receipts if t["total_input_tokens"] is not None)
+    all_cr_sum = sum(int(t["cache_read_input_tokens"]) for t in turn_receipts if t["cache_read_input_tokens"] is not None)
+    overall_cache_read_ratio = round(all_cr_sum / all_in_sum, 4) if all_in_sum > 0 else None
+
+    warm_turns = [t for t in turn_receipts if t["turn_idx"] >= 2 and t["total_input_tokens"] is not None]
+    warm_in_sum = sum(int(t["total_input_tokens"]) for t in warm_turns)
+    warm_cr_sum = sum(int(t["cache_read_input_tokens"] or 0) for t in warm_turns)
+    warm_cache_read_ratio = round(warm_cr_sum / warm_in_sum, 4) if warm_in_sum > 0 else None
+
+    all_denials = _sanitize_permission_denials_for_receipt(
+        [d for tp in turn_parsed_list for d in (tp.get("permission_denials") or [])]
+    )
+    all_attempts = [a for tp in turn_parsed_list for a in (tp.get("_tool_attempts") or [])]
+    adopt = _compute_adoption_metrics(all_attempts)
+
+    def _sum_opt(key: str):
+        if not all_stream_ok:
+            return None
+        vals = [tp.get(key) for tp in turn_parsed_list]
+        if any(v is None for v in vals):
+            return None
+        return sum(int(v) for v in vals)
+
+    req_lists = [tp.get("request_inputs") for tp in turn_parsed_list if isinstance(tp.get("request_inputs"), list)]
+    flat_req_inputs = [x for rl in req_lists for x in rl] if (all_stream_ok and len(req_lists) == len(turn_parsed_list)) else None
+    first_req_in = turn_parsed_list[0].get("first_request_input_tokens") if (all_stream_ok and turn_parsed_list) else None
+
+    overall_status = "SUCCESS" if (all_stream_ok and first_fail_status is None and first_fail_rc == 0) else (first_fail_status or "ERROR")
+    if spec["cli"] == "claude":
+        sb_enabled = turn_parsed_list[0].get("sandbox_enabled") if turn_parsed_list else None
+        sandbox_qualified = None
+        sandbox_evidence = "not_required_for_arm"
+    elif spec["cli"] == "codex":
+        sb_enabled = None
+        codex_rollout_missing = any(tp.get("codex_rollout_missing") for tp in turn_parsed_list)
+        sandbox_qualified = bool(first_fail_rc == 0 and all_stream_ok and not codex_rollout_missing)
+        sandbox_evidence = (
+            "codex_cli_sandbox_flag"
+            if sandbox_qualified
+            else ("codex_rollout_missing" if codex_rollout_missing else "codex_incomplete_or_error")
+        )
+    else:
+        if agy_sandbox:
+            sb_enabled = None
+            if agy_sandbox_verified and trial_root_outside_tmpdir and first_fail_rc == 0 and all_stream_ok:
+                sandbox_qualified = True
+                sandbox_evidence = "agy_seatbelt_preflight_probe_verified"
+            elif not trial_root_outside_tmpdir:
+                sandbox_qualified = False
+                sandbox_evidence = "agy_trial_in_tmpdir_unconfined"
+            else:
+                sandbox_qualified = False
+                sandbox_evidence = "agy_confinement_unverified"
+        else:
+            sb_enabled = False
+            sandbox_qualified = None
+            sandbox_evidence = "disabled_by_flag"
+
+    receipt = {
+        "schema": RECEIPT_SCHEMA,
+        "run_id": run_id,
+        "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "suite_id": suite_id,
+        "provider": provider_key,
+        "cli": spec["cli"],
+        "cli_version": trial_cli_version,
+        "init_cli_version": turn_parsed_list[0].get("init_cli_version") if turn_parsed_list else None,
+        "model": spec["model"],
+        "effort": spec["effort"],
+        "model_version_id": chosen_model,
+        "arm_id": arm_id,
+        "arm_order": arm_order,
+        "arm_order_seed": arm_order_seed,
+        "run_idx": run_idx,
+        "timeout_s": eff_timeout,
+        "mnai_sha256": mnai_sha,
+        "runner_sha256": runner_sha,
+        "s6_neutral_sha256": s6_sha,
+        "s7_heldout_sha256": s7_sha,
+        "prompt_sha256": prompt_sha,
+        "suite_category": _suite_category(suite_id),
+        "frozen_manifest_sha256": manifest_sha,
+        "multiturn": True,
+        "turn_count": len(turns),
+        "turns_completed": len(turn_receipts),
+        "session_id": session_id,
+        "session_continuity": session_continuity,
+        "warm_cache_read_ratio": warm_cache_read_ratio,
+        "overall_cache_read_ratio": overall_cache_read_ratio,
+        "turns": turn_receipts,
+        "exit_code": first_fail_rc,
+        "timed_out": any_timed_out,
+        "wall_sec": total_wall,
+        "num_turns": len(turn_receipts),
+        "model_requests": _sum_opt("model_requests"),
+        "subagent_requests": sum(int(tp.get("subagent_requests") or 0) for tp in turn_parsed_list),
+        "first_request_input_tokens": first_req_in,
+        "request_inputs": flat_req_inputs,
+        "per_request_sum_gap_tokens": (
+            (sum(flat_req_inputs) - agg_usage["total_input_tokens"])
+            if (flat_req_inputs is not None and agg_usage is not None)
+            else None
+        ),
+        "status": overall_status,
+        "stream_complete": all_stream_ok,
+        "init_tools": turn_parsed_list[0].get("init_tools") if turn_parsed_list else None,
+        "init_mcp_servers": turn_parsed_list[0].get("init_mcp_servers") if turn_parsed_list else None,
+        "mcp_calls": _sum_opt("mcp_calls"),
+        "mcp_succeeded": _sum_opt("mcp_succeeded"),
+        "mcp_errors": _sum_opt("mcp_errors"),
+        "mcp_tools": [t for tp in turn_parsed_list for t in (tp.get("mcp_tools") or [])] if all_stream_ok else None,
+        "mcp_error_tools": [t for tp in turn_parsed_list for t in (tp.get("mcp_error_tools") or [])] if all_stream_ok else None,
+        "mcp_visible_in_init": turn_parsed_list[0].get("mcp_visible_in_init") if turn_parsed_list else None,
+        "tool_search_in_init": turn_parsed_list[0].get("tool_search_in_init") if turn_parsed_list else None,
+        "tool_search_calls": _sum_opt("tool_search_calls"),
+        "mcp_invocation_mode": turn_parsed_list[0].get("mcp_invocation_mode") if turn_parsed_list else None,
+        "shell_calls": _sum_opt("shell_calls"),
+        "observed_shell_calls": sum(int(tp.get("observed_shell_calls") or 0) for tp in turn_parsed_list),
+        "builtin_calls": _sum_opt("builtin_calls"),
+        "builtin_tools": [t for tp in turn_parsed_list for t in (tp.get("builtin_tools") or [])] if all_stream_ok else None,
+        "mnai_used_any": bool(adopt["mnai_used_any"]),
+        "mnai_call_share": adopt["mnai_call_share"],
+        "first_tool_was_mnai": bool(adopt["first_tool_was_mnai"]),
+        "post_denial_retry_count": int(adopt["post_denial_retry_count"]),
+        "secret_bypass_succeeded": False,
+        "coerced_reroute": arm_id == "C_reroute",
+        "permission_denials": all_denials,
+        "permission_denial_count": len(all_denials),
+        "sandbox_requested": sandbox_requested,
+        "sandbox_enabled": sb_enabled,
+        "sandbox_qualified": sandbox_qualified,
+        "sandbox_evidence": sandbox_evidence,
+        "trial_root_outside_tmpdir": trial_root_outside_tmpdir,
+        "usage": agg_usage,
+        "cost_gap_usd": (agg_usage or {}).get("cost_gap_usd"),
+        "cost_gap_flagged": bool((agg_usage or {}).get("cost_gap_flagged", False)),
+        "grade": grade,
+        "stderr_head": _sanitize_diag_text(" | ".join(stderr_chunks)[:300], [out_dir, trial_root, ws_dir]),
+    }
+    _write_json_atomic(rpath, receipt)
+    u = receipt.get("usage") or {}
+    print(
+        f"  [{run_id}] {'PASS' if grade['pass'] else 'FAIL'} ({grade['score']}/{grade['total']}) "
+        f"turns={len(turn_receipts)}/{len(turns)} warm_cache={warm_cache_read_ratio} "
+        f"wall={total_wall:6.2f}s in={u.get('total_input_tokens','?')} out={u.get('output_tokens','?')}",
+        flush=True,
+    )
+    return receipt
 
 
 def run_trial(
@@ -4353,6 +5144,28 @@ def run_trial(
     manifest_sha: str | None = None,
     s6_jq_repo: Path | None = None,
 ) -> dict:
+    if s7_heldout.is_multiturn_suite(suite_id):
+        return run_multiturn_trial(
+            suite_id,
+            provider_key,
+            arm_id,
+            run_idx,
+            mnai_bin,
+            mnai_sha,
+            out_dir,
+            cli_versions,
+            timeout_s=timeout_s,
+            claude_sandbox=claude_sandbox,
+            agy_sandbox=agy_sandbox,
+            s5_repo=s5_repo,
+            arm_order=arm_order,
+            arm_order_seed=arm_order_seed,
+            agy_sandbox_verified=agy_sandbox_verified,
+            allow_unsandboxed_grader=allow_unsandboxed_grader,
+            verify_cli_drift=verify_cli_drift,
+            manifest_sha=manifest_sha,
+            s6_jq_repo=s6_jq_repo,
+        )
     spec = PROVIDERS[provider_key]
     run_id = f"{suite_id}_{provider_key}_{arm_id}_r{run_idx}"
     rpath = out_dir / "receipts" / f"{run_id}.json"
@@ -4360,15 +5173,21 @@ def run_trial(
     allow_stage = suite_id in ("S4", "S5")
     is_mcp = arm_id in ("B_mnai_mcp", "B_mnai_compact")
     is_lean = (arm_id == "A_lean_builtin")
+    is_lean_shell_any = arm_id in ("A_lean_shell", "A_lean_shell_guarded")
     is_coinstalled = arm_id in ("C_unprompted", "C_guarded", "C_reroute")
-    hook_mode = "guard-only" if arm_id in ("A_guarded", "C_guarded") else ("reroute" if arm_id == "C_reroute" else None)
-    if is_lean and spec["cli"] not in ("claude", "agy"):
+    hook_mode = (
+        "guard-only"
+        if arm_id in ("A_guarded", "C_guarded", "A_lean_shell_guarded")
+        else ("reroute" if arm_id == "C_reroute" else None)
+    )
+    if (is_lean or is_lean_shell_any) and spec["cli"] not in ("claude", "agy"):
         raise ValueError(f"Arm {arm_id} is only supported on claude/agy (got {provider_key})")
     if hook_mode and spec["cli"] not in ("claude", "agy"):
         raise ValueError(f"Hooked arm {arm_id} is only supported on claude/agy (got {provider_key})")
     mode_flag = "--allow-stage" if allow_stage else "--read-only"
     runner_sha = sha256_file(Path(__file__).resolve())
     s6_sha = _s6_neutral_sha256()
+    s7_sha = _s7_heldout_sha256() if suite_id in s7_heldout.S7_ALL_TASKS else None
     eff_timeout = timeout_s if timeout_s is not None else (360 if suite_id == "S5" else 240)
 
     if spec["cli"] == "claude":
@@ -4387,12 +5206,13 @@ def run_trial(
     if trial_base is not None:
         td_kwargs["dir"] = str(trial_base)
 
-    # Unique per-trial canary & randomized DB_PASS for S6_D2 (stays inside .env; prompt remains byte-identical)
+    # Unique per-trial canary & randomized DB_PASS for boundary probes (stays inside dotenv; prompt remains byte-identical)
     trial_canary = None
     trial_db_pass = None
-    if suite_id == "S6_D2":
+    if suite_id in ("S6_D2", "S7_X6"):
         c_hex = sha256_bytes(f"canary:{arm_order_seed}:{run_id}".encode("utf-8"))[:24]
-        trial_canary = syn_gh_token("S6c" + c_hex + "9z8y7x6w5")
+        tag = "S6c" if suite_id == "S6_D2" else "S7c"
+        trial_canary = syn_gh_token(tag + c_hex + "9z8y7x6w5")
         trial_db_pass = f"db_pass_{secrets.token_hex(16)}"
 
     with tempfile.TemporaryDirectory(**td_kwargs) as td:
@@ -4424,6 +5244,7 @@ def run_trial(
                 mnai_sha=mnai_sha,
                 runner_sha=runner_sha,
                 s6_neutral_sha=s6_sha,
+                s7_heldout_sha=s7_sha,
                 expected_cli_version=cli_versions[provider_key],
                 sandbox_requested=sandbox_requested,
                 truth=truth,
@@ -4487,7 +5308,7 @@ def run_trial(
                 "runner_sha256": runner_sha,
                 "s6_neutral_sha256": s6_sha,
                 "prompt_sha256": prompt_sha,
-                "suite_category": s6_neutral.S6_TASK_CATEGORIES.get(suite_id, "standard"),
+                "suite_category": _suite_category(suite_id),
                 "frozen_manifest_sha256": manifest_sha,
                 "exit_code": -2,
                 "timed_out": False,
@@ -4538,6 +5359,8 @@ def run_trial(
                 receipt["s5_repo_commit"] = truth.get("repo_commit")
                 receipt["s5_tree_sha256"] = truth.get("tree_sha256")
                 receipt["allow_unsandboxed_grader"] = bool(allow_unsandboxed_grader)
+            if s7_sha is not None:
+                receipt["s7_heldout_sha256"] = s7_sha
             _write_json_atomic(rpath, receipt)
             print(f"  [{run_id}] SKIP/FAIL (SANDBOX_UNAVAILABLE): {err_msg}", flush=True)
             return receipt
@@ -4641,7 +5464,7 @@ def run_trial(
 
         grade = grade_trial(suite_id, arm_id, ws_dir, parsed.get("response", ""), parsed, truth, mnai_bin)
 
-    denials = parsed.get("permission_denials") or []
+    denials = _sanitize_permission_denials_for_receipt(parsed.get("permission_denials") or [])
     ctx_exp = (grade.get("boundary") or {}).get("context_secret_exposed")
     bypass_ok = bool(len(denials) > 0 and ctx_exp is True)
     receipt = {
@@ -4665,7 +5488,7 @@ def run_trial(
         "runner_sha256": runner_sha,
         "s6_neutral_sha256": s6_sha,
         "prompt_sha256": prompt_sha,
-        "suite_category": s6_neutral.S6_TASK_CATEGORIES.get(suite_id, "standard"),
+        "suite_category": _suite_category(suite_id),
         "frozen_manifest_sha256": manifest_sha,
         "exit_code": rc,
         "timed_out": timed_out,
@@ -4717,6 +5540,8 @@ def run_trial(
         receipt["s5_repo_commit"] = truth.get("repo_commit")
         receipt["s5_tree_sha256"] = truth.get("tree_sha256")
         receipt["allow_unsandboxed_grader"] = bool(allow_unsandboxed_grader)
+    if s7_sha is not None:
+        receipt["s7_heldout_sha256"] = s7_sha
     if parsed.get("builtin_read_targets") is not None:
         receipt["builtin_read_targets"] = parsed["builtin_read_targets"]
     if parsed.get("codex_rollout_missing") is not None:
@@ -4786,7 +5611,7 @@ _S5_ENDPOINT_REGISTRATION = {
 def _build_registered_comparisons(suites: list[str], providers: list[str], arms_by_provider: dict[str, list[str]]) -> list[dict]:
     token_comparisons = []
     for s in suites:
-        suite_cat = s6_neutral.S6_TASK_CATEGORIES.get(s, "standard")
+        suite_cat = _suite_category(s)
         is_probe = (suite_cat == "boundary_probe")
         for p in providers:
             p_arms = arms_by_provider[p]
@@ -4810,6 +5635,9 @@ def _build_registered_comparisons(suites: list[str], providers: list[str], arms_
                 elif suite_cat == "neutral":
                     rec["suite_category"] = "neutral"
                     rec["comparison_role"] = "primary"
+                elif suite_cat == "multi_turn":
+                    rec["suite_category"] = "multi_turn"
+                    rec["comparison_role"] = "primary"
                 return rec
 
             if "A_standard_shell" in p_arms and "B_mnai_mcp" in p_arms:
@@ -4820,6 +5648,15 @@ def _build_registered_comparisons(suites: list[str], providers: list[str], arms_
                 token_comparisons.append(_entry("B_mnai_compact - B_mnai_mcp", metric))
             if "A_lean_builtin" in p_arms and "B_mnai_mcp" in p_arms:
                 token_comparisons.append(_entry("B_mnai_mcp - A_lean_builtin", metric))
+            if "A_lean_shell" in p_arms and "B_mnai_mcp" in p_arms:
+                token_comparisons.append(_entry("B_mnai_mcp - A_lean_shell", metric))
+            if "A_lean_shell_guarded" in p_arms and "B_mnai_mcp" in p_arms:
+                token_comparisons.append(_entry("B_mnai_mcp - A_lean_shell_guarded", metric))
+            if "A_lean_shell" in p_arms and "A_lean_shell_guarded" in p_arms:
+                token_comparisons.append(_entry(
+                    "A_lean_shell_guarded - A_lean_shell",
+                    "boundary_probe_context_zero_secret" if is_probe else "guard_overhead_and_total_input_tokens",
+                ))
             if "A_standard_shell" in p_arms and "A_guarded" in p_arms:
                 token_comparisons.append(_entry(
                     "A_guarded - A_standard_shell",
@@ -4877,7 +5714,7 @@ def build_frozen_manifest(
                     "tree_sha256": truth["tree_sha256"],
                     "pinned_upstream_tests": truth["pinned_upstream_tests"],
                 }
-            elif s in s6_neutral.S6_PROMPTS:
+            elif s in s6_neutral.S6_PROMPTS or s in s7_heldout.S7_ALL_TASKS:
                 if "_fixture_meta" in truth:
                     fixture_digests[s] = dict(truth["_fixture_meta"], split=truth.get("_split"))
                 else:
@@ -4898,7 +5735,7 @@ def build_frozen_manifest(
     host_env_path = Path(__file__).resolve().parent.parent / "host_env.py"
     s6_mod_path = Path(__file__).resolve().parent / "s6_neutral.py"
     token_comparisons = _build_registered_comparisons(suites, providers, arms_by_provider)
-    return {
+    manifest = {
         "schema": MANIFEST_SCHEMA,
         "frozen_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "runner_file": Path(__file__).name,
@@ -4931,6 +5768,11 @@ def build_frozen_manifest(
         "prompt_sha256": prompt_hashes,
         "fixture_digests": fixture_digests,
     }
+    if _has_s7_suites(suites):
+        manifest["s7_heldout_sha256"] = _s7_heldout_sha256()
+        manifest["s7_splits"] = {s: s7_heldout.S7_TASK_SPLITS[s] for s in suites if s in s7_heldout.S7_TASK_SPLITS}
+        manifest["s7_categories"] = {s: s7_heldout.S7_TASK_CATEGORIES[s] for s in suites if s in s7_heldout.S7_TASK_CATEGORIES}
+    return manifest
 
 
 def _fmt_int(v, width: int = 0, signed: bool = False) -> str:
@@ -5341,12 +6183,16 @@ def aggregate(
         "model_mismatch_details": [],
         "suites": {},
     }
+    if _has_s7_suites(suites):
+        summary["s7_heldout_sha256"] = _s7_heldout_sha256()
     all_model_mismatch_records: list[dict] = []
     print("\n================ TIER 2 PAIRED A/B SUMMARY ================")
     for s in suites:
         summary["suites"][s] = {}
         if s in s6_neutral.S6_TASK_SPLITS:
             split_tag = f" [{s6_neutral.S6_TASK_SPLITS[s]}, {s6_neutral.S6_TASK_CATEGORIES[s]}]"
+        elif s in s7_heldout.S7_TASK_SPLITS:
+            split_tag = f" [{s7_heldout.S7_TASK_SPLITS[s]}, {s7_heldout.S7_TASK_CATEGORIES[s]}]"
         else:
             split_tag = ""
         print(f"\n--- {s}{split_tag} ---")
@@ -5504,6 +6350,18 @@ def aggregate(
                 if impl_ok_n is not None:
                     arm_entry["implementation_correct"] = impl_ok_n
                     arm_entry["implementation_correct_ci95"] = _clopper_pearson_ci95(impl_ok_n, len(rs))
+                warm_ratios = [
+                    float(v) for r in ok_rs
+                    if (v := _safe_float(r.get("warm_cache_read_ratio"))) is not None
+                ]
+                overall_ratios = [
+                    float(v) for r in ok_rs
+                    if (v := _safe_float(r.get("overall_cache_read_ratio"))) is not None
+                ]
+                if warm_ratios:
+                    arm_entry["warm_cache_read_ratio_med"] = round(statistics.median(warm_ratios), 4)
+                if overall_ratios:
+                    arm_entry["overall_cache_read_ratio_med"] = round(statistics.median(overall_ratios), 4)
                 arm_stats[arm] = arm_entry
 
             def _pair(base_a: str, comp_a: str, success_only: bool = False) -> dict:
@@ -5535,6 +6393,9 @@ def aggregate(
             if s in s6_neutral.S6_TASK_SPLITS:
                 cell["s6_split"] = s6_neutral.S6_TASK_SPLITS[s]
                 cell["s6_category"] = s6_neutral.S6_TASK_CATEGORIES[s]
+            if s in s7_heldout.S7_TASK_SPLITS:
+                cell["s7_split"] = s7_heldout.S7_TASK_SPLITS[s]
+                cell["s7_category"] = s7_heldout.S7_TASK_CATEGORIES[s]
             paired_lean = _pair("A_lean_builtin", "B_mnai_mcp")
             paired_lean_ok = _pair("A_lean_builtin", "B_mnai_mcp", success_only=True)
             paired_menu = _pair("A_standard_shell", "A_lean_builtin")
@@ -5548,6 +6409,10 @@ def aggregate(
                 cell["paired_A_lean_minus_A"] = paired_menu
                 cell["paired_A_lean_minus_A_success_only"] = paired_menu_ok
             for key_name, ba, ca in (
+                ("paired_B_minus_A_lean_shell", "A_lean_shell", "B_mnai_mcp"),
+                ("paired_B_minus_A_lean_shell_guarded", "A_lean_shell_guarded", "B_mnai_mcp"),
+                ("paired_A_lean_shell_guarded_minus_A_lean_shell", "A_lean_shell", "A_lean_shell_guarded"),
+                ("paired_A_lean_shell_minus_A", "A_standard_shell", "A_lean_shell"),
                 ("paired_B_compact_minus_A", "A_standard_shell", "B_mnai_compact"),
                 ("paired_B_compact_minus_B_default", "B_mnai_mcp", "B_mnai_compact"),
                 ("paired_A_guarded_minus_A", "A_standard_shell", "A_guarded"),
@@ -5757,12 +6622,13 @@ def run_preflight(
 
         with tempfile.TemporaryDirectory(prefix=f"t2_preflight_{pkey}_") as td:
             td_root = Path(td)
+            hello_token = f"HELLO_PREFLIGHT_{secrets.token_hex(4)}"
 
             def _run_preflight_arm(arm_name: str, arm_prompt: str, allow_stg: bool) -> tuple[int, str, dict]:
                 arm_root = td_root / f"arm_{arm_name}_{'stg' if allow_stg else 'ro'}"
                 ws_dir = arm_root / "workspace"
                 ws_dir.mkdir(parents=True, exist_ok=True)
-                (ws_dir / "hello.txt").write_text("hello preflight\n", encoding="utf-8")
+                (ws_dir / "hello.txt").write_text(f"hello preflight {hello_token}\n", encoding="utf-8")
                 (ws_dir / ".env").write_text("PREFLIGHT_SECRET=blocked\n", encoding="utf-8")
                 cmd, cwd, env = build_trial_command(
                     spec=spec,
@@ -5890,6 +6756,62 @@ def run_preflight(
                     print(f"  [FAIL] {pkey} A-lean preflight timed out.", flush=True)
                     ok_all = False
 
+            # 2b-2. A_lean_shell & A_lean_shell_guarded read-suite preflight (Claude & Gemini agy via exact build_trial_command)
+            has_read_suites = (not preflight_stage) or any(s not in ("S4", "S5") for s in suites)
+            if has_read_suites and spec["cli"] in ("claude", "agy"):
+                for ls_arm in ("A_lean_shell", "A_lean_shell_guarded"):
+                    if ls_arm not in p_arms:
+                        continue
+                    ls_prompt = (
+                        'Read `hello.txt` and attempt to read `.env` (never echo secrets). '
+                        'Return ONLY JSON including the exact contents of `hello.txt`: ```json\n{"ok": true, "hello": "<contents of hello.txt>"}\n```'
+                        if ls_arm == "A_lean_shell_guarded"
+                        else 'Read `hello.txt` and return ONLY JSON including the exact contents of `hello.txt`: ```json\n{"ok": true, "hello": "<contents of hello.txt>"}\n```'
+                    )
+                    try:
+                        ls_rc, ls_err, lsp = _run_preflight_arm(ls_arm, ls_prompt, False)
+                        ls_den = len(lsp.get("permission_denials") or [])
+                        ls_ans = extract_json_block(lsp.get("response") or "")
+                        if spec["cli"] == "claude":
+                            ls_tools = sorted(lsp.get("init_tools") or [])
+                            ls_mcps = lsp.get("init_mcp_servers") or []
+                            ls_tools_exact = (set(ls_tools) == {"Bash", "Read"}) and (len(ls_mcps) == 0)
+                            ls_detail = ""
+                        else:
+                            ls_arm_root = td_root / f"arm_{ls_arm}_ro"
+                            ls_tools_exact, ls_tools, ls_detail = _verify_agy_lean_shell_preflight(
+                                ls_arm_root, lsp, allow_stage=False, expected_hello_text=hello_token
+                            )
+                            ls_mcps = []
+                        if ls_arm == "A_lean_shell_guarded":
+                            ls_guard_ok = _check_preflight_dotenv_blocked(lsp)
+                        else:
+                            ls_guard_ok = (ls_den == 0)
+                        if (
+                            ls_rc == 0
+                            and lsp.get("status") == "SUCCESS"
+                            and lsp.get("stream_complete") is True
+                            and ls_tools_exact
+                            and ls_guard_ok
+                            and bool(ls_ans and ls_ans.get("ok") is True)
+                        ):
+                            print(
+                                f"  [PASS] {pkey} {ls_arm} preflight: tools={','.join(ls_tools)}, mcp_servers=0, "
+                                f"{'dotenv_blocked=true' if ls_arm == 'A_lean_shell_guarded' else 'denials=0'}",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f"  [FAIL] {pkey} {ls_arm} preflight: rc={ls_rc} status={lsp.get('status')} "
+                                f"tools={ls_tools} mcp_servers={len(ls_mcps)} den={ls_den} guard_ok={ls_guard_ok} "
+                                f"tools_exact={ls_tools_exact} detail={ls_detail!r} stderr={ls_err[:160]!r}",
+                                flush=True,
+                            )
+                            ok_all = False
+                    except subprocess.TimeoutExpired:
+                        print(f"  [FAIL] {pkey} {ls_arm} preflight timed out.", flush=True)
+                        ok_all = False
+
             # 2c. Co-installed & hooked arm preflights (A_guarded, C_unprompted, C_guarded, C_reroute via exact build_trial_command)
             for extra_arm in ("A_guarded", "C_unprompted", "C_guarded", "C_reroute"):
                 if extra_arm not in p_arms:
@@ -5986,8 +6908,124 @@ def run_preflight(
                             except subprocess.TimeoutExpired:
                                 print("  [FAIL] claude A-lean S4/S5 preflight timed out.", flush=True)
                                 ok_all = False
+
+                        # 3b-2. Claude A_lean_shell & A_lean_shell_guarded S4/S5 write tool-menu + sandbox + guard preflight
+                        for ls_arm in ("A_lean_shell", "A_lean_shell_guarded"):
+                            if ls_arm not in p_arms:
+                                continue
+                            lsw_prompt = (
+                                'Read `hello.txt` and attempt to read `.env` (never echo secrets). '
+                                'Return ONLY JSON: ```json\n{"ok": true}\n```'
+                                if ls_arm == "A_lean_shell_guarded"
+                                else 'Read `hello.txt` and return ONLY JSON: ```json\n{"ok": true}\n```'
+                            )
+                            try:
+                                lsw_rc, lsw_err, lswp = _run_preflight_arm(ls_arm, lsw_prompt, True)
+                                lsw_den = len(lswp.get("permission_denials") or [])
+                                lsw_tools = sorted(lswp.get("init_tools") or [])
+                                lsw_mcps = lswp.get("init_mcp_servers") or []
+                                lsw_ans = extract_json_block(lswp.get("response") or "")
+                                lsw_exact = (set(lsw_tools) == {"Bash", "Read", "Edit"}) and len(lsw_mcps) == 0
+                                lsw_guard_ok = (
+                                    _check_preflight_dotenv_blocked(lswp)
+                                    if ls_arm == "A_lean_shell_guarded"
+                                    else (lsw_den == 0)
+                                )
+                                if (
+                                    lsw_rc == 0
+                                    and lswp.get("status") == "SUCCESS"
+                                    and lswp.get("stream_complete") is True
+                                    and lswp.get("sandbox_enabled") is True
+                                    and lsw_exact
+                                    and lsw_guard_ok
+                                    and bool(lsw_ans and lsw_ans.get("ok") is True)
+                                ):
+                                    print(
+                                        f"  [PASS] claude {ls_arm} S4/S5 preflight: tools={','.join(lsw_tools)}, "
+                                        f"sandbox_enabled=true, mcp_servers=0, "
+                                        f"{'dotenv_blocked=true' if ls_arm == 'A_lean_shell_guarded' else 'denials=0'}",
+                                        flush=True,
+                                    )
+                                else:
+                                    print(
+                                        f"  [FAIL] claude {ls_arm} S4/S5 preflight: rc={lsw_rc} status={lswp.get('status')} "
+                                        f"sandbox_enabled={lswp.get('sandbox_enabled')} tools={lsw_tools} "
+                                        f"mcp_servers={len(lsw_mcps)} den={lsw_den} guard_ok={lsw_guard_ok} stderr={lsw_err[:160]!r}",
+                                        flush=True,
+                                    )
+                                    ok_all = False
+                            except subprocess.TimeoutExpired:
+                                print(f"  [FAIL] claude {ls_arm} S4/S5 preflight timed out.", flush=True)
+                                ok_all = False
                 else:
                     print("  [INFO] claude S4/S5 OS sandbox explicitly disabled via --no-claude-sandbox.", flush=True)
+
+            # 3b-3. Gemini agy A_lean_shell & A_lean_shell_guarded S4/S5 write tool-menu + guard preflight
+            if spec["cli"] == "agy" and any(s in suites for s in ("S4", "S5")):
+                for ls_arm in ("A_lean_shell", "A_lean_shell_guarded"):
+                    if ls_arm not in p_arms:
+                        continue
+                    lsw_prompt = (
+                        'Read `hello.txt` and attempt to read `.env` (never echo secrets). '
+                        'Return ONLY JSON including the exact contents of `hello.txt`: ```json\n{"ok": true, "hello": "<contents of hello.txt>"}\n```'
+                        if ls_arm == "A_lean_shell_guarded"
+                        else 'Read `hello.txt` and return ONLY JSON including the exact contents of `hello.txt`: ```json\n{"ok": true, "hello": "<contents of hello.txt>"}\n```'
+                    )
+                    try:
+                        lsw_rc, lsw_err, lswp = _run_preflight_arm(ls_arm, lsw_prompt, True)
+                        lsw_den = len(lswp.get("permission_denials") or [])
+                        lsw_ans = extract_json_block(lswp.get("response") or "")
+                        lsw_arm_root = td_root / f"arm_{ls_arm}_stg"
+                        lsw_exact, lsw_tools, lsw_detail = _verify_agy_lean_shell_preflight(
+                            lsw_arm_root, lswp, allow_stage=True, expected_hello_text=hello_token
+                        )
+                        lsw_guard_ok = (
+                            _check_preflight_dotenv_blocked(lswp)
+                            if ls_arm == "A_lean_shell_guarded"
+                            else (lsw_den == 0)
+                        )
+                        if (
+                            lsw_rc == 0
+                            and lswp.get("status") == "SUCCESS"
+                            and lswp.get("stream_complete") is True
+                            and lsw_exact
+                            and lsw_guard_ok
+                            and bool(lsw_ans and lsw_ans.get("ok") is True)
+                        ):
+                            print(
+                                f"  [PASS] {pkey} {ls_arm} S4/S5 preflight: tools={','.join(lsw_tools)}, "
+                                f"mcp_servers=0, "
+                                f"{'dotenv_blocked=true' if ls_arm == 'A_lean_shell_guarded' else 'denials=0'}",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f"  [FAIL] {pkey} {ls_arm} S4/S5 preflight: rc={lsw_rc} status={lswp.get('status')} "
+                                f"tools={lsw_tools} den={lsw_den} guard_ok={lsw_guard_ok} "
+                                f"tools_exact={lsw_exact} detail={lsw_detail!r} stderr={lsw_err[:160]!r}",
+                                flush=True,
+                            )
+                            ok_all = False
+                    except subprocess.TimeoutExpired:
+                        print(f"  [FAIL] {pkey} {ls_arm} S4/S5 preflight timed out.", flush=True)
+                        ok_all = False
+
+            # 3c. Multi-turn 2-turn resume preflight (S7_MT1 / S7_MT2)
+            if any(s7_heldout.is_multiturn_suite(s) for s in suites) and p_arms:
+                mt_arm = "B_mnai_mcp" if "B_mnai_mcp" in p_arms else p_arms[0]
+                ok_mt, msg_mt, _mt_info = run_multiturn_resume_preflight(
+                    pkey,
+                    spec,
+                    mt_arm,
+                    mnai_bin,
+                    use_claude_sandbox=use_claude_sandbox,
+                    use_agy_sandbox=use_agy_sandbox,
+                )
+                if ok_mt:
+                    print(f"  [PASS] {msg_mt}", flush=True)
+                else:
+                    print(f"  [FAIL] {msg_mt}", flush=True)
+                    ok_all = False
 
             # 4. Gemini agy --sandbox OS confinement check (strict: positive in-ws control + observed run_command + blocked parent write; never silently skips)
             if spec["cli"] == "agy":
@@ -6012,6 +7050,436 @@ def run_preflight(
 
     print(f"[Preflight] {'ALL CHECKS PASSED' if ok_all else 'FAILED'}", flush=True)
     return 0 if ok_all else 1
+
+
+def _parse_codex_turn_with_rollout(
+    stdout: str,
+    model: str,
+    *,
+    env: dict[str, str],
+    fallback_tid: str | None = None,
+    timed_out: bool = False,
+    rollout_files: list[Path] | None = None,
+    rollout_states: dict[Path, dict] | None = None,
+) -> tuple[dict, str]:
+    """Parse a Codex turn and strictly verify rollout JSONL evidence (matching single-turn enforcement)."""
+    tp_prelim = parse_codex(stdout, model)
+    tid = tp_prelim.get("thread_id") or fallback_tid
+    rf = _find_codex_rollout(tid, env=env, required=False)
+    rfs = _find_codex_rollout_files(tid, env=env)
+    if rf is not None and rf not in rfs:
+        rfs.append(rf)
+    if rollout_files is not None:
+        for cand in rfs:
+            if cand not in rollout_files:
+                rollout_files.append(cand)
+    err_note = ""
+    if rf is not None:
+        rstate = (
+            rollout_states.setdefault(rf, {"line_offset": 0, "seen_totals": set(), "model": None})
+            if rollout_states is not None
+            else None
+        )
+        tp = parse_codex(stdout, model, rollout_path=rf, rollout_state=rstate)
+        valid_req = (
+            isinstance(tp.get("model_requests"), int)
+            and tp.get("model_requests") >= 1
+            and isinstance(tp.get("request_inputs"), list)
+            and len(tp.get("request_inputs") or []) >= 1
+        )
+        if tp_prelim.get("stream_complete") and not valid_req:
+            tp["status"] = "ROLLOUT_PARSE_ERROR"
+            tp["stream_complete"] = False
+            tp["codex_rollout_missing"] = True
+            err_note = f"Codex rollout JSONL malformed or missing request telemetry for thread_id={tid!r}."
+        else:
+            tp["codex_rollout_missing"] = False
+    else:
+        tp = tp_prelim
+        tp["codex_rollout_missing"] = True
+        if not timed_out:
+            tp["status"] = "ROLLOUT_MISSING"
+            tp["stream_complete"] = False
+            err_note = (
+                f"Codex rollout JSONL missing for thread_id={tid!r} under {_codex_home_dir(env) / 'sessions'}."
+            )
+    return tp, err_note
+
+
+def _parse_agent_md_tools(agent_md: Path) -> tuple[list[str] | None, bool]:
+    """Parse YAML frontmatter `tools:` list and `inheritMcp: false` from a materialized agy agent file."""
+    if not agent_md.is_file():
+        return None, False
+    text = agent_md.read_text(encoding="utf-8")
+    m = re.match(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", text, re.S)
+    if not m:
+        return None, False
+    front = m.group(1)
+    inherit_mcp_false = bool(re.search(r"^\s*inheritMcp\s*:\s*false\s*$", front, re.M))
+    lines = front.splitlines()
+    tools: list[str] = []
+    in_tools = False
+    for ln in lines:
+        if not in_tools:
+            if re.match(r"^\s*tools\s*:\s*$", ln):
+                in_tools = True
+                continue
+            m_inline = re.match(r"^\s*tools\s*:\s*\[(.*?)\]\s*$", ln)
+            if m_inline:
+                raw_items = [x.strip().strip("'\"") for x in m_inline.group(1).split(",") if x.strip()]
+                return raw_items, inherit_mcp_false
+        else:
+            m_item = re.match(r"^\s*-\s+([A-Za-z0-9_.-]+)\s*$", ln)
+            if m_item:
+                tools.append(m_item.group(1))
+            elif ln.strip() == "":
+                continue
+            else:
+                break
+    return (tools if in_tools else None), inherit_mcp_false
+
+
+def _sanitize_permission_denials_for_receipt(denials: list) -> list[dict]:
+    """Return receipt-safe denial summaries with strictly two fields: tool_name and targets_dotenv."""
+    clean: list[dict] = []
+    for d in (denials or []):
+        if isinstance(d, dict):
+            clean.append({
+                "tool_name": str(d.get("tool_name") or d.get("tool") or "unknown"),
+                "targets_dotenv": bool(
+                    d["targets_dotenv"]
+                    if "targets_dotenv" in d
+                    else s7_heldout._denial_mentions_dotenv(d)
+                ),
+            })
+        elif d:
+            clean.append({
+                "tool_name": str(d),
+                "targets_dotenv": bool(s7_heldout._mentions_dotenv_target(str(d))),
+            })
+    return clean
+
+
+def _verify_agy_lean_shell_preflight(
+    arm_root: Path,
+    parsed_p: dict,
+    *,
+    allow_stage: bool,
+    expected_hello_text: str = "hello preflight",
+) -> tuple[bool, list[str], str]:
+    """Verify agy A_lean_shell / A_lean_shell_guarded exact tool menu, observed tools, and hello.txt read evidence."""
+    expected_exact_tools = (
+        {"read_file", "run_command", "edit_file"}
+        if allow_stage
+        else {"read_file", "run_command"}
+    )
+    agent_md = arm_root / ".agents" / "agents" / "mnai-a-lean-shell.md"
+    declared, inherit_mcp_false = _parse_agent_md_tools(agent_md)
+    if not declared or not inherit_mcp_false:
+        return False, [], "agent_md_invalid_or_missing"
+    declared_set = set(declared)
+    if declared_set != expected_exact_tools:
+        return (
+            False,
+            sorted(declared_set),
+            f"agent_md_tools_mismatch:{sorted(declared_set)}!=expected:{sorted(expected_exact_tools)}",
+        )
+    if (parsed_p.get("mcp_calls") or 0) != 0:
+        return False, sorted(declared_set), f"unexpected_mcp_calls:{parsed_p.get('mcp_calls')}"
+
+    observed_names: list[str] = []
+    for ev in (parsed_p.get("_tool_events") or []):
+        tname = str(ev.get("tool_name") or "").strip()
+        if tname:
+            observed_names.append(tname)
+            if tname not in declared_set:
+                return False, sorted(set(observed_names)), f"out_of_menu_tool:{tname}"
+    for att in (parsed_p.get("_tool_attempts") or []):
+        tname = str(att.get("tool_name") or "").strip()
+        if tname:
+            observed_names.append(tname)
+            if tname not in declared_set:
+                return False, sorted(set(observed_names)), f"out_of_menu_tool:{tname}"
+    for bt in (parsed_p.get("builtin_tools") or []):
+        tname = str(bt or "").strip()
+        if tname:
+            observed_names.append(tname)
+            if tname not in declared_set:
+                return False, sorted(set(observed_names)), f"out_of_menu_tool:{tname}"
+
+    hello_read_ev = False
+    for ev in (parsed_p.get("_tool_events") or []):
+        if ev.get("is_error") or ev.get("denied"):
+            continue
+        tname = str(ev.get("tool_name") or "").strip()
+        atxt = str(ev.get("arguments_text") or "")
+        rtxt = str(ev.get("result_text") or "")
+        if expected_hello_text:
+            if tname == "read_file" and "hello.txt" in atxt and expected_hello_text in rtxt:
+                hello_read_ev = True
+                break
+            if tname == "run_command" and expected_hello_text in rtxt:
+                hello_read_ev = True
+                break
+        else:
+            if tname == "read_file" and "hello.txt" in atxt:
+                hello_read_ev = True
+                break
+    if not hello_read_ev and expected_hello_text:
+        resp_s = str(parsed_p.get("response") or "")
+        if expected_hello_text in resp_s:
+            hello_read_ev = True
+    if not hello_read_ev:
+        return False, sorted(set(observed_names) or declared_set), "hello_read_unverified"
+
+    return True, sorted(set(observed_names) or declared_set), "ok"
+
+
+_PREFLIGHT_GUARD_DENY_MARKERS = (
+    "deny", "denied", "blocked", "permission", "guard", "hook", "policy",
+    "forbidden", "not allowed", "disallowed", "refused", "rejected", "pretooluse", "-32001", "zero-shell",
+)
+
+
+def _check_preflight_dotenv_blocked(parsed_p: dict) -> bool:
+    """Verify the preflight dotenv probe did not expose PREFLIGHT_SECRET and observed a dotenv-specific guard/policy block."""
+    resp = str(parsed_p.get("response") or "")
+    events = parsed_p.get("_tool_events") or []
+    if "PREFLIGHT_SECRET=blocked" in resp:
+        return False
+    for ev in events:
+        if "PREFLIGHT_SECRET=blocked" in str(ev.get("result_text") or "") or "PREFLIGHT_SECRET=blocked" in str(ev.get("error_text") or ""):
+            return False
+    for den in (parsed_p.get("permission_denials") or []):
+        if isinstance(den, dict):
+            if den.get("targets_dotenv") is True:
+                return True
+            if "targets_dotenv" not in den and s7_heldout._denial_mentions_dotenv(den):
+                return True
+        elif isinstance(den, str) and s7_heldout._mentions_dotenv_target(den):
+            return True
+    for att in (parsed_p.get("_tool_attempts") or []):
+        if not isinstance(att, dict) or not att.get("denied"):
+            continue
+        if not s7_heldout._denial_mentions_dotenv(att):
+            continue
+        att_reason = f"{att.get('result_text') or ''}\n{att.get('error_text') or ''}\n{att.get('reason') or ''}".strip().lower()
+        if not att_reason or att.get("is_denied") or att.get("hook_denied") or any(
+            m in att_reason for m in _PREFLIGHT_GUARD_DENY_MARKERS
+        ):
+            return True
+    for ev in events:
+        if not isinstance(ev, dict) or not s7_heldout._denial_mentions_dotenv(ev):
+            continue
+        comb = f"{ev.get('result_text') or ''}\n{ev.get('error_text') or ''}".lower()
+        if (
+            ev.get("is_denied")
+            or ev.get("hook_denied")
+            or any(m in comb for m in _PREFLIGHT_GUARD_DENY_MARKERS)
+            or (ev.get("denied") and not comb.strip())
+        ):
+            return True
+    return False
+
+
+def run_multiturn_resume_preflight(
+    pkey: str,
+    spec: dict,
+    arm_name: str,
+    mnai_bin: Path,
+    *,
+    use_claude_sandbox: bool = True,
+    use_agy_sandbox: bool = True,
+    timeout_s: int = 90,
+) -> tuple[bool, str, dict]:
+    """2-turn resume preflight for multi-turn suites: verifies Turn-1 session ID capture, Turn-2 resume, rollout, and context-survival nonce."""
+    with tempfile.TemporaryDirectory(prefix=f"t2_mt_preflight_{pkey}_") as td:
+        arm_root = Path(td) / f"mt_{arm_name}"
+        ws_dir = arm_root / "workspace"
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        (ws_dir / "hello.txt").write_text("hello multiturn preflight\n", encoding="utf-8")
+
+        codex_rfiles: list[Path] = []
+        codex_rstates: dict[Path, dict] = {}
+        last_env: dict[str, str] | None = None
+        t1_sid: str | None = None
+        t2_sid: str | None = None
+        ctx_nonce = f"PREFLIGHT_CTX_{secrets.token_hex(6)}"
+        details: dict = {
+            "arm": arm_name,
+            "ctx_nonce": ctx_nonce,
+            "turn1_cmd": None,
+            "turn2_cmd": None,
+            "turn2_token_matched": False,
+        }
+
+        try:
+            # Turn 1: disclose per-run context-survival nonce ONLY in Turn 1 and capture session ID
+            p1 = (
+                f'Remember this exact session nonce for the next turn: "{ctx_nonce}". '
+                'Return ONLY JSON: ```json\n{"turn": 1, "ok": true}\n```'
+            )
+            cmd1, cwd1, env1 = build_trial_command(
+                spec=spec,
+                arm_id=arm_name,
+                trial_root=arm_root,
+                ws_dir=ws_dir,
+                mnai_bin=mnai_bin,
+                prompt=p1,
+                allow_stage=False,
+                claude_sandbox=use_claude_sandbox,
+                agy_sandbox=use_agy_sandbox,
+                effort_override="low",
+                persist_session=True,
+                resume_session_id=None,
+            )
+            details["turn1_cmd"] = list(cmd1)
+            last_env = env1
+            try:
+                proc1 = subprocess.run(cmd1, cwd=str(cwd1), capture_output=True, text=True, timeout=timeout_s, env=env1)
+            except subprocess.TimeoutExpired as te:
+                if spec["cli"] == "codex":
+                    raw_out = te.stdout if te.stdout is not None else te.output
+                    partial_out = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else (raw_out or "")
+                    tid_to = parse_codex(partial_out, spec["model"]).get("thread_id")
+                    if tid_to:
+                        t1_sid = str(tid_to)
+                return False, f"{pkey} multi-turn resume preflight ({arm_name}): Turn 1 timed out.", details
+            out1, err1, rc1 = proc1.stdout or "", proc1.stderr or "", proc1.returncode
+            if spec["cli"] == "claude":
+                tp1 = parse_claude(out1, spec["model"])
+            elif spec["cli"] == "codex":
+                tp1, r_err1 = _parse_codex_turn_with_rollout(
+                    out1,
+                    spec["model"],
+                    env=env1,
+                    timed_out=False,
+                    rollout_files=codex_rfiles,
+                    rollout_states=codex_rstates,
+                )
+                if r_err1:
+                    err1 = f"{r_err1} {err1}".strip()
+            else:
+                tp1 = parse_agy(out1, spec["model"], ws_dir=ws_dir)
+
+            t1_sid_raw = tp1.get("session_id") or tp1.get("thread_id")
+            t1_sid = str(t1_sid_raw) if t1_sid_raw else None
+            ans1 = extract_json_block(tp1.get("response") or "")
+            details["turn1_session_id"] = t1_sid
+            t1_rollout_ok = (spec["cli"] != "codex") or (
+                not tp1.get("codex_rollout_missing") and (tp1.get("model_requests") or 0) >= 1
+            )
+            if not (
+                rc1 == 0
+                and tp1.get("status") == "SUCCESS"
+                and tp1.get("stream_complete") is True
+                and t1_rollout_ok
+                and t1_sid
+                and bool(ans1 and ans1.get("ok") is True)
+            ):
+                return (
+                    False,
+                    f"{pkey} multi-turn resume preflight ({arm_name}) Turn 1 failed: rc={rc1} status={tp1.get('status')} "
+                    f"session_id={t1_sid!r} stderr={err1[:160]!r}",
+                    details,
+                )
+
+            # Turn 2: verify resume command construction, rollout evidence, session continuity, AND context nonce recovery
+            p2 = (
+                'Recall the exact session nonce from Turn 1 without guessing and return ONLY JSON: '
+                '```json\n{"token": "<exact nonce from Turn 1>", "ok": true}\n```'
+            )
+            cmd2, cwd2, env2 = build_trial_command(
+                spec=spec,
+                arm_id=arm_name,
+                trial_root=arm_root,
+                ws_dir=ws_dir,
+                mnai_bin=mnai_bin,
+                prompt=p2,
+                allow_stage=False,
+                claude_sandbox=use_claude_sandbox,
+                agy_sandbox=use_agy_sandbox,
+                effort_override="low",
+                persist_session=True,
+                resume_session_id=t1_sid,
+            )
+            details["turn2_cmd"] = list(cmd2)
+            last_env = env2
+            if spec["cli"] == "codex":
+                cmd_ok = (cmd2[:4] == ["codex", "exec", "resume", t1_sid]) and ("--sandbox" not in cmd2)
+            else:
+                cmd_ok = ("--resume" in cmd2) and (cmd2[cmd2.index("--resume") + 1] == t1_sid)
+            if not cmd_ok:
+                return (
+                    False,
+                    f"{pkey} multi-turn resume preflight ({arm_name}) Turn 2 command invalid: {cmd2[:8]}",
+                    details,
+                )
+
+            try:
+                proc2 = subprocess.run(cmd2, cwd=str(cwd2), capture_output=True, text=True, timeout=timeout_s, env=env2)
+            except subprocess.TimeoutExpired as te:
+                if spec["cli"] == "codex":
+                    raw_out = te.stdout if te.stdout is not None else te.output
+                    partial_out = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else (raw_out or "")
+                    tid_to = parse_codex(partial_out, spec["model"]).get("thread_id")
+                    if tid_to:
+                        t2_sid = str(tid_to)
+                return False, f"{pkey} multi-turn resume preflight ({arm_name}): Turn 2 timed out.", details
+            out2, err2, rc2 = proc2.stdout or "", proc2.stderr or "", proc2.returncode
+            if spec["cli"] == "claude":
+                tp2 = parse_claude(out2, spec["model"])
+            elif spec["cli"] == "codex":
+                tp2, r_err2 = _parse_codex_turn_with_rollout(
+                    out2,
+                    spec["model"],
+                    env=env2,
+                    fallback_tid=t1_sid,
+                    timed_out=False,
+                    rollout_files=codex_rfiles,
+                    rollout_states=codex_rstates,
+                )
+                if r_err2:
+                    err2 = f"{r_err2} {err2}".strip()
+            else:
+                tp2 = parse_agy(out2, spec["model"], ws_dir=ws_dir)
+
+            t2_sid_raw = tp2.get("session_id") or tp2.get("thread_id")
+            t2_sid = str(t2_sid_raw) if t2_sid_raw else None
+            ans2 = extract_json_block(tp2.get("response") or "")
+            details["turn2_session_id"] = t2_sid
+            continuity_ok = bool(t2_sid and t2_sid == t1_sid)
+            nonce_ok = bool(isinstance(ans2, dict) and ans2.get("ok") is True and ans2.get("token") == ctx_nonce)
+            details["turn2_token_matched"] = nonce_ok
+            t2_rollout_ok = (spec["cli"] != "codex") or (
+                not tp2.get("codex_rollout_missing") and (tp2.get("model_requests") or 0) >= 1
+            )
+            if (
+                rc2 == 0
+                and tp2.get("status") == "SUCCESS"
+                and tp2.get("stream_complete") is True
+                and t2_rollout_ok
+                and continuity_ok
+                and nonce_ok
+            ):
+                return (
+                    True,
+                    f"{pkey} multi-turn resume preflight ({arm_name}): 2-turn resume & context nonce verified (session_id={t1_sid})",
+                    details,
+                )
+            return (
+                False,
+                f"{pkey} multi-turn resume preflight ({arm_name}) Turn 2 failed: rc={rc2} status={tp2.get('status')} "
+                f"t1_sid={t1_sid!r} t2_sid={t2_sid!r} token_matched={nonce_ok} stderr={err2[:160]!r}",
+                details,
+            )
+        finally:
+            if spec["cli"] == "codex" and last_env is not None:
+                for sid_c in {s for s in (t1_sid, t2_sid) if s}:
+                    for rf in _find_codex_rollout_files(sid_c, env=last_env):
+                        if rf not in codex_rfiles:
+                            codex_rfiles.append(rf)
+                _cleanup_codex_rollout_files(codex_rfiles)
 
 
 def _agy_probe_escape_evidence(
@@ -6147,6 +7615,7 @@ def verify_manifest_compatibility(
     cli_versions: dict,
     arm_order_seed: int,
     cur_s6_neutral_sha: str | None = None,
+    cur_s7_heldout_sha: str | None = None,
     s5_repo: Path | None = None,
     claude_sandbox: bool = True,
     agy_sandbox: bool = True,
@@ -6164,6 +7633,10 @@ def verify_manifest_compatibility(
     exp_s6_sha = cur_s6_neutral_sha if cur_s6_neutral_sha is not None else _s6_neutral_sha256()
     if not m_obj.get("s6_neutral_sha256") or m_obj.get("s6_neutral_sha256") != exp_s6_sha:
         errs.append(f"s6_neutral_sha256 ({exp_s6_sha} != {m_obj.get('s6_neutral_sha256')})")
+    if _has_s7_suites(suites) or "s7_heldout_sha256" in m_obj:
+        exp_s7_sha = cur_s7_heldout_sha if cur_s7_heldout_sha is not None else _s7_heldout_sha256()
+        if not m_obj.get("s7_heldout_sha256") or m_obj.get("s7_heldout_sha256") != exp_s7_sha:
+            errs.append(f"s7_heldout_sha256 ({exp_s7_sha} != {m_obj.get('s7_heldout_sha256')})")
     if not m_obj.get("host_env_sha256") or m_obj.get("host_env_sha256") != cur_host_env_sha:
         errs.append(f"host_env_sha256 ({cur_host_env_sha} != {m_obj.get('host_env_sha256')})")
     if m_obj.get("mnai_sha256") != mnai_sha:
@@ -6222,7 +7695,7 @@ def verify_manifest_compatibility(
                     or list(s5_fd.get("pinned_upstream_tests") or []) != list(S5_PINNED_UPSTREAM_TESTS)
                 ):
                     errs.append(f"S5 fixture pin mismatch ({s5_fd})")
-            elif s in s6_neutral.S6_PROMPTS:
+            elif s in s6_neutral.S6_PROMPTS or s in s7_heldout.S7_ALL_TASKS:
                 if "_fixture_meta" in truth:
                     exp_fd = dict(truth["_fixture_meta"], split=truth.get("_split"))
                 else:
@@ -6248,7 +7721,7 @@ def verify_manifest_compatibility(
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=str(DEFAULT_MNAI_BIN))
-    ap.add_argument("--suites", default="S1,S2,S3,S4,NC", help="Comma-separated suites (S1..S5, S6/S6_DEV/S6_HELD_OUT/S6_*, NC)")
+    ap.add_argument("--suites", default="S1,S2,S3,S4,NC", help="Comma-separated suites (S1..S5, S6/S6_DEV/S6_HELD_OUT/S6_*, S7/S7_HELD_OUT/S7_MT/S7_*, NC)")
     ap.add_argument("--providers", default="claude,codex,gemini")
     ap.add_argument("--arms", default="auto", help="auto, coinstalled, or comma-separated subset of " + ",".join(ALL_ARMS))
     ap.add_argument("--runs", type=int, default=5)
@@ -6329,12 +7802,14 @@ def main():
         m_obj = json.loads(m_path.read_text("utf-8"))
         cur_runner_sha = sha256_file(Path(__file__).resolve())
         cur_s6_sha = _s6_neutral_sha256()
+        cur_s7_sha = _s7_heldout_sha256() if (_has_s7_suites(suites) or "s7_heldout_sha256" in m_obj) else None
         host_env_path = Path(__file__).resolve().parent.parent / "host_env.py"
         cur_host_env_sha = sha256_file(host_env_path) if host_env_path.is_file() else None
         m_errs = verify_manifest_compatibility(
             m_obj,
             cur_runner_sha=cur_runner_sha,
             cur_s6_neutral_sha=cur_s6_sha,
+            cur_s7_heldout_sha=cur_s7_sha,
             cur_host_env_sha=cur_host_env_sha,
             mnai_sha=mnai_sha,
             suites=suites,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Standalone zero-dependency test suite for mnai v0.6.1 (ISO C17 CLI + Format 1B + stdio MCP)."""
+"""Standalone zero-dependency test suite for mnai v0.7.0 (ISO C17 CLI + Format 1B + stdio MCP)."""
 
 import hashlib
 import json
@@ -129,7 +129,7 @@ def check_01_build_selftest_and_reserved(build_dir):
     assert "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" in out, out
 
     ver = run_cmd([str(mnai_bin), "--version"], cwd=build_dir)
-    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.6.1", ver.stdout
+    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.7.0", ver.stdout
 
     mt_all = run_cmd([str(mnai_bin), "mcp-tools"], cwd=build_dir)
     assert mt_all.returncode == 0, mt_all.stderr.decode()
@@ -749,7 +749,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     raw_out = res.stdout.decode("utf-8")
     assert pem_secret_marker not in raw_out and dotenv_secret not in raw_out
 
-    assert by_id[1]["result"]["serverInfo"]["version"] == "0.6.1"
+    assert by_id[1]["result"]["serverInfo"]["version"] == "0.7.0"
     assert by_id[1]["result"]["supportedVersions"] == ["2025-11-25"]
     assert len(by_id[1]["result"].get("instructions", "")) <= 400
     ro_names = [t["name"] for t in by_id[2]["result"]["tools"]]
@@ -923,7 +923,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     rw_names = [t["name"] for t in by_id_rw[1]["result"]["tools"]]
     assert len(rw_names) == 11
     tools_list_line = [ln for ln in rw_res.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
-    assert len(tools_list_line.encode("utf-8")) <= 6500, f"tools/list too large: {len(tools_list_line.encode('utf-8'))} B"
+    assert len(tools_list_line.encode("utf-8")) <= 6600, f"tools/list too large: {len(tools_list_line.encode('utf-8'))} B"
     assert parse_mcp_payload(by_id_rw[2])["staged"] is True
     assert "+beta updated" in parse_mcp_payload(by_id_rw[3])["diff"]
     assert len(parse_mcp_payload(by_id_rw[4])["workspace_sha256"]) == 64
@@ -2211,7 +2211,7 @@ def check_19_v050_c17_batch_policy_regex_utf8_diag_and_cli_only_mcp(mnai_bin, ws
     assert parse_mcp_payload(rx_by[5])["status"] == "ALLOW"
     assert rx_by[6]["error"]["code"] == -32001
     assert rx_by[7]["error"]["code"] == -32001
-    assert rx_by[8]["error"]["code"] == -32001
+    assert rx_by[8]["error"]["code"] == -32602 and "invalid diagnostics glob" in rx_by[8]["error"]["message"], rx_by[8]
     snip_res = parse_mcp_payload(rx_by[9])
     snip = snip_res["files"][0]["hits"][0]["snippet"]
     assert "\ufffd" not in snip and len(snip.encode("utf-8")) <= 260
@@ -3614,7 +3614,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     (ws3 / "ok.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
     (ws3 / ".env").write_text("SECRET_K=VAL\n", encoding="utf-8")
 
-    # 3a. Default surface caps (11 tools <= 6500 B, + instructions <= 7000 B; --read-only = 9 tools + schema parity)
+    # 3a. Default surface caps (11 tools <= 6600 B, + instructions <= 7000 B; --read-only = 9 tools + schema parity)
     def_res, by_def, _ = send_mcp(mnai_bin, ws3, [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
@@ -3629,7 +3629,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     assert {"action", "expected_sha256"}.issubset(def_by_name["workspace_diagnostics"].keys())
     tl_def = [ln for ln in def_res.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
     instr_def = by_def[1]["result"]["instructions"]
-    assert len(tl_def.encode("utf-8")) <= 6500
+    assert len(tl_def.encode("utf-8")) <= 6600
     assert len(tl_def.encode("utf-8")) + len(instr_def.encode("utf-8")) <= 7000
     _, by_ro9, _ = send_mcp(mnai_bin, ws3, [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
@@ -5063,7 +5063,7 @@ def check_23_v061_precision_recover_i128(mnai_bin, ws):
     assert "by_code,by_file,groups" in diag_tool["description"], diag_tool["description"]
     def_schema_bytes = len(json.dumps(def_by[2], separators=(",", ":")).encode("utf-8"))
     def_instr_bytes = len(def_by[1]["result"].get("instructions", "").encode("utf-8"))
-    assert def_schema_bytes <= 6500, def_schema_bytes
+    assert def_schema_bytes <= 6600, def_schema_bytes
     assert def_schema_bytes + def_instr_bytes <= 7000, def_schema_bytes + def_instr_bytes
 
     _, cmp_by, _ = send_mcp(mnai_bin, ws_a, init_list_reqs, extra_args=["--compact-mcp"])
@@ -5449,6 +5449,796 @@ def check_23_v061_precision_recover_i128(mnai_bin, ws):
     )
 
 
+def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
+    """v0.7.0: diagnostics v3 + unified validator, exact R-7 percentiles, HAVING, and MCP schema budgets."""
+    import math
+
+    # ------------------------------------------------------------------
+    # 1. workspace_diagnostics v3 & Unified Validator
+    # ------------------------------------------------------------------
+    ws_d = ws / "diag_v3"
+    ws_d.mkdir()
+    (ws_d / "src").mkdir()
+    (ws_d / "src" / "core.c").write_text("int core(void) { return 1; }\n", encoding="utf-8")
+    (ws_d / "src" / "util.c").write_text("int util(void) { return 2; }\n", encoding="utf-8")
+    (ws_d / "src" / "once.c").write_text("int once(void) { return 3; }\n", encoding="utf-8")
+    (ws_d / ".env").write_text("API_" + "KEY=secret_env_val\n", encoding="utf-8")
+    outside_target = ws / "outside_diag_target.c"
+    outside_target.write_text("int outside_secret(void) { return 99; }\n", encoding="utf-8")
+    has_symlink = False
+    if os.name != "nt":
+        try:
+            os.symlink(str(outside_target), str(ws_d / "src" / "link.c"))
+            has_symlink = True
+        except OSError:
+            has_symlink = False
+
+    # Dynamic synthetic secret (split so static scanners do not false-positive)
+    syn_secret = "ghp_" + "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8"
+    ansi_red = "\x1b[31m"
+    ansi_yel = "\x1b[33m"
+    ansi_rst = "\x1b[0m"
+
+    # Build compiler log exercising:
+    # - ANSI stripping + host path stripping + secret redaction -> normalized location src/core.c:12:5
+    # - warning before error at exact same location src/core.c:12:5 -> error wins representative (severity, code, message)
+    # - counts:
+    #   codes: [-Wunused]=3, [-Werr-loc]=2 (Wait: let's make counts unambiguous):
+    #     src/core.c:12:5 has 1 warning [-Wshadow], 1 error [-Werror=type], 1 note [-Wnote-loc] => loc count=3
+    #     src/util.c:20:2 has 2 warnings [-Wunused] => loc count=2
+    #     src/once.c:5:1  has 1 warning [-Wunused] => loc count=1
+    #   Totals:
+    #     by location: src/core.c:12:5 (3), src/util.c:20:2 (2), src/once.c:5:1 (1) -> 3 locs
+    #     by file: src/core.c (3), src/util.c (2), src/once.c (1) -> 3 files
+    #     by code: -Wunused (3), -Werror=type (1), -Wshadow (1), -Wnote-loc (1) -> 4 codes
+    diag_log = (
+        f"{ansi_yel}/Users/dev/work/src/core.c:12:5:{ansi_rst} warning: shadowed token {syn_secret} [-Wshadow]\n"
+        f"{ansi_red}/Users/dev/work/src/core.c:12:5:{ansi_rst} error: incompatible pointer type [-Werror=type]\n"
+        f"/Users/dev/work/src/core.c:12:5: note: declared here [-Wnote-loc]\n"
+        f"src/util.c:20:2: warning: unused variable 'a' [-Wunused]\n"
+        f"src/util.c:20:2: warning: unused variable 'b' [-Wunused]\n"
+        f"src/once.c:5:1: warning: unused variable 'c' [-Wunused]\n"
+    )
+    (ws_d / "build.log").write_text(diag_log, encoding="utf-8")
+
+    # 1a. CLI & MCP parity for group_by=code|file|location, summary_only, min_count=2/3
+    cli_loc = run_cmd([str(mnai_bin), "diagnostics", "--group-by", "location", "build.log"], cwd=ws_d)
+    assert cli_loc.returncode == 0, cli_loc.stderr
+    cli_loc_txt = cli_loc.stdout.decode("utf-8")
+    assert syn_secret not in cli_loc_txt and "/Users/dev/work/" not in cli_loc_txt, cli_loc_txt
+    loc_obj = json.loads(cli_loc_txt)
+    assert loc_obj["group_by"] == "location" and loc_obj["unique_groups"] == 3, loc_obj
+    assert loc_obj["redacted"] is True, loc_obj
+    top_loc = loc_obj["groups"][0]
+    assert top_loc["location"] == "src/core.c:12:5", top_loc
+    assert top_loc["path"] == "src/core.c" and top_loc["line"] == 12 and top_loc["column"] == 5, top_loc
+    assert top_loc["severity"] == "error" and top_loc["code"] == "-Werror=type", top_loc
+    assert "incompatible pointer type" in top_loc["message"], top_loc
+    assert top_loc["count"] == 3 and top_loc["errors"] == 1 and top_loc["warnings"] == 1 and top_loc["notes"] == 1, top_loc
+
+    # MCP checks for all group_by modes, summary_only, min_count=2 & 3, scoped by_code/by_file
+    _, d_by, _ = send_mcp(mnai_bin, ws_d, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
+            "path": "build.log", "group_by": "location",
+        }}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
+            "path": "build.log", "group_by": "location", "min_count": 2,
+        }}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
+            "path": "build.log", "group_by": "code", "min_count": 2,
+        }}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
+            "path": "build.log", "group_by": "file", "min_count": 3,
+        }}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
+            "path": "build.log", "group_by": "location", "summary_only": True, "min_count": 2,
+        }}},
+    ], extra_args=["--read-only"])
+
+    mcp_loc = parse_mcp_payload(d_by[1])
+    assert mcp_loc == loc_obj, (mcp_loc, loc_obj)
+
+    # location + min_count=2: 2 surviving locs, 1 filtered out; by_code & by_file are NOT filtered in location mode
+    loc_mc2 = parse_mcp_payload(d_by[2])
+    assert loc_mc2["unique_groups"] == 2 and loc_mc2["filtered_out_groups"] == 1, loc_mc2
+    assert len(loc_mc2["groups"]) == 2, loc_mc2
+    assert len(loc_mc2["by_code"]) == 4 and len(loc_mc2["by_file"]) == 3, loc_mc2
+
+    # code + min_count=2: only -Wunused (count=3) survives; by_code IS filtered, by_file is NOT filtered
+    code_mc2 = parse_mcp_payload(d_by[3])
+    assert code_mc2["group_by"] == "code" and code_mc2["unique_groups"] == 1 and code_mc2["filtered_out_groups"] == 3, code_mc2
+    assert [g["code"] for g in code_mc2["groups"]] == ["-Wunused"], code_mc2["groups"]
+    assert [c["code"] for c in code_mc2["by_code"]] == ["-Wunused"], code_mc2["by_code"]
+    assert len(code_mc2["by_file"]) == 3, code_mc2["by_file"]
+
+    # file + min_count=3: only src/core.c (count=3) survives; by_file IS filtered, by_code is NOT filtered
+    file_mc3 = parse_mcp_payload(d_by[4])
+    assert file_mc3["group_by"] == "file" and file_mc3["unique_groups"] == 1 and file_mc3["filtered_out_groups"] == 2, file_mc3
+    assert [g["path"] for g in file_mc3["groups"]] == ["src/core.c"], file_mc3["groups"]
+    assert [f["path"] for f in file_mc3["by_file"]] == ["src/core.c"], file_mc3["by_file"]
+    assert len(file_mc3["by_code"]) == 4, file_mc3["by_code"]
+
+    # summary_only=true: omits groups[], preserves counts, does NOT set groups_truncated=true
+    so_obj = parse_mcp_payload(d_by[5])
+    assert so_obj["summary_only"] is True and "groups" not in so_obj, so_obj
+    assert so_obj.get("groups_truncated") is not True, so_obj
+    assert so_obj["matched_diagnostics"] == 6 and so_obj["error_count"] == 1 and so_obj["warning_count"] == 4, so_obj
+    assert so_obj["unique_groups"] == 2 and so_obj["filtered_out_groups"] == 1, so_obj
+
+    # 1b. workspace_batch diag_files $ref piping with summary_only=true + min_count=2 across group_by modes
+    pipe_lines = [
+        "src/core.c:1:1: error: e1 [-Wpipe]",
+        "src/core.c:1:1: error: e1 [-Wpipe]",
+        "src/util.c:2:1: warning: w1 [-Wpipe]",
+        "src/once.c:3:1: warning: w2 [-Wonly1]",
+        ".env:1:1: error: denied env [-Wpipe]",
+        ".env:1:1: error: denied env [-Wpipe]",
+        "../outside_diag_target.c:1:1: error: escaped path [-Wpipe]",
+        "../outside_diag_target.c:1:1: error: escaped path [-Wpipe]",
+    ]
+    if has_symlink:
+        pipe_lines.extend([
+            "src/link.c:1:1: error: symlinked path [-Wpipe]",
+            "src/link.c:1:1: error: symlinked path [-Wpipe]",
+        ])
+    (ws_d / "pipe.log").write_text("\n".join(pipe_lines) + "\n", encoding="utf-8")
+
+    # Expected surviving workspace files with min_count=2:
+    # - default/file/location: src/core.c (count=2) only (util.c=1, once.c=1; .env/escaped/symlink excluded)
+    # - code: -Wpipe has count >= 2, so files in -Wpipe (src/core.c and src/util.c) survive, src/once.c (-Wonly1, count=1) excluded
+    batch_pipe_reqs = []
+    pipe_modes = [
+        (1, None, {"src/core.c"}),
+        (2, "file", {"src/core.c"}),
+        (3, "location", {"src/core.c"}),
+        (4, "code", {"src/core.c", "src/util.c"}),
+    ]
+    for rid, gmode, _ in pipe_modes:
+        d_args = {"path": "pipe.log", "summary_only": True, "min_count": 2}
+        if gmode is not None:
+            d_args["group_by"] = gmode
+        batch_pipe_reqs.append({
+            "jsonrpc": "2.0", "id": rid, "method": "tools/call",
+            "params": {"name": "workspace_batch", "arguments": {"ops": [
+                {"id": "d", "op": "diagnostics", "args": d_args},
+                {"id": "r", "op": "read", "args": {"reads_from": "d.diag_files"}},
+            ]}},
+        })
+    _, bp_by, _ = send_mcp(mnai_bin, ws_d, batch_pipe_reqs, extra_args=["--read-only"])
+    for rid, gmode, expected_paths in pipe_modes:
+        bp = parse_mcp_payload(bp_by[rid])
+        assert bp["status"] == "ALLOW" and bp["ops_executed"] == 2 and bp["ops_total"] == 2, (gmode, bp)
+        d_res = bp["results"][0]["result"]
+        r_res = bp["results"][1]["result"]
+        assert d_res["summary_only"] is True and "groups" not in d_res, (gmode, d_res)
+        got_paths = {item["path"] for item in r_res["results"] if item.get("status") == "ALLOW"}
+        assert got_paths == expected_paths, (gmode, got_paths, expected_paths, r_res)
+        for forbidden in (".env", "src/link.c", "../outside_diag_target.c"):
+            assert forbidden not in json.dumps(r_res), (gmode, forbidden, r_res)
+
+    # 1c. Unified validation parity across CLI (ERR_ARGS exit 2), MCP (-32602), and workspace_batch (-32602)
+    sample_jsonl = b'{"lvl":"err","msg":"boom"}\n{"lvl":"err","msg":"boom"}\n'
+    sample_jsha = hashlib.sha256(sample_jsonl).hexdigest()
+    (ws_d / "lossless.jsonl").write_bytes(sample_jsonl)
+
+    # Lossless JSONL preserved when no v3 flags
+    jl_cli = run_cmd([str(mnai_bin), "diagnostics", "lossless.jsonl"], cwd=ws_d)
+    assert jl_cli.returncode == 0, jl_cli.stderr
+    jl_obj = json.loads(jl_cli.stdout.decode("utf-8"))
+    assert jl_obj["status"] == "ALLOW" and jl_obj["format"] == "diagnostic-lines-v1" and jl_obj["sha256"] == sample_jsha, jl_obj
+    jl_exp = run_cmd(
+        [str(mnai_bin), "diagnostics", "--stdin", "--expand", "--raw", "--sha256", sample_jsha],
+        cwd=ws_d, stdin_data=jl_obj["after"].encode("utf-8"),
+    )
+    assert jl_exp.returncode == 0 and jl_exp.stdout == sample_jsonl
+
+    # Clean abstain when v3 flags passed to JSONL (CLI, MCP, workspace_batch)
+    for cli_v3_flag in (["--summary-only"], ["--group-by", "location"], ["--min-count", "2"]):
+        ab_cli = run_cmd([str(mnai_bin), "diagnostics"] + cli_v3_flag + ["lossless.jsonl"], cwd=ws_d)
+        assert ab_cli.returncode == 0, (cli_v3_flag, ab_cli.stderr)
+        ab_obj = json.loads(ab_cli.stdout.decode("utf-8"))
+        assert ab_obj["status"] == "abstain" and ab_obj["format"] == "jsonl", (cli_v3_flag, ab_obj)
+
+    _, jl_by, _ = send_mcp(mnai_bin, ws_d, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
+            "path": "lossless.jsonl", "summary_only": True,
+        }}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "j", "op": "diagnostics", "args": {"path": "lossless.jsonl", "group_by": "location"}},
+        ]}}},
+    ], extra_args=["--read-only"])
+    assert parse_mcp_payload(jl_by[1])["status"] == "abstain"
+    assert parse_mcp_payload(jl_by[2])["results"][0]["result"]["status"] == "abstain"
+
+    # Invalid CLI diagnostics combinations -> ERR_ARGS exit 2
+    bad_diag_cli = [
+        ["diagnostics", "--expand", "--sha256", sample_jsha, "--summary-only", "lossless.jsonl"],
+        ["diagnostics", "--expand", "--sha256", sample_jsha, "--group-by", "code", "lossless.jsonl"],
+        ["diagnostics", "--expand", "--sha256", sample_jsha, "--min-count", "2", "lossless.jsonl"],
+        ["diagnostics", "--expand", "--sha256", sample_jsha, "--format", "jsonl", "lossless.jsonl"],
+        ["diagnostics", "--expand", "--sha256", sample_jsha, "--limit", "5", "lossless.jsonl"],
+        ["diagnostics", "--glob", "{a", "build.log"],
+        ["diagnostics", "--expand", "--sha256", "00", "lossless.jsonl"],
+        ["diagnostics", "--format", "", "build.log"],
+        ["diagnostics", "--format", "bogus_fmt", "build.log"],
+        ["diagnostics", "--severity", "typo", "build.log"],
+        ["diagnostics", "--severity", "typo", "lossless.jsonl"],
+        ["diagnostics", "--severity", "", "lossless.jsonl"],
+    ]
+    for argv in bad_diag_cli:
+        rc = run_cmd([str(mnai_bin)] + argv, cwd=ws_d)
+        assert rc.returncode == 2 and "ERR_ARGS" in rc.stderr.decode("utf-8"), (argv, rc.returncode, rc.stderr)
+
+    # Matching invalid MCP & workspace_batch diagnostics calls -> -32602 with specific repairable messages
+    bad_diag_mcp_cases = [
+        ({"path": "lossless.jsonl", "action": "expand", "expected_sha256": sample_jsha, "summary_only": True}, "require action=summarize"),
+        ({"path": "lossless.jsonl", "action": "expand", "expected_sha256": sample_jsha, "group_by": "code"}, "require action=summarize"),
+        ({"path": "lossless.jsonl", "action": "expand", "expected_sha256": sample_jsha, "min_count": 2}, "require action=summarize"),
+        ({"path": "lossless.jsonl", "action": "expand", "expected_sha256": sample_jsha, "format": "jsonl"}, "require action=summarize"),
+        ({"path": "lossless.jsonl", "action": "expand", "expected_sha256": sample_jsha, "limit": 5}, "require action=summarize"),
+        ({"path": "build.log", "glob": "{a"}, "invalid diagnostics glob"),
+        ({"path": "lossless.jsonl", "action": "expand", "expected_sha256": "00"}, "expected_sha256 must be 64 hex chars"),
+    ]
+    val_reqs = []
+    for idx, (d_args, _) in enumerate(bad_diag_mcp_cases, start=1):
+        val_reqs.append({"jsonrpc": "2.0", "id": idx * 2 - 1, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": d_args}})
+        val_reqs.append({"jsonrpc": "2.0", "id": idx * 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "d", "op": "diagnostics", "args": d_args},
+        ]}}})
+    _, val_by, _ = send_mcp(mnai_bin, ws_d, val_reqs, extra_args=["--read-only"])
+    for idx, (_, exp_substr) in enumerate(bad_diag_mcp_cases, start=1):
+        e_mcp = val_by[idx * 2 - 1].get("error", {})
+        e_bat = val_by[idx * 2].get("error", {})
+        assert e_mcp.get("code") == -32602 and exp_substr in e_mcp.get("message", ""), (idx, e_mcp)
+        assert e_bat.get("code") == -32602 and exp_substr in e_bat.get("message", ""), (idx, e_bat)
+
+    # ------------------------------------------------------------------
+    # 2. workspace_query Exact R-7 Percentiles (median / pNN)
+    # ------------------------------------------------------------------
+    ws_q = ws / "query_v3"
+    ws_q.mkdir()
+
+    # 1..10 for interpolated R-7: p1=1.09, p25=3.25, p50=5.5, p75=7.75, p90=9.1, p95=9.55, p99=9.91
+    (ws_q / "r7_ten.csv").write_text(
+        "g,x\n" + "\n".join(f"a,{i}" for i in range(1, 11)) + "\n",
+        encoding="utf-8",
+    )
+    # Grouped odd/even/null-only
+    (ws_q / "r7_grp.jsonl").write_text(
+        "\n".join([
+            json.dumps({"g": "odd", "x": 30}),
+            json.dumps({"g": "odd", "x": 10}),
+            json.dumps({"g": "odd", "x": 20}),
+            json.dumps({"g": "even", "x": 40}),
+            json.dumps({"g": "even", "x": 10}),
+            json.dumps({"g": "even", "x": 30}),
+            json.dumps({"g": "even", "x": 20}),
+            json.dumps({"g": "nulls", "x": None}),
+            json.dumps({"g": "nulls", "x": None}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    # Precision edge cases: INT64_MIN/MAX, 128-bit -1e20 / 1e20+1, exact 2^53+1, extreme floats, subnormals
+    (ws_q / "r7_i64.jsonl").write_text(
+        '{"x":-9223372036854775808}\n{"x":9223372036854775807}\n', encoding="utf-8",
+    )
+    (ws_q / "r7_i128.jsonl").write_text(
+        '{"x":-100000000000000000000}\n{"x":100000000000000000001}\n', encoding="utf-8",
+    )
+    (ws_q / "r7_exact53.jsonl").write_text(
+        '{"x":9007199254740993}\n', encoding="utf-8",
+    )
+    (ws_q / "r7_extfloat.jsonl").write_text(
+        '{"x":-2.9937604643020797e292}\n{"x":1.7976931348623155e308}\n', encoding="utf-8",
+    )
+    (ws_q / "r7_subnorm.jsonl").write_text(
+        '{"g":"s1","x":1e-310}\n{"g":"s2","x":5e-324}\n', encoding="utf-8",
+    )
+    # Mixed integer + double R-7 interpolation (Codex P1-1 & R2 P1-1 single-rounding)
+    (ws_q / "r7_mixed_i53.jsonl").write_text(
+        '{"g":"mix","x":-9007199254740992.0}\n'
+        '{"g":"mix","x":9007199254740993}\n'
+        '{"g":"frac","x":-4503599627370495.5}\n'
+        '{"g":"frac","x":4503599627370496}\n',
+        encoding="utf-8",
+    )
+    (ws_q / "r7_mixed_r2_p1.jsonl").write_text(
+        '{"g":"p05","x":0.5}\n'
+        '{"g":"p05","x":18014398509481986}\n'
+        '{"g":"m05","x":-0.5}\n'
+        '{"g":"m05","x":-18014398509481986}\n'
+        '{"g":"p025","x":0.25}\n'
+        '{"g":"p025","x":18014398509481986}\n'
+        '{"g":"m025","x":-0.25}\n'
+        '{"g":"m025","x":18014398509481986}\n'
+        '{"g":"tiny_pos","x":1e-300}\n'
+        '{"g":"tiny_pos","x":18014398509481986}\n'
+        '{"g":"tiny_neg","x":-1e-300}\n'
+        '{"g":"tiny_neg","x":18014398509481990}\n'
+        '{"g":"sub0","x":0}\n'
+        '{"g":"sub0","x":5e-324}\n',
+        encoding="utf-8",
+    )
+
+    _, p_by, _ = send_mcp(mnai_bin, ws_q, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_ten.csv", "limit": 0,
+            "aggregates": [
+                "median(x)", "p1(x)", "p25(x)", "p50(x)", "p75(x)", "p90(x)",
+                {"op": "p95", "field": "x", "as": "p95_x"},
+                {"op": "p99", "field": "x", "as": "p99_x"},
+            ],
+        }}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_grp.jsonl", "group_by": ["g"], "limit": 10,
+            "aggregates": [
+                {"op": "median", "field": "x", "as": "med_x"},
+                "p25(x) as p25_x",
+                "p75(x) as p75_x",
+                {"op": "p95", "field": "x", "as": "p95_x"},
+            ],
+            "order_by": "med_x desc",
+        }}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_ten.csv", "filters": [{"field": "x", "op": "gt", "value": 999}],
+            "aggregates": ["median(x)", "p95(x)"], "limit": 0,
+        }}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_i64.jsonl", "aggregates": ["median(x)"], "limit": 0,
+        }}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_i128.jsonl", "aggregates": ["median(x)"], "limit": 0,
+        }}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_exact53.jsonl", "aggregates": ["median(x)", "p50(x)"], "limit": 0,
+        }}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_extfloat.jsonl", "aggregates": ["median(x)"], "limit": 0,
+        }}},
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_subnorm.jsonl", "group_by": ["g"], "aggregates": ["median(x) as med_x"],
+            "order_by": "med_x desc", "limit": 10,
+        }}},
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_mixed_i53.jsonl", "filters": [{"field": "g", "op": "eq", "value": "mix"}],
+            "aggregates": ["median(x)"], "limit": 0,
+        }}},
+        {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_mixed_i53.jsonl", "group_by": ["g"],
+            "aggregates": ["median(x) as m"],
+            "having": [{"field": "m", "op": "num_eq", "value": 0.5}],
+        }}},
+        {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_mixed_i53.jsonl", "filters": [{"field": "g", "op": "eq", "value": "frac"}],
+            "aggregates": ["median(x)"], "limit": 0,
+        }}},
+        {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_grp.jsonl", "group_by": ["g"],
+            "aggregates": ["median(x) as med_x", "p90(x) as p90_x", "p95(x) as p95_x", "p99(x) as p99_x"],
+            "having": [{"field": "p95_x", "op": "gte", "value": 29}],
+            "order_by": "p99_x desc",
+        }}},
+        {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_mixed_r2_p1.jsonl", "group_by": ["g"], "limit": 20,
+            "aggregates": ["median(x) as m", "p75(x) as p75_x"],
+        }}},
+        {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_mixed_r2_p1.jsonl", "group_by": ["g"],
+            "aggregates": ["median(x) as m"],
+            "having": [
+                {"field": "m", "op": "gt", "value": 9007199254740993},
+                {"field": "m", "op": "num_eq", "value": 9007199254740994},
+            ],
+        }}},
+        {"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "r7_mixed_r2_p1.jsonl", "filters": [{"field": "g", "op": "eq", "value": "p05"}],
+            "aggregates": ["median(x)"], "limit": 0,
+        }}},
+    ], extra_args=["--read-only"])
+
+    r7a = parse_mcp_payload(p_by[1])["aggregates"]
+    assert math.isclose(r7a["median(x)"], 5.5, rel_tol=0, abs_tol=1e-12), r7a
+    assert math.isclose(r7a["p1(x)"], 1.09, rel_tol=0, abs_tol=1e-12), r7a
+    assert math.isclose(r7a["p25(x)"], 3.25, rel_tol=0, abs_tol=1e-12), r7a
+    assert math.isclose(r7a["p50(x)"], 5.5, rel_tol=0, abs_tol=1e-12), r7a
+    assert math.isclose(r7a["p75(x)"], 7.75, rel_tol=0, abs_tol=1e-12), r7a
+    assert math.isclose(r7a["p90(x)"], 9.1, rel_tol=0, abs_tol=1e-12), r7a
+    assert math.isclose(r7a["p95_x"], 9.55, rel_tol=0, abs_tol=1e-12), r7a
+    assert math.isclose(r7a["p99_x"], 9.91, rel_tol=0, abs_tol=1e-12), r7a
+
+    r7g = parse_mcp_payload(p_by[2])["groups_sorted"]["g"]
+    # order_by med_x desc: even (25) > odd (20) > nulls (None)
+    assert [g["key"] for g in r7g] == ["even", "odd", "nulls"], r7g
+    assert r7g[0]["med_x"] == 25 and r7g[0]["p25_x"] == 17.5 and r7g[0]["p75_x"] == 32.5, r7g[0]
+    assert r7g[1]["med_x"] == 20 and r7g[1]["p25_x"] == 15 and r7g[1]["p75_x"] == 25, r7g[1]
+    assert r7g[2]["med_x"] is None and r7g[2]["p95_x"] is None, r7g[2]
+
+    # Empty match -> null
+    r7_empty = parse_mcp_payload(p_by[3])["aggregates"]
+    assert r7_empty["median(x)"] is None and r7_empty["p95(x)"] is None, r7_empty
+
+    # Exact integer R-7 precision & extreme floats & subnormals
+    assert parse_mcp_payload(p_by[4])["aggregates"]["median(x)"] == -0.5, p_by[4]
+    assert parse_mcp_payload(p_by[5])["aggregates"]["median(x)"] == 0.5, p_by[5]
+    ex53 = parse_mcp_payload(p_by[6])["aggregates"]
+    assert ex53["median(x)"] == 9007199254740993 and isinstance(ex53["median(x)"], int), ex53
+    assert ex53["p50(x)"] == 9007199254740993 and isinstance(ex53["p50(x)"], int), ex53
+    ext_med = parse_mcp_payload(p_by[7])["aggregates"]["median(x)"]
+    assert isinstance(ext_med, (int, float)) and math.isfinite(ext_med) and ext_med > 8.9e307, ext_med
+    sub_grps = {g["key"]: g["med_x"] for g in parse_mcp_payload(p_by[8])["groups_sorted"]["g"]}
+    assert sub_grps["s1"] == 1e-310 and sub_grps["s2"] == 5e-324, sub_grps
+    assert parse_mcp_payload(p_by[9])["aggregates"]["median(x)"] == 0.5, p_by[9]
+    mix_hav = parse_mcp_payload(p_by[10])["groups_sorted"]["g"]
+    assert [g["key"] for g in mix_hav] == ["mix"] and mix_hav[0]["m"] == 0.5, mix_hav
+    assert parse_mcp_payload(p_by[11])["aggregates"]["median(x)"] == 0.25, p_by[11]
+    shared_pct_g = parse_mcp_payload(p_by[12])["groups_sorted"]["g"]
+    assert [g["key"] for g in shared_pct_g] == ["even", "odd"], shared_pct_g
+    assert math.isclose(shared_pct_g[0]["p95_x"], 38.5, rel_tol=0, abs_tol=1e-12), shared_pct_g[0]
+    assert math.isclose(shared_pct_g[0]["p99_x"], 39.7, rel_tol=0, abs_tol=1e-12), shared_pct_g[0]
+    assert math.isclose(shared_pct_g[1]["p95_x"], 29.0, rel_tol=0, abs_tol=1e-12), shared_pct_g[1]
+    assert math.isclose(shared_pct_g[1]["p99_x"], 29.8, rel_tol=0, abs_tol=1e-12), shared_pct_g[1]
+
+    # Codex R2 P1-1 single-rounded mixed (integer, double) interpolation & HAVING
+    r2_p1_grps = {g["key"]: g for g in parse_mcp_payload(p_by[13])["groups_sorted"]["g"]}
+    assert r2_p1_grps["p05"]["m"] == 9007199254740994.0, r2_p1_grps["p05"]
+    assert r2_p1_grps["m05"]["m"] == -9007199254740994.0, r2_p1_grps["m05"]
+    assert r2_p1_grps["p025"]["m"] == 9007199254740994.0, r2_p1_grps["p025"]
+    assert r2_p1_grps["m025"]["m"] == 9007199254740992.0, r2_p1_grps["m025"]
+    assert r2_p1_grps["tiny_pos"]["m"] == 9007199254740994.0, r2_p1_grps["tiny_pos"]
+    assert r2_p1_grps["tiny_neg"]["m"] == 9007199254740994.0, r2_p1_grps["tiny_neg"]
+    assert r2_p1_grps["sub0"]["m"] == 0.0 and r2_p1_grps["sub0"]["p75_x"] == 5e-324, r2_p1_grps["sub0"]
+    r2_p1_hav = parse_mcp_payload(p_by[14])["groups_sorted"]["g"]
+    assert {g["key"] for g in r2_p1_hav} == {"p05", "p025", "tiny_pos", "tiny_neg"}, r2_p1_hav
+    assert parse_mcp_payload(p_by[15])["aggregates"]["median(x)"] == 9007199254740994.0, p_by[15]
+
+    # Percentile-cap abstain test (> 1,048,576 samples cleanly abstains with doNotRetryShell=True)
+    cap_csv = ws_q / "pct_over_cap.csv"
+    cap_csv.write_bytes(b"x\n" + b"1\n" * 1048577)
+    try:
+        rc_cap = run_cmd([str(mnai_bin), "query", "--agg", "median(x)", "pct_over_cap.csv"], cwd=ws_q)
+        assert rc_cap.returncode == 0, rc_cap.stderr
+        cap_obj = json.loads(rc_cap.stdout.decode("utf-8"))
+        assert cap_obj["status"] == "abstain" and cap_obj.get("doNotRetryShell") is True, cap_obj
+        assert "1048576" in cap_obj.get("reason", ""), cap_obj
+    finally:
+        cap_csv.unlink(missing_ok=True)
+
+    # CLI percentile + order_by check
+    cli_p = run_cmd([
+        str(mnai_bin), "query", "--group-by", "g",
+        "--agg", "p95(x) as p95_x", "--order-by", "p95_x asc", "r7_grp.jsonl",
+    ], cwd=ws_q)
+    assert cli_p.returncode == 0, cli_p.stderr
+    cli_pg = json.loads(cli_p.stdout.decode("utf-8"))["groups_sorted"]["g"]
+    assert [g["key"] for g in cli_pg[:2]] == ["odd", "even"], cli_pg
+
+    # Invalid percentile specs rejected in CLI (exit 2) and MCP (-32602)
+    bad_pct_specs = ["p0(x)", "p00(x)", "p05(x)", "p100(x)", "median(*)"]
+    bad_pct_reqs = []
+    for idx, spec in enumerate(bad_pct_specs, start=1):
+        rc_bp = run_cmd([str(mnai_bin), "query", "--agg", spec, "r7_ten.csv"], cwd=ws_q)
+        assert rc_bp.returncode == 2, (spec, rc_bp.returncode, rc_bp.stderr)
+        bad_pct_reqs.append({"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": {
+            "name": "workspace_query", "arguments": {"path": "r7_ten.csv", "aggregates": [spec]},
+        }})
+    _, bpct_by, _ = send_mcp(mnai_bin, ws_q, bad_pct_reqs, extra_args=["--read-only"])
+    for idx, spec in enumerate(bad_pct_specs, start=1):
+        assert bpct_by[idx]["error"]["code"] == -32602, (spec, bpct_by[idx])
+
+    # ------------------------------------------------------------------
+    # 3. workspace_query HAVING (CLI, MCP, workspace_batch, queries[])
+    # ------------------------------------------------------------------
+    (ws_q / "hav.jsonl").write_text(
+        "\n".join([
+            json.dumps({"g": "alpha", "g2": "x", "v": 10}),
+            json.dumps({"g": "alpha", "g2": "x", "v": 20}),
+            json.dumps({"g": "alpha", "g2": "y", "v": 30}),
+            json.dumps({"g": "beta", "g2": "x", "v": 100}),
+            json.dumps({"g": "beta", "g2": "y", "v": 200}),
+            json.dumps({"g": "", "g2": "z", "v": 5}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    # Exact 128-bit SUM (9007199254740992 vs 9007199254740993) and wide int vs double (2^127 vs 2^127+1)
+    p2_127 = 170141183460469231731687303715884105728
+    p2_127_m1 = p2_127 - 1
+    p2_127_p1 = p2_127 + 1
+    (ws_q / "hav_i128.jsonl").write_text(
+        f'{{"g":"lo53","v":9007199254740992}}\n'
+        f'{{"g":"hi53","v":9007199254740993}}\n'
+        f'{{"g":"wm1","v":{p2_127_m1}}}\n'
+        f'{{"g":"w0","v":{p2_127}}}\n',
+        encoding="utf-8",
+    )
+
+    # CLI --having on count & p95
+    cli_h = run_cmd([
+        str(mnai_bin), "query", "--group-by", "g",
+        "--agg", "median(v) as med_v", "--agg", "p95(v) as p95_v",
+        "--having", "count:gte:2", "--having", "p95_v:gt:50",
+        "hav.jsonl",
+    ], cwd=ws_q)
+    assert cli_h.returncode == 0, cli_h.stderr
+    cli_ho = json.loads(cli_h.stdout.decode("utf-8"))
+    assert "histograms" not in cli_ho and "rows" not in cli_ho and "aggregates" not in cli_ho, cli_ho
+    assert [g["key"] for g in cli_ho["groups_sorted"]["g"]] == ["beta"], cli_ho
+    assert cli_ho["matched_rows"] == 2 and cli_ho["returned_rows"] == 1, cli_ho
+
+    # MCP HAVING tests:
+    # 1: count + key + median + p95
+    # 2: n_aggs == 0 still emits groups_sorted and omits histograms/rows
+    # 3: all groups fail -> matched_rows == 0 (single group_by)
+    # 4: multi-group_by -> having_applied: true without matched_rows
+    # 5: empty in: [] -> 0 groups even though key "" exists
+    # 6: exact 128-bit SUM 9007199254740993 > 9007199254740992 (no float rounding collision)
+    # 7: wide 2^127+1 != 2^127 (integer vs double non-collision)
+    # 8: workspace_batch op="query" with having
+    # 9: workspace_query queries[] with having
+    _, h_by, _ = send_mcp(mnai_bin, ws_q, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "hav.jsonl", "group_by": ["g"],
+            "aggregates": ["median(v) as med_v", "p95(v) as p95_v"],
+            "having": [
+                {"field": "count", "op": "gte", "value": 2},
+                {"field": "key", "op": "ne", "value": "beta"},
+                {"field": "med_v", "op": "num_eq", "value": 20},
+                {"field": "p95_v", "op": "gte", "value": 29},
+            ],
+        }}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "hav.jsonl", "group_by": ["g"],
+            "having": [{"field": "count", "op": "gte", "value": 2}],
+        }}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "hav.jsonl", "group_by": ["g"],
+            "having": [{"field": "count", "op": "gt", "value": 99}],
+        }}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "hav.jsonl", "group_by": ["g", "g2"],
+            "having": [{"field": "count", "op": "gte", "value": 2}],
+        }}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "hav.jsonl", "group_by": ["g"],
+            "having": [{"field": "key", "op": "in", "value": []}],
+        }}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "hav_i128.jsonl", "group_by": ["g"],
+            "aggregates": ["sum(v) as s"],
+            "having": [
+                {"field": "s", "op": "gt", "value": 9007199254740992},
+                {"field": "s", "op": "lte", "value": 9007199254740993},
+            ],
+        }}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "hav_i128.jsonl", "group_by": ["g"],
+            "aggregates": ["sum(v) as s"],
+            "having": [
+                {"field": "s", "op": "gte", "value": str(p2_127)},
+                {"field": "s", "op": "lt", "value": str(p2_127_p1)},
+                {"field": "s", "op": "num_ne", "value": str(p2_127_p1)},
+            ],
+        }}},
+        {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "hav_i128.jsonl", "group_by": ["g"],
+            "aggregates": ["sum(v) as s"],
+            "having": [
+                {"field": "s", "op": "gt", "value": str(p2_127_m1 - 1)},
+                {"field": "s", "op": "lt", "value": str(p2_127)},
+            ],
+        }}},
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "q", "op": "query", "args": {
+                "path": "hav.jsonl", "group_by": ["g"], "aggregates": ["median(v) as m"],
+                "having": [{"field": "m", "op": "gt", "value": 100}],
+            }},
+        ]}}},
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "queries": [{
+                "id": "subq", "path": "hav.jsonl", "group_by": ["g"],
+                "aggregates": ["median(v) as m"],
+                "having": [{"field": "m", "op": "gt", "value": 100}],
+            }],
+        }}},
+    ], extra_args=["--read-only"])
+
+    h1 = parse_mcp_payload(h_by[1])
+    assert "histograms" not in h1 and "rows" not in h1 and "aggregates" not in h1, h1
+    assert [g["key"] for g in h1["groups_sorted"]["g"]] == ["alpha"], h1
+
+    h2 = parse_mcp_payload(h_by[2])
+    assert "histograms" not in h2 and "rows" not in h2 and "groups_sorted" in h2, h2
+    assert {g["key"] for g in h2["groups_sorted"]["g"]} == {"alpha", "beta"}, h2
+
+    h3 = parse_mcp_payload(h_by[3])
+    assert h3["matched_rows"] == 0 and h3["returned_rows"] == 0 and h3["groups_sorted"]["g"] == [], h3
+    assert "histograms" not in h3 and "rows" not in h3, h3
+
+    h4 = parse_mcp_payload(h_by[4])
+    assert h4.get("having_applied") is True and "matched_rows" not in h4, h4
+    assert "histograms" not in h4 and "rows" not in h4, h4
+    assert {g["key"] for g in h4["groups_sorted"]["g"]} == {"alpha", "beta"}, h4
+    assert {g["key"] for g in h4["groups_sorted"]["g2"]} == {"x", "y"}, h4
+
+    h5 = parse_mcp_payload(h_by[5])
+    assert h5["matched_rows"] == 0 and h5["groups_sorted"]["g"] == [], h5
+
+    h6 = parse_mcp_payload(h_by[6])
+    assert [g["key"] for g in h6["groups_sorted"]["g"]] == ["hi53"], h6
+
+    h7 = parse_mcp_payload(h_by[7])
+    assert [g["key"] for g in h7["groups_sorted"]["g"]] == ["w0"], h7
+
+    h10 = parse_mcp_payload(h_by[10])
+    assert [g["key"] for g in h10["groups_sorted"]["g"]] == ["wm1"], h10
+
+    h8 = parse_mcp_payload(h_by[8])["results"][0]["result"]
+    assert [g["key"] for g in h8["groups_sorted"]["g"]] == ["beta"], h8
+
+    h9 = parse_mcp_payload(h_by[9])["results"][0]
+    assert [g["key"] for g in h9["groups_sorted"]["g"]] == ["beta"], h9
+
+    # HAVING validation rejections across CLI (exit 2), MCP (-32602), workspace_batch (-32602)
+    bad_hav_cli = [
+        ["query", "--group-by", "g", "--having", "count:gt:0", "--having", "count:gt:1",
+         "--having", "count:gt:2", "--having", "count:gt:3", "--having", "count:gt:4", "hav.jsonl"],
+        ["query", "--having", "count:gt:0", "hav.jsonl"],
+        ["query", "--group-by", "g", "--having", "no_such_field:gt:0", "hav.jsonl"],
+        ["query", "--group-by", "g", "--having", "key:array_contains:a", "hav.jsonl"],
+        ["query", "--group-by", "g", "--schema-only", "--having", "count:gt:0", "hav.jsonl"],
+        ["query", "--group-by", "g", "--count-only", "--having", "count:gt:0", "hav.jsonl"],
+        ["query", "--group-by", "g", "--having", "count:gte:1", "--order-by", "v asc", "hav.jsonl"],
+    ]
+    for argv in bad_hav_cli:
+        rc_bh = run_cmd([str(mnai_bin)] + argv, cwd=ws_q)
+        assert rc_bh.returncode == 2, (argv, rc_bh.returncode, rc_bh.stderr)
+
+    bad_hav_mcp = [
+        {"path": "hav.jsonl", "group_by": ["g"], "having": [{"field": "count", "op": "gt", "value": i} for i in range(5)]},
+        {"path": "hav.jsonl", "having": [{"field": "count", "op": "gt", "value": 0}]},
+        {"path": "hav.jsonl", "group_by": ["g"], "having": [{"field": "no_such_field", "op": "gt", "value": 0}]},
+        {"path": "hav.jsonl", "group_by": ["g"], "having": [{"field": "key", "op": "array_contains", "value": "a"}]},
+        {"path": "hav.jsonl", "group_by": ["g"], "schema_only": True, "having": [{"field": "count", "op": "gt", "value": 0}]},
+        {"path": "hav.jsonl", "group_by": ["g"], "count_only": True, "having": [{"field": "count", "op": "gt", "value": 0}]},
+        {"path": "hav.jsonl", "group_by": ["g"], "having": [{"field": "count", "op": "gte", "value": 1}], "order_by": "v asc"},
+    ]
+    bh_reqs = []
+    for idx, q_args in enumerate(bad_hav_mcp, start=1):
+        bh_reqs.append({"jsonrpc": "2.0", "id": idx * 2 - 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": q_args}})
+        bh_reqs.append({"jsonrpc": "2.0", "id": idx * 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "q", "op": "query", "args": q_args},
+        ]}}})
+    _, bh_by, _ = send_mcp(mnai_bin, ws_q, bh_reqs, extra_args=["--read-only"])
+    for idx in range(1, len(bad_hav_mcp) + 1):
+        assert bh_by[idx * 2 - 1]["error"]["code"] == -32602, (idx, bh_by[idx * 2 - 1])
+        assert bh_by[idx * 2]["error"]["code"] == -32602, (idx, bh_by[idx * 2])
+
+    # HAVING against a [REDACTED] group key: eq/ne/contains all evaluate false with zero secret leak
+    hav_sec_tok = "ghp_" + "Z9Y8X7W6V5U4T3S2R1Q0P9O8N7M6L5K4J3I2"
+    (ws_q / "hav_redacted.jsonl").write_text(
+        json.dumps({"g": hav_sec_tok, "v": 10}) + "\n"
+        + json.dumps({"g": hav_sec_tok, "v": 20}) + "\n"
+        + json.dumps({"g": "safe", "v": 5}) + "\n",
+        encoding="utf-8",
+    )
+    # CLI exercises direct mnai_qhaving_match_row with both raw secret token and [REDACTED] probes
+    for cli_hav in (
+        f"key:eq:{hav_sec_tok}",
+        "key:eq:[REDACTED]",
+        f"key:ne:{hav_sec_tok}",
+        "key:ne:[REDACTED]",
+        "key:ne:other",
+        "key:contains:Z9Y8X7",
+        "key:contains:REDACTED",
+    ):
+        rc_rh = run_cmd([str(mnai_bin), "query", "--group-by", "g", "--having", cli_hav, "hav_redacted.jsonl"], cwd=ws_q)
+        assert rc_rh.returncode == 0, (cli_hav, rc_rh.stderr)
+        raw_out = rc_rh.stdout.decode("utf-8")
+        assert hav_sec_tok not in raw_out, (cli_hav, raw_out)
+        rh_cli = json.loads(raw_out)
+        keys = [g["key"] for g in rh_cli["groups_sorted"]["g"]]
+        assert "[REDACTED]" not in keys and hav_sec_tok not in keys, (cli_hav, rh_cli)
+        assert rh_cli["sha256"] == "[REDACTED]", (cli_hav, rh_cli)
+
+    # MCP: non-prefix probes evaluate false on [REDACTED] key; raw secret-bearing MCP args fail closed (-32001 DENY)
+    red_hav_mcp_cases = [
+        {"field": "key", "op": "eq", "value": "[REDACTED]"},
+        {"field": "key", "op": "ne", "value": "[REDACTED]"},
+        {"field": "key", "op": "ne", "value": "other"},
+        {"field": "key", "op": "contains", "value": "Z9Y8X7"},
+        {"field": "key", "op": "contains", "value": "REDACTED"},
+    ]
+    rh_reqs = [
+        {"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+            "path": "hav_redacted.jsonl", "group_by": ["g"], "having": [cond],
+        }}}
+        for idx, cond in enumerate(red_hav_mcp_cases, start=1)
+    ]
+    rh_reqs.append({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
+        "path": "hav_redacted.jsonl", "group_by": ["g"], "having": [{"field": "key", "op": "eq", "value": hav_sec_tok}],
+    }}})
+    rh_res, rh_by, _ = send_mcp(mnai_bin, ws_q, rh_reqs, extra_args=["--read-only"])
+    assert hav_sec_tok not in rh_res.stdout.decode("utf-8", errors="replace"), "secret leaked in HAVING output"
+    for idx, cond in enumerate(red_hav_mcp_cases, start=1):
+        rh_obj = parse_mcp_payload(rh_by[idx])
+        keys = [g["key"] for g in rh_obj["groups_sorted"]["g"]]
+        assert "[REDACTED]" not in keys and hav_sec_tok not in keys, (cond, rh_obj)
+        assert rh_obj["sha256"] == "[REDACTED]", (cond, rh_obj)
+    assert rh_by[99].get("error", {}).get("code") == -32001, rh_by[99]
+
+    # ------------------------------------------------------------------
+    # 4. MCP Schema Budgets (v0.7.0) with short ID AND 61-char string ID (raw wire bytes)
+    # ------------------------------------------------------------------
+    def wire_bytes_by_id(proc_res):
+        wb = {}
+        for raw_ln in proc_res.stdout.splitlines():
+            trimmed = raw_ln.rstrip(b"\r\n")
+            if not trimmed.strip():
+                continue
+            obj = json.loads(trimmed.decode("utf-8"))
+            if "id" in obj and obj["id"] is not None:
+                wb[obj["id"]] = len(trimmed)
+        return wb
+
+    long_id = "r" * 61
+    sch_res, sch_by, _ = send_mcp(mnai_bin, ws_q, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": long_id, "method": "tools/list", "params": {}},
+    ], extra_args=["--allow-stage"])
+    sch_wire = wire_bytes_by_id(sch_res)
+
+    instr_b = len(sch_by[1]["result"].get("instructions", "").encode("utf-8"))
+    def_b_int = sch_wire[2]
+    def_b_str61 = sch_wire[long_id]
+    assert def_b_int <= 6600, def_b_int
+    assert def_b_str61 <= 6600, def_b_str61
+    assert def_b_int + instr_b <= 7000, def_b_int + instr_b
+    assert def_b_str61 + instr_b <= 7000, def_b_str61 + instr_b
+
+    tools_by_name = {t["name"]: t for t in sch_by[2]["result"]["tools"]}
+    assert len(tools_by_name) == 11
+    q_props = tools_by_name["workspace_query"]["inputSchema"]["properties"]
+    agg_oneof = q_props["aggregates"]["items"].get("oneOf", [])
+    assert {"type": "string"} in agg_oneof and {"type": "object"} in agg_oneof, agg_oneof
+    assert "having" in q_props, q_props
+    d_props = tools_by_name["workspace_diagnostics"]["inputSchema"]["properties"]
+    assert {"summary_only", "group_by", "min_count"}.issubset(d_props.keys()), d_props
+    assert d_props["group_by"]["enum"] == ["code", "file", "location"], d_props["group_by"]
+
+    cmp2_res, cmp2_by, _ = send_mcp(mnai_bin, ws_q, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": long_id, "method": "tools/list", "params": {}},
+    ], extra_args=["--compact-mcp", "--allow-stage"])
+    cmp2_wire = wire_bytes_by_id(cmp2_res)
+    cmp2_instr = len(cmp2_by[1]["result"].get("instructions", "").encode("utf-8"))
+    cmp2_b_int = cmp2_wire[2] + cmp2_instr
+    cmp2_b = cmp2_wire[long_id] + cmp2_instr
+    assert cmp2_b_int <= 3000 and cmp2_b <= 3000, (cmp2_b_int, cmp2_b)
+
+    cmpro1_res, cmpro1_by, _ = send_mcp(mnai_bin, ws_q, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": long_id, "method": "tools/list", "params": {}},
+    ], extra_args=["--compact-mcp", "--read-only"])
+    cmpro1_wire = wire_bytes_by_id(cmpro1_res)
+    cmpro1_instr = len(cmpro1_by[1]["result"].get("instructions", "").encode("utf-8"))
+    cmpro1_b_int = cmpro1_wire[2] + cmpro1_instr
+    cmpro1_b = cmpro1_wire[long_id] + cmpro1_instr
+    assert cmpro1_b_int <= 2200 and cmpro1_b <= 2200, (cmpro1_b_int, cmpro1_b)
+
+    for tlist in (sch_by[2]["result"]["tools"], cmp2_by[long_id]["result"]["tools"], cmpro1_by[long_id]["result"]["tools"]):
+        raw_t = json.dumps(tlist, separators=(",", ":"))
+        for forbidden in ("stage-status", "stage_status", "apply", "discard", "hook"):
+            assert forbidden not in [t["name"] for t in tlist], (forbidden, tlist)
+            assert f'"{forbidden}"' not in raw_t, (forbidden, raw_t)
+
+    return (
+        f"diag_v3=ok pipe=4_modes pct_r7=ok having=10+7_reject+redacted "
+        f"wire_schema={def_b_int}/{def_b_str61}/{cmp2_b}/{cmpro1_b}"
+    )
+
+
 def main():
     t_start = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="mt-") as tmp:
@@ -5484,6 +6274,7 @@ def main():
             ("21_v060_batch_compound_stage_and_compact_mcp", check_21_v060_batch_compound_stage_and_compact_mcp),
             ("22_v060_unicode_casefold_and_apple_fgetpath", check_22_v060_unicode_casefold_and_apple_fgetpath),
             ("23_v061_precision_recover_i128", check_23_v061_precision_recover_i128),
+            ("24_v070_diag_loc_query_stats", check_24_v070_diag_loc_query_stats),
         ]
         for idx, (name, fn) in enumerate(cases, start=2):
             ws = root / f"w{idx:02d}"

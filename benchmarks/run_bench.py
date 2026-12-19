@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Reproducible Tier 1 Deterministic Benchmark Suite (B1-B8) for mnai.
+Reproducible Tier 1 Deterministic Benchmark Suite (B1-B11) for mnai.
 
 Standard library only. Zero network calls. Runs entirely inside a disposable
 temporary directory and writes structured JSON metrics with binary provenance.
@@ -220,7 +220,7 @@ def bench_b1(mnai: Path, ws: Path, iters: int, warmup: int) -> dict:
 
 # --- Benchmark B2: Persistent MCP & Batching ---
 
-def mcp_send_recv(proc: subprocess.Popen, req_obj: dict) -> tuple[dict, float]:
+def mcp_send_recv_raw(proc: subprocess.Popen, req_obj: dict) -> tuple[dict, float, bytes]:
     line = (json.dumps(req_obj, separators=(",", ":")) + "\n").encode("utf-8")
     t0 = time.perf_counter()
     assert proc.stdin is not None and proc.stdout is not None
@@ -230,7 +230,13 @@ def mcp_send_recv(proc: subprocess.Popen, req_obj: dict) -> tuple[dict, float]:
     dt_ms = (time.perf_counter() - t0) * 1000.0
     if not resp_line:
         raise RuntimeError("Unexpected EOF from mnai mcp-serve")
-    return json.loads(resp_line.decode("utf-8")), dt_ms
+    raw_wire = resp_line.rstrip(b"\r\n")
+    return json.loads(raw_wire.decode("utf-8")), dt_ms, raw_wire
+
+
+def mcp_send_recv(proc: subprocess.Popen, req_obj: dict) -> tuple[dict, float]:
+    obj, dt_ms, _ = mcp_send_recv_raw(proc, req_obj)
+    return obj, dt_ms
 
 
 def bench_b2(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
@@ -1182,7 +1188,8 @@ def bench_b8(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
         r_list, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools_bytes = len(json.dumps(r_list["result"]["tools"], separators=(",", ":")).encode("utf-8"))
         instr_bytes = len(r_init["result"].get("instructions", "").encode("utf-8"))
-        assert tools_bytes <= 6500 and (tools_bytes + instr_bytes) <= 7000
+        tools_cap = 6600 if parse_mnai_semver(mnai) >= (0, 7, 0) else 6500
+        assert tools_bytes <= tools_cap and (tools_bytes + instr_bytes) <= 7000
 
         req_id = 3
         mstage_samples = []
@@ -1241,7 +1248,7 @@ def bench_b8(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
             "tools_list_bytes": tools_bytes,
             "instructions_bytes": instr_bytes,
             "combined_bytes": tools_bytes + instr_bytes,
-            "within_budget": bool(tools_bytes <= 6500 and (tools_bytes + instr_bytes) <= 7000),
+            "within_budget": bool(tools_bytes <= tools_cap and (tools_bytes + instr_bytes) <= 7000),
         },
         "search_v2_regex_brace_glob": {
             "total_matches": regex_obj["total_matches"],
@@ -1804,8 +1811,9 @@ def bench_b10(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
                 proc.stdin.close()
             proc.wait(timeout=10)
 
+    default_11_cap = 6600 if ver >= (0, 7, 0) else 6500
     assert surfaces["default_11"]["tool_count"] == 11
-    assert surfaces["default_11"]["tools_list_envelope_bytes"] <= 6500, surfaces["default_11"]
+    assert surfaces["default_11"]["tools_list_envelope_bytes"] <= default_11_cap, surfaces["default_11"]
     assert surfaces["default_11"]["combined_bytes"] <= 7000, surfaces["default_11"]
     assert surfaces["compact_2"]["combined_bytes"] <= 3000, surfaces["compact_2"]
     assert surfaces["compact_ro_1"]["combined_bytes"] <= 2200, surfaces["compact_ro_1"]
@@ -1837,8 +1845,274 @@ def bench_b10(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
     }
 
 
+def bench_b11(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    """B11: v0.7.0 diagnostics v3 (group_by/summary_only/min_count + diag_files $ref), exact R-7 percentiles + 128-bit HAVING, and MCP schema caps."""
+    ver = parse_mnai_semver(mnai)
+    if ver < (0, 7, 0):
+        return {
+            "skipped": True,
+            "reason": f"requires mnai >= 0.7.0 (detected {ver[0]}.{ver[1]}.{ver[2]})",
+        }
+
+    n_run = min(iters, 30)
+    ws = base_ws / "b11_v070"
+    src_dir = ws / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. workspace_diagnostics v3 + workspace_batch diag_files $ref piping
+    # Create 10 source files: 4 recurring (count >= 2 at same location), 6 singleton-only (count == 1).
+    for i in range(10):
+        (src_dir / f"mod_{i:02d}.c").write_text(
+            f"/* module {i:02d} */\nint mod_fn_{i:02d}(int x) {{ return x + {i}; }}\n",
+            encoding="utf-8",
+        )
+    diag_lines = []
+    for rep in range(30):
+        for i in range(4):
+            sev = "error" if i < 2 else "warning"
+            code = f"Wrec{i}" if i >= 2 else f"Erec{i}"
+            diag_lines.append(
+                f"src/mod_{i:02d}.c:{10 + i}:5: {sev}: repeated diagnostic message #{rep % 3} in mod_{i:02d} [{code}]"
+            )
+    for i in range(4, 10):
+        diag_lines.append(
+            f"src/mod_{i:02d}.c:{20 + i}:9: warning: singleton diagnostic in mod_{i:02d} [Wonce{i}]"
+        )
+    diag_log_bytes = ("\n".join(diag_lines) + "\n").encode("utf-8")
+    (ws / "build_v3.log").write_bytes(diag_log_bytes)
+
+    # 2. workspace_query exact R-7 percentiles (median, p95, p99) + grouped HAVING with exact 128-bit SUM
+    # 10 groups x 100 rows = 1,000 rows.
+    # For each group g in 0..9:
+    #   v ranges 1..100 -> exact R-7 median=50.5, p95=95.05, p99=99.01
+    #   big values test exact 128-bit precision beyond IEEE-754 double (53-bit significand):
+    #     - groups g0..g3: 100 rows summing to (1 << 120) + (g + 1)  -> strictly > (1 << 120)
+    #     - group  g4:     100 rows summing to (1 << 120)            -> equal to threshold (filtered out by gt)
+    #     - groups g5..g9: 100 rows summing to 100 * (g + 1)         -> well below threshold
+    thresh_120 = 1 << 120
+    q_lines = []
+    for g in range(10):
+        for r in range(1, 101):
+            if g < 4:
+                big_val = (thresh_120 + (g + 1)) if r == 1 else 0
+            elif g == 4:
+                big_val = thresh_120 if r == 1 else 0
+            else:
+                big_val = g + 1
+            q_lines.append(json.dumps({"grp": f"g{g}", "v": r, "big": big_val}, separators=(",", ":")))
+    q_jsonl_bytes = ("\n".join(q_lines) + "\n").encode("utf-8")
+    (ws / "metrics_v3.jsonl").write_bytes(q_jsonl_bytes)
+
+    proc = subprocess.Popen(
+        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only"],
+        cwd=str(ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+        req_id = 2
+
+        diag_full_samples = []
+        diag_v3_samples = []
+        batch_diag_ref_samples = []
+        query_v3_samples = []
+
+        diag_full_bytes = 0
+        diag_v3_bytes = 0
+        batch_read_files: list[str] = []
+        last_q_sc: dict = {}
+
+        batch_ops = [
+            {
+                "id": "d",
+                "op": "diagnostics",
+                "args": {"path": "build_v3.log", "group_by": "location", "summary_only": True, "min_count": 2},
+            },
+            {
+                "id": "r",
+                "op": "read",
+                "args": {"reads_from": {"ref": "d.diag_files", "max_items": 16}},
+            },
+        ]
+        query_args = {
+            "path": "metrics_v3.jsonl",
+            "group_by": ["grp"],
+            "aggregates": ["median(v)", "p95(v)", "p99(v)", "sum(big)"],
+            "having": [{"field": "sum(big)", "op": "gt", "value": str(thresh_120)}],
+            "order_by": "-sum(big)",
+        }
+
+        for it in range(warmup + n_run):
+            # Full diagnostics (default group_by=code, summary_only=false, min_count=1)
+            rf, dt_f = mcp_send_recv(proc, {
+                "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                "params": {"name": "workspace_diagnostics", "arguments": {"path": "build_v3.log", "group_by": "location"}},
+            })
+            req_id += 1
+            scf = rf["result"]["structuredContent"]
+            assert scf["status"] == "ALLOW" and "groups" in scf
+
+            # Diagnostics v3: group_by="location", summary_only=true, min_count=2
+            rv3, dt_v3 = mcp_send_recv(proc, {
+                "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                "params": {"name": "workspace_diagnostics", "arguments": {
+                    "path": "build_v3.log", "group_by": "location", "summary_only": True, "min_count": 2,
+                }},
+            })
+            req_id += 1
+            scv3 = rv3["result"]["structuredContent"]
+            assert scv3["status"] == "ALLOW"
+            assert scv3["summary_only"] is True and scv3["group_by"] == "location" and scv3["min_count"] == 2
+            assert "groups" not in scv3
+            assert scv3["unique_groups"] == 4 and scv3["filtered_out_groups"] == 6
+
+            # workspace_batch: summary_only=true + min_count=2 piping d.diag_files -> read
+            rb, dt_b = mcp_send_recv(proc, {
+                "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                "params": {"name": "workspace_batch", "arguments": {"ops": batch_ops}},
+            })
+            req_id += 1
+            scb = rb["result"]["structuredContent"]
+            assert scb["status"] == "ALLOW" and len(scb["results"]) == 2
+            assert scb["results"][0]["status"] == "ALLOW" and scb["results"][1]["status"] == "ALLOW"
+            assert scb["results"][1]["from"]["ref"] == "d.diag_files"
+            r_res = scb["results"][1]["result"]
+            read_paths = [item["path"] for item in r_res["results"] if item.get("status") == "ALLOW"]
+            assert sorted(read_paths) == [f"src/mod_{i:02d}.c" for i in range(4)], read_paths
+
+            # workspace_query: exact R-7 percentiles + grouped HAVING with exact 128-bit SUM
+            rq, dt_q = mcp_send_recv(proc, {
+                "jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                "params": {"name": "workspace_query", "arguments": query_args},
+            })
+            req_id += 1
+            scq = rq["result"]["structuredContent"]
+            assert scq["status"] == "ok"
+            assert "histograms" not in scq and "rows" not in scq
+            grp_rows = scq.get("groups_sorted", {}).get("grp", [])
+            assert [g["key"] for g in grp_rows] == ["g3", "g2", "g1", "g0"], grp_rows
+            for idx, g_entry in enumerate(grp_rows):
+                expected_g = 3 - idx
+                assert g_entry["count"] == 100
+                assert abs(g_entry["median(v)"] - 50.5) < 1e-12, g_entry
+                assert abs(g_entry["p95(v)"] - 95.05) < 1e-12, g_entry
+                assert abs(g_entry["p99(v)"] - 99.01) < 1e-12, g_entry
+                assert type(g_entry["sum(big)"]) is int and g_entry["sum(big)"] == thresh_120 + (expected_g + 1), g_entry
+
+            if it >= warmup:
+                diag_full_samples.append(dt_f)
+                diag_v3_samples.append(dt_v3)
+                batch_diag_ref_samples.append(dt_b)
+                query_v3_samples.append(dt_q)
+                diag_full_bytes = len(rf["result"]["content"][0]["text"].encode("utf-8"))
+                diag_v3_bytes = len(rv3["result"]["content"][0]["text"].encode("utf-8"))
+                batch_read_files = sorted(read_paths)
+                last_q_sc = scq
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
+        proc.wait(timeout=10)
+
+    assert diag_v3_bytes < diag_full_bytes, (diag_v3_bytes, diag_full_bytes)
+
+    # 3. v0.7.0 MCP schema caps (default_11 with id:1 and 61-char string ID, combined, compact_2, compact_ro_1)
+    id_61 = "x" * 61
+    surfaces = {}
+    agg_object_advertised = False
+    diag_v3_schema_advertised = False
+    for label, flags in (
+        ("default_11", ["--allow-stage"]),
+        ("compact_2", ["--allow-stage", "--compact-mcp"]),
+        ("compact_ro_1", ["--read-only", "--compact-mcp"]),
+    ):
+        proc_m = subprocess.Popen(
+            [str(mnai), "mcp-serve", "--workspace", str(ws), *flags],
+            cwd=str(ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            r_init, _ = mcp_send_recv(proc_m, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+            r_list1, _, raw_list1 = mcp_send_recv_raw(proc_m, {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            r_list61, _, raw_list61 = mcp_send_recv_raw(proc_m, {"jsonrpc": "2.0", "id": id_61, "method": "tools/list", "params": {}})
+            tools = r_list1["result"]["tools"]
+            assert r_list61["id"] == id_61
+            if label == "default_11":
+                for t in tools:
+                    if t.get("name") == "workspace_query":
+                        props = t.get("inputSchema", {}).get("properties", {})
+                        one_of = props.get("aggregates", {}).get("items", {}).get("oneOf", [])
+                        agg_object_advertised = (
+                            {"type": "string"} in one_of
+                            and {"type": "object"} in one_of
+                            and "having" in props
+                        )
+                    elif t.get("name") == "workspace_diagnostics":
+                        props = t.get("inputSchema", {}).get("properties", {})
+                        diag_v3_schema_advertised = (
+                            "summary_only" in props and "group_by" in props and "min_count" in props
+                        )
+            tl_id1_bytes = len(raw_list1)
+            tl_id61_bytes = len(raw_list61)
+            instr_bytes = len(r_init["result"].get("instructions", "").encode("utf-8"))
+            surfaces[label] = {
+                "tool_count": len(tools),
+                "tools_list_envelope_id1_bytes": tl_id1_bytes,
+                "tools_list_envelope_id61_bytes": tl_id61_bytes,
+                "instructions_bytes": instr_bytes,
+                "combined_id1_bytes": tl_id1_bytes + instr_bytes,
+                "combined_id61_bytes": tl_id61_bytes + instr_bytes,
+            }
+        finally:
+            if proc_m.stdin:
+                proc_m.stdin.close()
+            proc_m.wait(timeout=10)
+
+    assert surfaces["default_11"]["tool_count"] == 11
+    assert surfaces["default_11"]["tools_list_envelope_id1_bytes"] <= 6600, surfaces["default_11"]
+    assert surfaces["default_11"]["tools_list_envelope_id61_bytes"] <= 6600, surfaces["default_11"]
+    assert surfaces["default_11"]["combined_id1_bytes"] <= 7000, surfaces["default_11"]
+    assert surfaces["default_11"]["combined_id61_bytes"] <= 7000, surfaces["default_11"]
+    assert surfaces["compact_2"]["combined_id1_bytes"] <= 3000, surfaces["compact_2"]
+    assert surfaces["compact_2"]["combined_id61_bytes"] <= 3000, surfaces["compact_2"]
+    assert surfaces["compact_ro_1"]["combined_id1_bytes"] <= 2200, surfaces["compact_ro_1"]
+    assert surfaces["compact_ro_1"]["combined_id61_bytes"] <= 2200, surfaces["compact_ro_1"]
+    assert agg_object_advertised and diag_v3_schema_advertised
+
+    return {
+        "diagnostics_v3_and_batch_ref": {
+            "raw_log_bytes": len(diag_log_bytes),
+            "full_diagnostics_bytes": diag_full_bytes,
+            "summary_only_min_count2_bytes": diag_v3_bytes,
+            "payload_reduction_vs_full_pct": reduction_pct(diag_full_bytes, diag_v3_bytes),
+            "full_diagnostics_timing": stats_ms(diag_full_samples),
+            "summary_only_location_min_count2_timing": stats_ms(diag_v3_samples),
+            "batch_summary_diag_files_read_timing": stats_ms(batch_diag_ref_samples),
+            "batch_read_files": batch_read_files,
+        },
+        "query_v3_r7_percentiles_and_having_i128": {
+            "raw_jsonl_bytes": len(q_jsonl_bytes),
+            "matched_rows_post_having": last_q_sc.get("matched_rows"),
+            "groups_returned": len(last_q_sc.get("groups_sorted", {}).get("grp", [])),
+            "histograms_omitted": "histograms" not in last_q_sc,
+            "rows_omitted": "rows" not in last_q_sc,
+            "exact_i128_sum_having_verified": True,
+            "exact_r7_percentiles_verified": True,
+            "timing": stats_ms(query_v3_samples),
+        },
+        "mcp_schema_budget_v070": {
+            "caps": {
+                "default_11_max_bytes": 6600,
+                "combined_max_bytes": 7000,
+                "compact_2_max_bytes": 3000,
+                "compact_ro_1_max_bytes": 2200,
+            },
+            "surfaces": surfaces,
+            "aggregates_object_form_advertised": agg_object_advertised,
+            "diagnostics_v3_schema_advertised": diag_v3_schema_advertised,
+        },
+    }
+
+
 def main():
-    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B10)")
+    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B11)")
     ap.add_argument("--bin", required=True, help="Path to compiled mnai binary")
     ap.add_argument("--iterations", type=int, default=50, help="Timed iterations per group (default: 50)")
     ap.add_argument("--warmup", type=int, default=3, help="Warmup iterations (default: 3)")
@@ -1885,6 +2159,7 @@ def main():
             ("B8_v050_capabilities", lambda: bench_b8(mnai, ws, args.iterations, args.warmup)),
             ("B9_v060_batch_pipeline", lambda: bench_b9(mnai, ws, args.iterations, args.warmup)),
             ("B10_v061_precision_recover_i128", lambda: bench_b10(mnai, ws, args.iterations, args.warmup)),
+            ("B11_v070_diag_v3_percentiles_having", lambda: bench_b11(mnai, ws, args.iterations, args.warmup)),
         ]
         wanted = None if args.groups.strip().lower() == "all" else {g.strip() for g in args.groups.split(",") if g.strip()}
         for gid, fn in all_groups:
