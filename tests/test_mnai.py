@@ -77,6 +77,13 @@ def send_mcp(mnai_bin, workspace_dir, requests, extra_args=None, timeout=60, lau
     return res, by_id, raw_responses
 
 
+def send_mcp_full(mnai_bin, workspace_dir, requests, extra_args=None, timeout=60, launch_cwd=None):
+    ea = list(extra_args or [])
+    if "--full-mcp" not in ea and "--compact-mcp" not in ea:
+        ea.append("--full-mcp")
+    return send_mcp(mnai_bin, workspace_dir, requests, extra_args=ea, timeout=timeout, launch_cwd=launch_cwd)
+
+
 def parse_mcp_payload(resp):
     assert "error" not in resp, f"unexpected JSON-RPC error: {resp}"
     result = resp.get("result")
@@ -129,17 +136,26 @@ def check_01_build_selftest_and_reserved(build_dir):
     assert "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" in out, out
 
     ver = run_cmd([str(mnai_bin), "--version"], cwd=build_dir)
-    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.7.0", ver.stdout
+    assert ver.returncode == 0 and ver.stdout.decode().strip() == "mnai 0.8.0", ver.stdout
 
-    mt_all = run_cmd([str(mnai_bin), "mcp-tools"], cwd=build_dir)
+    # v0.8.0: compact 1/2-tool surface is the default; --full-mcp opts into 10/12 tools (incl. workspace_calc)
+    mt_def = run_cmd([str(mnai_bin), "mcp-tools"], cwd=build_dir)
+    assert mt_def.returncode == 0, mt_def.stderr.decode()
+    assert json.loads(mt_def.stdout.decode("utf-8"))["tools"] == ["workspace_batch", "workspace_stage_edit"]
+
+    mt_def_ro = run_cmd([str(mnai_bin), "mcp-tools", "--read-only"], cwd=build_dir)
+    assert mt_def_ro.returncode == 0, mt_def_ro.stderr.decode()
+    assert json.loads(mt_def_ro.stdout.decode("utf-8"))["tools"] == ["workspace_batch"]
+
+    mt_all = run_cmd([str(mnai_bin), "mcp-tools", "--full-mcp"], cwd=build_dir)
     assert mt_all.returncode == 0, mt_all.stderr.decode()
     mt_all_tools = json.loads(mt_all.stdout.decode("utf-8"))["tools"]
-    assert len(mt_all_tools) == 11 and "workspace_batch" in mt_all_tools, mt_all_tools
+    assert len(mt_all_tools) == 12 and "workspace_batch" in mt_all_tools and "workspace_calc" in mt_all_tools, mt_all_tools
 
-    mt_ro = run_cmd([str(mnai_bin), "mcp-tools", "--read-only"], cwd=build_dir)
+    mt_ro = run_cmd([str(mnai_bin), "mcp-tools", "--full-mcp", "--read-only"], cwd=build_dir)
     assert mt_ro.returncode == 0, mt_ro.stderr.decode()
     mt_ro_tools = json.loads(mt_ro.stdout.decode("utf-8"))["tools"]
-    assert len(mt_ro_tools) == 9 and "workspace_batch" in mt_ro_tools, mt_ro_tools
+    assert len(mt_ro_tools) == 10 and "workspace_batch" in mt_ro_tools and "workspace_calc" in mt_ro_tools, mt_ro_tools
     assert "workspace_stage_edit" not in mt_ro_tools and "workspace_checkpoint" not in mt_ro_tools
 
     mt_cmp = run_cmd([str(mnai_bin), "mcp-tools", "--compact-mcp"], cwd=build_dir)
@@ -149,6 +165,9 @@ def check_01_build_selftest_and_reserved(build_dir):
     mt_cmpro = run_cmd([str(mnai_bin), "mcp-tools", "--compact-mcp", "--read-only"], cwd=build_dir)
     assert mt_cmpro.returncode == 0, mt_cmpro.stderr.decode()
     assert json.loads(mt_cmpro.stdout.decode("utf-8"))["tools"] == ["workspace_batch"]
+
+    mt_conflict = run_cmd([str(mnai_bin), "mcp-tools", "--compact-mcp", "--full-mcp"], cwd=build_dir)
+    assert mt_conflict.returncode == 2
 
     bad_mc = run_cmd([str(mnai_bin), "mcp-serve", "--max-calls", "0"], cwd=build_dir)
     assert bad_mc.returncode == 2, f"--max-calls 0 must exit 2, got {bad_mc.returncode}"
@@ -430,7 +449,7 @@ def check_05_streaming_16mib_and_search_modes(mnai_bin, ws):
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert sr.returncode == 0, sr.stderr.decode()
     sr_obj = json.loads(sr.stdout.decode("utf-8"))
-    assert sr_obj["count"] == 3 and sr_obj["skipped_files"] == 0 and sr_obj["complete"] is True
+    assert sr_obj["count"] == 3 and "skipped_files" not in sr_obj and sr_obj["complete"] is True
 
     dsr = run_cmd([str(mnai_bin), "search", needle], cwd=ws)
     assert dsr.returncode == 0
@@ -443,14 +462,14 @@ def check_05_streaming_16mib_and_search_modes(mnai_bin, ws):
 
     many = ws / "many_hits.txt"
     many.write_text("".join(f"HIT_TOKEN_{i:03d}\n" for i in range(1, 91)), encoding="utf-8")
-    p1 = run_cmd([str(mnai_bin), "search", "HIT_TOKEN_", "many_hits.txt", "--compact", "--include-total-count"], cwd=ws)
+    p1 = run_cmd([str(mnai_bin), "search", "HIT_TOKEN_", "many_hits.txt", "--compact", "--include-total-count", "--max-bytes", "65536", "--verbose"], cwd=ws)
     p1_obj = json.loads(p1.stdout.decode("utf-8"))
     assert p1_obj["count"] == 64 and p1_obj["total_matches"] == 90 and p1_obj["matched_files"] == 1
     assert p1_obj["scan_complete"] is True and p1_obj["complete"] is False and p1_obj["has_more"] is True
     assert p1_obj["file_counts"] == [{"path": "many_hits.txt", "matches": 90}]
-    assert p1_obj.get("next_cursor") and "scan_complete:true" in p1_obj.get("hint", "")
+    assert p1_obj.get("next_cursor") and "total_matches" in p1_obj.get("hint", "")
 
-    p2 = run_cmd([str(mnai_bin), "search", "HIT_TOKEN_", "many_hits.txt", "--compact", "--cursor", p1_obj["next_cursor"]], cwd=ws)
+    p2 = run_cmd([str(mnai_bin), "search", "HIT_TOKEN_", "many_hits.txt", "--compact", "--max-bytes", "65536", "--cursor", p1_obj["next_cursor"]], cwd=ws)
     p2_obj = json.loads(p2.stdout.decode("utf-8"))
     assert p2_obj["count"] == 26 and p2_obj["has_more"] is False and p2_obj["complete"] is True
 
@@ -594,7 +613,7 @@ def check_07_structured_query_engine(mnai_bin, ws):
     )
     (ws / "events.jsonl").write_text('{"k":"x","v":1}\n{"k":"y","v":2}\n{"k":"x","v":3}\n', encoding="utf-8")
 
-    q_csv = json.loads(run_cmd([str(mnai_bin), "query", "codes.csv", "--filter", "Code:in:200,421", "--select", "Code,Note"], cwd=ws).stdout.decode("utf-8"))
+    q_csv = json.loads(run_cmd([str(mnai_bin), "query", "codes.csv", "--filter", "Code:in:200,421", "--select", "Code,Note", "--include-meta"], cwd=ws).stdout.decode("utf-8"))
     assert q_csv["status"] == "ok" and q_csv["matched_rows"] == 2 and q_csv["redacted"] is True and q_csv["sha256"] == "[REDACTED]"
     assert gh_tok not in json.dumps(q_csv) and q_csv["rows"][1]["Note"] == "[REDACTED]"
 
@@ -619,7 +638,7 @@ def check_07_structured_query_engine(mnai_bin, ws):
 
     # Secret headers/keys & multi-row PEM must be redacted across CSV & JSONL
     (ws / "sec_hdr.csv").write_text(f"id,{gh_tok}\n1,ok\n", encoding="utf-8")
-    q_sh = json.loads(run_cmd([str(mnai_bin), "query", "sec_hdr.csv"], cwd=ws).stdout.decode("utf-8"))
+    q_sh = json.loads(run_cmd([str(mnai_bin), "query", "sec_hdr.csv", "--include-meta"], cwd=ws).stdout.decode("utf-8"))
     assert gh_tok not in json.dumps(q_sh) and q_sh["columns"] == ["id", "[REDACTED]"], q_sh
 
     (ws / "sec_key.json").write_text(json.dumps({gh_tok: "meta_val", "rows": [{gh_tok: "v1"}]}), encoding="utf-8")
@@ -744,19 +763,19 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {"path": "diag.jsonl", "action": "bogus"}}},
         {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "data.csv", "queries": [{"id": f"q{i}"} for i in range(17)]}}},
     ]
-    res, by_id, _ = send_mcp(mnai_bin, ws, ro_reqs, extra_args=["--read-only"], launch_cwd=ws.parent)
+    res, by_id, _ = send_mcp_full(mnai_bin, ws, ro_reqs, extra_args=["--read-only"], launch_cwd=ws.parent)
     assert res.returncode == 0
     raw_out = res.stdout.decode("utf-8")
     assert pem_secret_marker not in raw_out and dotenv_secret not in raw_out
 
-    assert by_id[1]["result"]["serverInfo"]["version"] == "0.7.0"
+    assert by_id[1]["result"]["serverInfo"]["version"] == "0.8.0"
     assert by_id[1]["result"]["supportedVersions"] == ["2025-11-25"]
     assert len(by_id[1]["result"].get("instructions", "")) <= 400
     ro_names = [t["name"] for t in by_id[2]["result"]["tools"]]
     assert ro_names == [
         "workspace_read", "workspace_search", "workspace_list", "workspace_query",
-        "workspace_diff", "workspace_guard_scan", "workspace_diagnostics", "workspace_sanitizer",
-        "workspace_batch",
+        "workspace_calc", "workspace_diff", "workspace_guard_scan", "workspace_diagnostics",
+        "workspace_sanitizer", "workspace_batch",
     ], ro_names
     assert all(t["annotations"]["readOnlyHint"] is True for t in by_id[2]["result"]["tools"])
 
@@ -796,7 +815,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {"path": "notes.txt", "content": "x\n", "dry_run": True}}},
         {"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {"path": "notes.txt", "content": "x\n", "dry_run": False}}},
     ]
-    _, by_id_def, _ = send_mcp(mnai_bin, ws, long_reqs)
+    _, by_id_def, _ = send_mcp_full(mnai_bin, ws, long_reqs)
     assert parse_mcp_payload(by_id_def[25])["content"].strip() == "alpha"
     assert parse_mcp_payload(by_id_def[26])["dry_run"] is True
     assert by_id_def[27]["error"]["code"] == -32001
@@ -806,12 +825,12 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {"path": "notes.txt", "start_line": 1, "end_line": 1}}}
         for i in range(1, 7)
     ]
-    _, by_id_cap, _ = send_mcp(mnai_bin, ws, cap_reqs, extra_args=["--read-only", "--max-calls", "5"])
+    _, by_id_cap, _ = send_mcp_full(mnai_bin, ws, cap_reqs, extra_args=["--read-only", "--max-calls", "5"])
     assert parse_mcp_payload(by_id_cap[5])["content"].strip() == "alpha"
     assert by_id_cap[6]["error"]["code"] == -32001
 
     # 4. --raw-parity mode
-    _, by_id_raw, _ = send_mcp(mnai_bin, ws, [
+    _, by_id_raw, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {"path": "notes.txt", "start_line": 1, "end_line": 1}}}
     ], extra_args=["--read-only", "--raw-parity"])
     assert "structuredContent" not in by_id_raw[1]["result"] and by_id_raw[1]["result"]["content"].strip() == "alpha"
@@ -919,11 +938,11 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
             "edits": [{"old_text": "XX", "new_text": "p_1234567890abcdef"}],
         }}},
     ]
-    rw_res, by_id_rw, _ = send_mcp(mnai_bin, ws, rw_reqs, extra_args=["--allow-stage"])
+    rw_res, by_id_rw, _ = send_mcp_full(mnai_bin, ws, rw_reqs, extra_args=["--allow-stage"])
     rw_names = [t["name"] for t in by_id_rw[1]["result"]["tools"]]
-    assert len(rw_names) == 11
+    assert len(rw_names) == 12
     tools_list_line = [ln for ln in rw_res.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
-    assert len(tools_list_line.encode("utf-8")) <= 6600, f"tools/list too large: {len(tools_list_line.encode('utf-8'))} B"
+    assert len(tools_list_line.encode("utf-8")) <= 8200, f"tools/list too large: {len(tools_list_line.encode('utf-8'))} B"
     assert parse_mcp_payload(by_id_rw[2])["staged"] is True
     assert "+beta updated" in parse_mcp_payload(by_id_rw[3])["diff"]
     assert len(parse_mcp_payload(by_id_rw[4])["workspace_sha256"]) == 64
@@ -960,7 +979,7 @@ def check_09_mcp_serve_jsonrpc(mnai_bin, ws):
     assert by_id_rw[13]["error"]["code"] == -32001, "guard batch traversal must be denied"
 
     s_itc = parse_mcp_payload(by_id_rw[14])
-    assert s_itc["total_matches"] == 3 and s_itc["matched_files"] == 1 and s_itc["scan_complete"] is True
+    assert s_itc["total_matches"] == 3 and s_itc["matched_files"] == 1 and s_itc["complete"] is True
     assert s_itc["file_counts"] == [{"path": "cfg.h", "matches": 3}]
 
     # v0.4.0 expected_base_sha256 assertions
@@ -1044,7 +1063,7 @@ def check_10_v050_mixed_batch_deny_and_zero_oracle(mnai_bin, ws):
             "queries": [{"path": ".env", "count_only": True}],
         }}},
     ]
-    _, by_id, _ = send_mcp(mnai_bin, ws, reqs, extra_args=["--read-only"])
+    _, by_id, _ = send_mcp_full(mnai_bin, ws, reqs, extra_args=["--read-only"])
     rb = parse_mcp_payload(by_id[1])
     assert rb["ok_count"] == 1 and rb["denied_count"] == 3, rb
     assert rb["results"][0]["content"].strip() == "public alpha"
@@ -1117,7 +1136,7 @@ def check_11_v050_search_v2_regex_glob_list_and_diag_text(mnai_bin, ws):
         }}},
     ]
     t0 = time.perf_counter()
-    _, by_id, _ = send_mcp(mnai_bin, ws, reqs, extra_args=["--read-only"])
+    _, by_id, _ = send_mcp_full(mnai_bin, ws, reqs, extra_args=["--read-only"])
     dt_ms = (time.perf_counter() - t0) * 1000.0
     assert dt_ms < 2000.0, f"ReDoS or slow regex search: {dt_ms:.1f}ms"
 
@@ -1128,7 +1147,7 @@ def check_11_v050_search_v2_regex_glob_list_and_diag_text(mnai_bin, ws):
     r3 = parse_mcp_payload(by_id[3])
     assert r3["distinct_matches"] == 2 and {g["match"] for g in r3["match_groups"]} == {"alpha1beta", "alpha2beta"}, r3
     r4 = parse_mcp_payload(by_id[4])
-    assert r4["total_matches"] == 0 and r4["scan_complete"] is True, r4
+    assert r4["total_matches"] == 0 and r4["complete"] is True, r4
     r5 = parse_mcp_payload(by_id[5])
     assert r5["total_matches"] == 0, f"regex matched redacted secret: {r5}"
     r6 = parse_mcp_payload(by_id[6])
@@ -1150,7 +1169,7 @@ def check_11_v050_search_v2_regex_glob_list_and_diag_text(mnai_bin, ws):
     (ws / "build.log").write_text(clog, encoding="utf-8")
     (ws / "d.jsonl").write_text('{"level":"error","msg":"e1"}\n', encoding="utf-8")
     dreqs = [
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {"path": "build.log"}}},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {"path": "build.log", "include_breakdowns": True}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
             "path": "build.log", "severity": "warnings", "glob": "*.c",
         }}},
@@ -1158,7 +1177,7 @@ def check_11_v050_search_v2_regex_glob_list_and_diag_text(mnai_bin, ws):
             "path": "d.jsonl", "severity": "error",
         }}},
     ]
-    _, dby, _ = send_mcp(mnai_bin, ws, dreqs, extra_args=["--read-only"])
+    _, dby, _ = send_mcp_full(mnai_bin, ws, dreqs, extra_args=["--read-only"])
     d1 = parse_mcp_payload(dby[1])
     assert d1["format"] == "compiler-text-v1" and d1["complete"] is True and d1["redacted"] is True, d1
     assert d1["sha256"] == "[REDACTED]" and "ansisplit99999" not in json.dumps(d1), d1
@@ -1237,10 +1256,10 @@ def check_12_v050_query_v2_typed_aggs_order_and_paired_oracle(mnai_bin, ws):
             "path": "sales.csv", "schema_only": True,
         }}},
         # Same-row PEM CSV & JSON must mask sibling cells/fields
-        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "same_row_pem.csv"}}},
-        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "same_row_pem.json"}}},
+        {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "same_row_pem.csv", "include_meta": True}}},
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "same_row_pem.json", "include_meta": True}}},
     ]
-    _, by_id, _ = send_mcp(mnai_bin, ws, reqs, extra_args=["--read-only"])
+    _, by_id, _ = send_mcp_full(mnai_bin, ws, reqs, extra_args=["--read-only"])
     q1 = parse_mcp_payload(by_id[1])
     assert q1["matched_rows"] == 1 and q1["rows"][0]["big"] == "9007199254740993", q1
     q2 = parse_mcp_payload(by_id[2])
@@ -1293,11 +1312,11 @@ def check_12_v050_query_v2_typed_aggs_order_and_paired_oracle(mnai_bin, ws):
     ]
     preqs = []
     for idx, tpl in enumerate(probe_templates):
-        a_arg = dict(tpl, path="pair_a.json")
-        b_arg = dict(tpl, path="pair_b.json")
+        a_arg = dict(tpl, path="pair_a.json", include_meta=True)
+        b_arg = dict(tpl, path="pair_b.json", include_meta=True)
         preqs.append({"jsonrpc": "2.0", "id": idx * 2 + 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": a_arg}})
         preqs.append({"jsonrpc": "2.0", "id": idx * 2 + 2, "method": "tools/call", "params": {"name": "workspace_query", "arguments": b_arg}})
-    _, pby, _ = send_mcp(mnai_bin, ws, preqs, extra_args=["--read-only"])
+    _, pby, _ = send_mcp_full(mnai_bin, ws, preqs, extra_args=["--read-only"])
     for idx in range(len(probe_templates)):
         oa = parse_mcp_payload(pby[idx * 2 + 1])
         ob = parse_mcp_payload(pby[idx * 2 + 2])
@@ -1324,7 +1343,7 @@ def check_13_v050_multifile_stage_batch_diff_apply_discard(mnai_bin, ws):
             ],
         }}},
     ]
-    _, rb_by, _ = send_mcp(mnai_bin, ws, rb_reqs, extra_args=["--allow-stage"])
+    _, rb_by, _ = send_mcp_full(mnai_bin, ws, rb_reqs, extra_args=["--allow-stage"])
     assert rb_by[1]["error"]["code"] == -32001 and rb_by[1]["error"]["message"] == "ERR_STALE_REVISION"
     st0 = json.loads(run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=ws).stdout.decode("utf-8"))
     assert st0["staged_count"] == 0, st0
@@ -1345,7 +1364,7 @@ def check_13_v050_multifile_stage_batch_diff_apply_discard(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "apply", "arguments": {}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "discard", "arguments": {}}},
     ]
-    _, ok_by, _ = send_mcp(mnai_bin, ws, ok_reqs, extra_args=["--allow-stage"])
+    _, ok_by, _ = send_mcp_full(mnai_bin, ws, ok_reqs, extra_args=["--allow-stage"])
     st_ok = parse_mcp_payload(ok_by[1])
     assert st_ok["batch"] is True and st_ok["file_count"] == 2 and st_ok["live_untouched"] is True and len(st_ok["stage_receipt"]) == 64, st_ok
     receipt = st_ok["stage_receipt"]
@@ -1423,11 +1442,11 @@ def check_14_v050_cli_hook_claude_agy_and_repairable_errors(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_search", "arguments": {"pattern": "x", "bogus_param": 1}}},
     ]
-    mres, mby, _ = send_mcp(mnai_bin, ws, mreqs, extra_args=["--allow-stage"])
+    mres, mby, _ = send_mcp_full(mnai_bin, ws, mreqs, extra_args=["--allow-stage"])
     tl_line = [ln for ln in mres.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
     instr = mby[1]["result"]["instructions"]
-    assert len(tl_line.encode("utf-8")) <= 6500
-    assert len(tl_line.encode("utf-8")) + len(instr.encode("utf-8")) <= 7000
+    assert len(tl_line.encode("utf-8")) <= 8200
+    assert len(tl_line.encode("utf-8")) + len(instr.encode("utf-8")) <= 8500
     err3 = mby[3]["error"]
     assert err3["code"] == -32602 and err3["data"]["unknown_arg"] == "bogus_param" and "glob" in err3["data"]["valid"], err3
 
@@ -1455,7 +1474,7 @@ def check_15_v050_c17_apply_rollback_umask_and_stage_integrity(mnai_bin, ws):
     sha_b = hashlib.sha256(b_second.read_bytes()).hexdigest()
     orig_a_st = a_first.stat()
 
-    _, st_by, _ = send_mcp(mnai_bin, ws, [
+    _, st_by, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "dry_run": False,
             "files": [
@@ -1519,7 +1538,7 @@ def check_15_v050_c17_apply_rollback_umask_and_stage_integrity(mnai_bin, ws):
     c2 = ws / "c2.txt"
     c1.write_text("c1_base\n", encoding="utf-8")
     c2.write_text("c2_base_000\n", encoding="utf-8")
-    _, c_by, _ = send_mcp(mnai_bin, ws, [
+    _, c_by, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "dry_run": False,
             "files": [
@@ -1557,7 +1576,7 @@ def check_15_v050_c17_apply_rollback_umask_and_stage_integrity(mnai_bin, ws):
     # 3. F-P1-01: Canonical receipt order [b.txt, a.txt] + strict receipt validation ("absent" & 64-zeros on empty stage)
     (ws / "a.txt").write_text("va0\n", encoding="utf-8")
     (ws / "b.txt").write_text("vb0\n", encoding="utf-8")
-    _, ord_by, _ = send_mcp(mnai_bin, ws, [
+    _, ord_by, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "dry_run": False,
             "files": [
@@ -1677,11 +1696,12 @@ def check_16_v050_c17_open_pem_and_sha256_oracles(mnai_bin, ws):
         for tok in forbidden_pem_tokens:
             assert tok not in rd_dump, f"read leaked {tok!r} on {fname}: {rd_dump}"
 
-    _, pem_by, _ = send_mcp(mnai_bin, ws, [
-        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "open_pem.json"}}},
+    _, pem_by, _ = send_mcp_full(mnai_bin, ws, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "open_pem.json", "include_meta": True}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "open_pem.json",
             "select": ["pub_ok", "typed_arr.2", "typed_arr.3", "typed_arr.4", "secret_num_key", "secret_bool_key", "secret_null_key", "secret_obj_key.deep_secret_key"],
+            "include_meta": True,
         }}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "open_pem.json",
@@ -1701,7 +1721,7 @@ def check_16_v050_c17_open_pem_and_sha256_oracles(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "open_pem.json", "schema_only": True,
         }}},
-        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "open_pem.jsonl"}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "open_pem.jsonl", "include_meta": True}}},
         {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "open_pem.jsonl",
             "filters": [{"field": "row2_num", "op": "num_eq", "value": 246813579}],
@@ -1758,7 +1778,7 @@ def check_16_v050_c17_open_pem_and_sha256_oracles(mnai_bin, ws):
     (sdir_a / "target.txt").write_text(hit_prefix + f"tok={gh_a}\n", encoding="utf-8")
     (sdir_b / "target.txt").write_text(hit_prefix + f"tok={gh_b}\n", encoding="utf-8")
     raw_sa = hashlib.sha256((sdir_a / "target.txt").read_bytes()).hexdigest()
-    sr_full = json.loads(run_cmd([str(mnai_bin), "search", "SNAP_HIT_001", "target.txt"], cwd=sdir_a).stdout.decode("utf-8"))
+    sr_full = json.loads(run_cmd([str(mnai_bin), "search", "SNAP_HIT_001", "target.txt", "--verbose"], cwd=sdir_a).stdout.decode("utf-8"))
     assert sr_full["hits"][0]["sha256"] == "[REDACTED]" and raw_sa not in json.dumps(sr_full), sr_full
     sr_ca = json.loads(run_cmd([str(mnai_bin), "search", "SNAP_HIT_", "target.txt", "--compact"], cwd=sdir_a).stdout.decode("utf-8"))
     sr_cb = json.loads(run_cmd([str(mnai_bin), "search", "SNAP_HIT_", "target.txt", "--compact"], cwd=sdir_b).stdout.decode("utf-8"))
@@ -1795,18 +1815,18 @@ def check_16_v050_c17_open_pem_and_sha256_oracles(mnai_bin, ws):
     )
     san_noise_sha = hashlib.sha256(san_noise_p.read_bytes()).hexdigest()
 
-    _, ora_by, _ = send_mcp(mnai_bin, ws, [
+    _, ora_by, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {
             "path": "ranged_sec.txt", "start_line": 1, "end_line": 2,
         }}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
-            "path": "unselected_sibling.json", "array_path": "rows", "select": ["pub"],
+            "path": "unselected_sibling.json", "array_path": "rows", "select": ["pub"], "include_meta": True,
         }}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
-            "path": "skipped_hdr.csv", "has_header": True, "headers": ["c1", "c2"],
+            "path": "skipped_hdr.csv", "has_header": True, "headers": ["c1", "c2"], "include_meta": True,
         }}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
-            "path": "beyond_65536.log",
+            "path": "beyond_65536.log", "include_breakdowns": True,
         }}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_sanitizer", "arguments": {
             "path": "san_noise.log",
@@ -2031,7 +2051,7 @@ def check_18_v050_c17_query_topk_ub_i64_and_combined_sort(mnai_bin, ws):
         encoding="utf-8",
     )
 
-    _, q_by, _ = send_mcp(mnai_bin, ws, [
+    _, q_by, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "mixed_order.json",
             "order_by": {"field": "k", "dir": "asc", "numeric": False},
@@ -2069,13 +2089,15 @@ def check_18_v050_c17_query_topk_ub_i64_and_combined_sort(mnai_bin, ws):
             "group_by": ["grp"],
             "order_by": "count desc",
             "limit": 0,
+            "include_rows": True,
         }}},
-        # F-P2-01: Combined row + group sort (emit_rows=True, group_by=["grp"], order_by row field "score desc")
+        # F-P2-01: Combined row + group sort (include_rows=True, group_by=["grp"], order_by row field "score desc")
         {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "grp_rows.csv",
             "group_by": ["grp"],
             "order_by": "score desc",
             "limit": 3,
+            "include_rows": True,
         }}},
     ], extra_args=["--read-only"])
 
@@ -2149,7 +2171,7 @@ def check_19_v050_c17_batch_policy_regex_utf8_diag_and_cli_only_mcp(mnai_bin, ws
                 "reads": [{"id": "1", "path": "ok.txt"}, {"id": "2", "path": "inner_fifo.txt"}],
             }}}
         )
-    _, pol_by, _ = send_mcp(mnai_bin, ws, pol_reqs, extra_args=["--read-only"])
+    _, pol_by, _ = send_mcp_full(mnai_bin, ws, pol_reqs, extra_args=["--read-only"])
     for rid, resp in pol_by.items():
         assert resp["error"] == {"code": -32001, "message": "DENY"}, (rid, resp)
     if has_fifo:
@@ -2171,7 +2193,7 @@ def check_19_v050_c17_batch_policy_regex_utf8_diag_and_cli_only_mcp(mnai_bin, ws
     assert run_cmd([str(mnai_bin), "list", "--glob", glob_17], cwd=ws).returncode == 2
     assert run_cmd([str(mnai_bin), "diagnostics", "--glob", glob_17, "sample_diag.log"], cwd=ws).returncode == 2
 
-    _, rx_by, _ = send_mcp(mnai_bin, ws, [
+    _, rx_by, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_search", "arguments": {
             "pattern": "a+?b+", "regex": True, "group_by": "match", "path": "regex_utf8.txt",
         }}},
@@ -2222,7 +2244,7 @@ def check_19_v050_c17_batch_policy_regex_utf8_diag_and_cli_only_mcp(mnai_bin, ws
     long_u8_path = "src/" + ("\u03b1\u03b2\u03b3" * 55) + ".c"
     long_u8_msg = ("\u03b4\u03b5\u03b6" * 110) + " [-Wutf8-clip]"
     (ws / "utf8_clip.log").write_text(f"{long_u8_path}:10:2: warning: {long_u8_msg}\n", encoding="utf-8")
-    dc_res = run_cmd([str(mnai_bin), "diagnostics", "utf8_clip.log"], cwd=ws)
+    dc_res = run_cmd([str(mnai_bin), "diagnostics", "--include-breakdowns", "utf8_clip.log"], cwd=ws)
     assert dc_res.returncode == 0
     dc_txt = dc_res.stdout.decode("utf-8", errors="strict")
     assert "\ufffd" not in dc_txt
@@ -2255,7 +2277,7 @@ def check_19_v050_c17_batch_policy_regex_utf8_diag_and_cli_only_mcp(mnai_bin, ws
         {"jsonrpc": "2.0", "id": idx + 2, "method": "tools/call", "params": {"name": cname, "arguments": {}}}
         for idx, cname in enumerate(cli_only_names)
     ]
-    _, cli_by, _ = send_mcp(mnai_bin, ws, mcp_cli_reqs, extra_args=["--allow-stage"])
+    _, cli_by, _ = send_mcp_full(mnai_bin, ws, mcp_cli_reqs, extra_args=["--allow-stage"])
     exposed_names = {t["name"] for t in cli_by[1]["result"]["tools"]}
     for idx, cname in enumerate(cli_only_names):
         assert cname not in exposed_names, f"CLI-only tool {cname} leaked in tools/list"
@@ -2285,7 +2307,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     s_desc = json.loads(run_cmd([str(mnai_bin), "query", "r2_sort.json", "--order-by", "k desc"], cwd=ws).stdout.decode("utf-8"))
     assert [r["k"] for r in s_asc["rows"]] == ["-3.5", "0", "2", "9", "10", "1x", "9y", None, "[REDACTED]"], s_asc
     assert [r["k"] for r in s_desc["rows"]] == ["10", "9", "2", "0", "-3.5", "9y", "1x", None, "[REDACTED]"], s_desc
-    _, s_mcp, _ = send_mcp(mnai_bin, ws, [
+    _, s_mcp, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "r2_sort.json", "order_by": "k asc",
         }}},
@@ -2423,7 +2445,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     assert cli_stz_obj["aggregates"]["max(v)"] == sterbenz_a
     assert cli_stz_obj["aggregates"]["sum(v)"] is None and cli_stz_obj["aggregates"]["avg(v)"] is None
 
-    _, stz_by, _ = send_mcp(mnai_bin, ws, [
+    _, stz_by, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "sterbenz_ov.json", "group_by": ["g"], "aggregates": ["min(v)", "max(v)", "sum(v)", "avg(v)"],
         }}},
@@ -2510,7 +2532,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
             fcntl.flock(stage_dir_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
             # Direct single-shot batch workspace_diff & stage-status detect held LOCK_EX -> ERR_STALE_REVISION
-            _, locked_by, _ = send_mcp(mnai_bin, lock_ws, [
+            _, locked_by, _ = send_mcp_full(mnai_bin, lock_ws, [
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diff", "arguments": {
                     "paths": ["lock_a.txt", "lock_b.txt"],
                 }}},
@@ -2531,7 +2553,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
                 stderr=subprocess.PIPE,
             )
             diff_srv = subprocess.Popen(
-                [str(mnai_bin), "mcp-serve", "--workspace", str(lock_ws), "--read-only"],
+                [str(mnai_bin), "mcp-serve", "--workspace", str(lock_ws), "--read-only", "--full-mcp"],
                 cwd=str(lock_ws),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -2617,7 +2639,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
             # whereas writers (stage non-blocking and checkpoint blocking) are rejected/blocked until LOCK_UN.
             fcntl.flock(stage_dir_fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
-            _, sh_diff_by, _ = send_mcp(mnai_bin, lock_ws, [
+            _, sh_diff_by, _ = send_mcp_full(mnai_bin, lock_ws, [
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diff", "arguments": {
                     "paths": ["lock_a.txt", "lock_b.txt"],
                 }}},
@@ -2670,7 +2692,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     else:
         win_lock_path = lock_ws / ".mnai-stage" / ".mnai-lock"
         with win_lock_path.open("xb") as _wl:
-            _, wlocked_by, _ = send_mcp(mnai_bin, lock_ws, [
+            _, wlocked_by, _ = send_mcp_full(mnai_bin, lock_ws, [
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diff", "arguments": {
                     "paths": ["lock_a.txt", "lock_b.txt"],
                 }}},
@@ -2679,7 +2701,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
             wst_locked = run_cmd([str(mnai_bin), "stage-status", "--json"], cwd=lock_ws)
             assert wst_locked.returncode != 0 and "ERR_STALE_REVISION" in wst_locked.stderr.decode("utf-8")
         win_lock_path.unlink(missing_ok=True)
-        _, wunlocked_by, _ = send_mcp(mnai_bin, lock_ws, [
+        _, wunlocked_by, _ = send_mcp_full(mnai_bin, lock_ws, [
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diff", "arguments": {
                 "paths": ["lock_a.txt", "lock_b.txt"],
             }}},
@@ -2697,7 +2719,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     def _gen_body(gen_num):
         return f"gen_{gen_num:04d}_hdr\n" + common_ctx + f"gen_{gen_num:04d}_ftr\n"
 
-    _, b16_init_stg, _ = send_mcp(mnai_bin, lock_ws, [
+    _, b16_init_stg, _ = send_mcp_full(mnai_bin, lock_ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "dry_run": False,
             "files": [{"path": bp, "content": _gen_body(0)} for bp in batch16_paths],
@@ -2709,7 +2731,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     b16_stage_srv = None
     try:
         b16_diff_srv = subprocess.Popen(
-            [str(mnai_bin), "mcp-serve", "--workspace", str(lock_ws), "--read-only"],
+            [str(mnai_bin), "mcp-serve", "--workspace", str(lock_ws), "--read-only", "--full-mcp"],
             cwd=str(lock_ws),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -2861,7 +2883,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     cli_pos_e = json.loads(run_cmd([str(mnai_bin), "search", "--regex", "[\u00e9]", "u8_cls.txt"], cwd=ws).stdout.decode("utf-8"))
     assert cli_pos_e["count"] == 1, cli_pos_e
 
-    _, u8_by, _ = send_mcp(mnai_bin, ws, [
+    _, u8_by, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_search", "arguments": {
             "pattern": "[^\u00e9]", "regex": True, "group_by": "match", "path": "u8_cls.txt",
         }}},
@@ -2986,7 +3008,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
         ov_top_ab_ids.append((rid, 3900))
         rid += 1
 
-    _, mb_by, _ = send_mcp(mnai_bin, mb_ws, mb_reqs, extra_args=["--read-only"])
+    _, mb_by, _ = send_mcp_full(mnai_bin, mb_ws, mb_reqs, extra_args=["--read-only"])
     diff_tool_schema = [t for t in mb_by[1]["result"]["tools"] if t["name"] == "workspace_diff"][0]
     assert diff_tool_schema["inputSchema"]["properties"]["max_bytes"]["minimum"] == 256, diff_tool_schema
     for bid in bad_mcp_ids:
@@ -3034,7 +3056,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
         assert md_res.returncode == 0, (cli_dargs, md_res.stderr.decode())
         md_obj = json.loads(md_res.stdout.decode("utf-8"))
         assert md_obj["format"] == "compiler-text-v1" and md_obj["warning_count"] == 1, md_obj
-        assert md_obj["by_file"][0]["path"] == "foo.c" and "unused variable 'x'" in md_obj["groups"][0]["message"], md_obj
+        assert md_obj["groups"][0]["sample_locations"][0].startswith("foo.c:") and "unused variable 'x'" in md_obj["groups"][0]["message"], md_obj
 
     # Homogeneous numeric scalar & array JSONL STILL auto-detect as lossless jsonl (diagnostic-lines-v1)
     num_jsonl = b"123\n456\n123\n456\n"
@@ -3070,7 +3092,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
         assert w257_res.returncode == 0, (w257_args, w257_res.stderr.decode())
         w257_obj = json.loads(w257_res.stdout.decode("utf-8"))
         assert w257_obj["format"] == "compiler-text-v1" and w257_obj["warning_count"] == 1, w257_obj
-        assert w257_obj["by_file"][0]["path"] == "foo.c" and "unused variable 'x'" in w257_obj["groups"][0]["message"], w257_obj
+        assert w257_obj["groups"][0]["sample_locations"][0].startswith("foo.c:") and "unused variable 'x'" in w257_obj["groups"][0]["message"], w257_obj
 
     ansi_split_tok = "gh\x1b[31mp_ansiSkippedSecret777777"
     ansi_diag_raw = f"foo.c:1:1: warning: w [-Wtest]\nunparsed tail {ansi_split_tok}\n".encode("utf-8")
@@ -3085,7 +3107,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     ).encode("utf-8")
     ansi_san_sha = hashlib.sha256(ansi_san_raw).hexdigest()
 
-    _, md_mcp, _ = send_mcp(mnai_bin, ws, [
+    _, md_mcp, _ = send_mcp_full(mnai_bin, ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
             "source": mixed_scalar_compiler, "format": "auto",
         }}},
@@ -3093,7 +3115,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
             "source": "123\n456\n123\n", "format": "auto",
         }}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
-            "source": ansi_diag_raw.decode("utf-8"),
+            "source": ansi_diag_raw.decode("utf-8"), "include_breakdowns": True,
         }}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_sanitizer", "arguments": {
             "source": ansi_san_raw.decode("utf-8"),
@@ -3121,7 +3143,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     for w257_mid in (7, 8):
         w257_mcp = parse_mcp_payload(md_mcp[w257_mid])
         assert w257_mcp["format"] == "compiler-text-v1" and w257_mcp["warning_count"] == 1, w257_mcp
-        assert w257_mcp["by_file"][0]["path"] == "foo.c" and "unused variable 'x'" in w257_mcp["groups"][0]["message"], w257_mcp
+        assert w257_mcp["groups"][0]["sample_locations"][0].startswith("foo.c:") and "unused variable 'x'" in w257_mcp["groups"][0]["message"], w257_mcp
 
     # 9. F-P0-02 (& R2-NEW-01): On-disk .mnai-stage/.prev/ backup restoration during 2-file stage-batch restage failure
     sb_ws = ws / "sb_prev_ws"
@@ -3141,7 +3163,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
     assert r1_stg.read_bytes() == b"r1_v1\n" and not r2_stg.exists()
 
     # (a) Pre-commit failure on file #2 (stale expected_base_sha256): file #1 stays "r1_v1\n"
-    _, sb_pre, _ = send_mcp(mnai_bin, sb_ws, [
+    _, sb_pre, _ = send_mcp_full(mnai_bin, sb_ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "dry_run": False,
             "files": [
@@ -3159,7 +3181,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
         sym_trip = sb_ws / "trip_ckpt_sym"
         os.symlink("r1.txt", sym_trip)
         try:
-            _, sb_post, _ = send_mcp(mnai_bin, sb_ws, [
+            _, sb_post, _ = send_mcp_full(mnai_bin, sb_ws, [
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
                     "dry_run": False,
                     "checkpoint": True,
@@ -3189,7 +3211,7 @@ def check_20_v050_c17_fix_round2_closures(mnai_bin, ws):
             uchg_stg = False
         if uchg_stg:
             try:
-                _, sb_mid, _ = send_mcp(mnai_bin, sb_ws, [
+                _, sb_mid, _ = send_mcp_full(mnai_bin, sb_ws, [
                     {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
                         "dry_run": False,
                         "files": [
@@ -3287,7 +3309,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
             {"id": "q1", "op": "query", "path": "data.csv", "queries": [{"id": "qb", "filters": [{"field": "k", "op": "eq", "value": "b"}]}]},
         ],
     }
-    _, by_het, _ = send_mcp(mnai_bin, ws1, [
+    _, by_het, _ = send_mcp_full(mnai_bin, ws1, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": het_batch}},
     ], extra_args=["--read-only"])
     het_obj = parse_mcp_payload(by_het[1])
@@ -3339,7 +3361,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
             "arguments": {"ops": [{"op": "read", "path": "clean.txt", "bogus": "sk" + "-liveabc12345678901234"}]},
         }},
     ])
-    _, by_forb, _ = send_mcp(mnai_bin, ws1, forb_reqs, extra_args=["--allow-stage"])
+    _, by_forb, _ = send_mcp_full(mnai_bin, ws1, forb_reqs, extra_args=["--allow-stage"])
     for idx, fop in enumerate(forbidden_ops):
         assert by_forb[idx + 1]["error"]["code"] == -32001, f"forbidden op {fop} must return -32001: {by_forb[idx + 1]}"
         cli_f = run_cmd([str(mnai_bin), "batch", "--json", json.dumps({"ops": [{"op": fop, "bogus_arg": 1}]})], cwd=ws1)
@@ -3372,12 +3394,12 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": idx + 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": ops}}}
         for idx, (_, ops) in enumerate(bad_ref_cases)
     ]
-    _, by_bref, _ = send_mcp(mnai_bin, ws1, bad_ref_reqs, extra_args=["--read-only"])
+    _, by_bref, _ = send_mcp_full(mnai_bin, ws1, bad_ref_reqs, extra_args=["--read-only"])
     for idx, (label, _) in enumerate(bad_ref_cases):
         assert by_bref[idx + 1]["error"]["code"] == -32602, f"{label} expected -32602, got {by_bref[idx + 1]}"
 
     # 1e. Upstream denied / failed $ref -> downstream per-op DENY with reason: upstream_ref_unavailable
-    _, by_up, _ = send_mcp(mnai_bin, ws1, [
+    _, by_up, _ = send_mcp_full(mnai_bin, ws1, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
             {"id": "ok", "op": "read", "path": "clean.txt"},
             {"id": "bad_l", "op": "list", "path": ".env"},
@@ -3403,13 +3425,13 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     ]
     if has_sym:
         mixed_ops.append({"id": "sym", "op": "read", "path": "link_to_clean.txt"})
-    sec_res, by_sec, _ = send_mcp(mnai_bin, ws1, [
+    sec_res, by_sec, _ = send_mcp_full(mnai_bin, ws1, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "read", "path": ".env"}]}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "list", "path": ".env"}, {"op": "read", "reads_from": "0.files"}]}}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": mixed_ops}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "search", "pattern": inline_req_tok}]}}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
-            {"id": "l", "op": "list", "path": "."},
+            {"id": "l", "op": "list", "path": ".", "verbose": True},
             {"id": "g", "op": "guard_scan", "path": "secret_inline.txt"},
         ]}}},
     ], extra_args=["--read-only"])
@@ -3433,7 +3455,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     for bad_mb in (255, 0, -1, "256"):
         cli_mb = run_cmd([str(mnai_bin), "batch", "--json", json.dumps({"max_bytes": bad_mb, "ops": [{"op": "read", "path": "clean.txt"}]})], cwd=ws1)
         assert cli_mb.returncode == 2, f"CLI batch max_bytes={bad_mb} expected exit 2, got {cli_mb.returncode}"
-    _, by_bud, _ = send_mcp(mnai_bin, ws1, [
+    _, by_bud, _ = send_mcp_full(mnai_bin, ws1, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": 255, "ops": [{"op": "read", "path": "clean.txt"}]}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": 0, "ops": [{"op": "read", "path": "clean.txt"}]}}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"max_bytes": -1, "ops": [{"op": "read", "path": "clean.txt"}]}}},
@@ -3477,7 +3499,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     heavy_pat = "a.*" * 12 + "Z"
     nfa_ops = [{"id": f"n{i}", "op": "search", "path": "nfa", "pattern": heavy_pat, "regex": True} for i in range(8)]
     t_nfa0 = time.perf_counter()
-    _, by_nfa, _ = send_mcp(mnai_bin, ws1, [
+    _, by_nfa, _ = send_mcp_full(mnai_bin, ws1, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": nfa_ops}}},
     ], extra_args=["--read-only"])
     t_nfa_s = time.perf_counter() - t_nfa0
@@ -3499,7 +3521,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     (ws2 / "f3.txt").write_text("keep1\nkeep2\n", encoding="utf-8")
 
     # 2a. dry_run single-file + multi-file with include_diff + checkpoint (must NOT create .mnai-stage)
-    _, by_p2_dry, _ = send_mcp(mnai_bin, ws2, [
+    _, by_p2_dry, _ = send_mcp_full(mnai_bin, ws2, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "path": "f1.txt", "dry_run": True, "include_diff": True, "checkpoint": True,
@@ -3553,7 +3575,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     assert not (ws2 / ".mnai-stage").exists(), "live max_bytes=256 abstain must not create .mnai-stage"
 
     # 2b. Live single-file stage with include_diff + checkpoint -> verify workspace_sha256, checkpoint.json, stage_receipt, clean tx/.prev
-    _, by_p2_s1, _ = send_mcp(mnai_bin, ws2, [
+    _, by_p2_s1, _ = send_mcp_full(mnai_bin, ws2, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "path": "f1.txt", "dry_run": False, "include_diff": True, "checkpoint": True,
             "edits": [{"old_text": "two", "new_text": "TWO_S1"}],
@@ -3570,7 +3592,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     assert run_cmd([str(mnai_bin), "apply", "--all", "--receipt", s1_obj["stage_receipt"], "--dry-run"], cwd=ws2).returncode == 0
 
     # 2c. Live multi-file stage with include_diff + checkpoint -> verify workspace_sha256, receipt parity, dry-run & live apply
-    _, by_p2_sm, _ = send_mcp(mnai_bin, ws2, [
+    _, by_p2_sm, _ = send_mcp_full(mnai_bin, ws2, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "dry_run": False, "include_diff": True, "checkpoint": True,
             "files": [
@@ -3597,7 +3619,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     # 2d. Receipt eligibility parity: when another staged file drifts, stage_edit withholds stage_receipt like stage-status
     assert run_cmd([str(mnai_bin), "stage", "f3.txt", "keep1\nkeep2_staged\n"], cwd=ws2).returncode == 0
     (ws2 / "f3.txt").write_text("keep1\nkeep2_live_drifted\n", encoding="utf-8")
-    _, by_drift, _ = send_mcp(mnai_bin, ws2, [
+    _, by_drift, _ = send_mcp_full(mnai_bin, ws2, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
             "path": "f1.txt", "dry_run": False, "content": "one\nTWO_DRIFT_CHECK\nthree\n",
         }}},
@@ -3614,28 +3636,29 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     (ws3 / "ok.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
     (ws3 / ".env").write_text("SECRET_K=VAL\n", encoding="utf-8")
 
-    # 3a. Default surface caps (11 tools <= 6600 B, + instructions <= 7000 B; --read-only = 9 tools + schema parity)
+    # 3a. Opt-in --full-mcp surface (12 tools <= 8200 B, + instructions <= 8500 B; --read-only = 10 tools incl. workspace_calc)
     def_res, by_def, _ = send_mcp(mnai_bin, ws3, [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-    ], extra_args=["--allow-stage"])
+    ], extra_args=["--allow-stage", "--full-mcp"])
     def_tools = by_def[2]["result"]["tools"]
-    assert len(def_tools) == 11
+    assert len(def_tools) == 12
     def_by_name = {t["name"]: t["inputSchema"]["properties"] for t in def_tools}
     assert "start_line" in def_by_name["workspace_read"] and "end_line" in def_by_name["workspace_read"]
     assert "exclude_glob" in def_by_name["workspace_search"]
     assert {"target_path", "base", "target"}.issubset(def_by_name["workspace_diff"].keys())
     assert {"delimiter", "headers", "array_path"}.issubset(def_by_name["workspace_query"].keys())
+    assert {"steps", "lines", "rows"}.issubset(def_by_name["workspace_calc"].keys())
     assert {"action", "expected_sha256"}.issubset(def_by_name["workspace_diagnostics"].keys())
     tl_def = [ln for ln in def_res.stdout.decode("utf-8").splitlines() if '"tools":[' in ln][0]
     instr_def = by_def[1]["result"]["instructions"]
-    assert len(tl_def.encode("utf-8")) <= 6600
-    assert len(tl_def.encode("utf-8")) + len(instr_def.encode("utf-8")) <= 7000
+    assert len(tl_def.encode("utf-8")) <= 8200
+    assert len(tl_def.encode("utf-8")) + len(instr_def.encode("utf-8")) <= 8500
     _, by_ro9, _ = send_mcp(mnai_bin, ws3, [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-    ], extra_args=["--read-only"])
-    assert len(by_ro9[2]["result"]["tools"]) == 9
+    ], extra_args=["--read-only", "--full-mcp"])
+    assert len(by_ro9[2]["result"]["tools"]) == 10
     assert "stage_edit" not in by_ro9[1]["result"].get("instructions", ""), by_ro9[1]
 
     # 3b. --compact-mcp --read-only (strictly 1 tool, instructions clean, hidden tools -32001 BEFORE -32602)
@@ -3868,8 +3891,8 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     wrap_tok2 = "gh" + "p_fedcba9876543210fedcba98765432109876"
     (w1 / "big.txt").write_text(("a" * 65520) + wrap_tok1 + "\n", encoding="utf-8")
     (w2 / "big.txt").write_text(("a" * 65520) + wrap_tok2 + "\n", encoding="utf-8")
-    l_w1 = json.loads(run_cmd([str(mnai_bin), "list"], cwd=w1).stdout.decode("utf-8"))
-    l_w2 = json.loads(run_cmd([str(mnai_bin), "list"], cwd=w2).stdout.decode("utf-8"))
+    l_w1 = json.loads(run_cmd([str(mnai_bin), "list", "--verbose"], cwd=w1).stdout.decode("utf-8"))
+    l_w2 = json.loads(run_cmd([str(mnai_bin), "list", "--verbose"], cwd=w2).stdout.decode("utf-8"))
     assert l_w1["entries"][0]["sha256"] == "[REDACTED]" and l_w2["entries"][0]["sha256"] == "[REDACTED]"
     assert l_w1["snapshot_sha256"] == l_w2["snapshot_sha256"] and len(l_w1["snapshot_sha256"]) == 64
 
@@ -3887,8 +3910,8 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
             "path": "code.txt", "content": "int x = 2;\n", "dry_run": True, "checkpoint": True,
         }}},
     ]
-    _, by_cp1, _ = send_mcp(mnai_bin, cp1_ws, cp_reqs, extra_args=["--allow-stage"])
-    _, by_cp2, _ = send_mcp(mnai_bin, cp2_ws, cp_reqs, extra_args=["--allow-stage"])
+    _, by_cp1, _ = send_mcp_full(mnai_bin, cp1_ws, cp_reqs, extra_args=["--allow-stage"])
+    _, by_cp2, _ = send_mcp_full(mnai_bin, cp2_ws, cp_reqs, extra_args=["--allow-stage"])
     c1_p = parse_mcp_payload(by_cp1[1])
     c2_p = parse_mcp_payload(by_cp2[1])
     se1_p = parse_mcp_payload(by_cp1[2])
@@ -3950,7 +3973,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     assert cli_gs_env.returncode == 2 and cli_gs_env.stderr.decode("utf-8").strip() == "DENY", (cli_gs_env.returncode, cli_gs_env.stderr)
 
     long_forb_op = ("workspace_" * 8) + "stage_edit"
-    _, by_r1b, _ = send_mcp(mnai_bin, r1b_ws, [
+    _, by_r1b, _ = send_mcp_full(mnai_bin, r1b_ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "guard_scan", "path": ".env"}]}}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "query", "path": ".env", "queries": []}]}}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [{"op": "query", "queries": [{"id": "q1"}]}]}}},
@@ -4211,8 +4234,8 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     late_tail = ("x" * 67000) + late_pem + ("y" * 2500) + "\n"
     (r2_late1 / "long_late.txt").write_text(("A" * 100) + late_tail, encoding="utf-8")
     (r2_late2 / "long_late.txt").write_text(("B" * 100) + late_tail, encoding="utf-8")
-    ls_l1 = json.loads(run_cmd([str(mnai_bin), "list"], cwd=r2_late1).stdout.decode("utf-8"))
-    ls_l2 = json.loads(run_cmd([str(mnai_bin), "list"], cwd=r2_late2).stdout.decode("utf-8"))
+    ls_l1 = json.loads(run_cmd([str(mnai_bin), "list", "--verbose"], cwd=r2_late1).stdout.decode("utf-8"))
+    ls_l2 = json.loads(run_cmd([str(mnai_bin), "list", "--verbose"], cwd=r2_late2).stdout.decode("utf-8"))
     assert ls_l1["entries"][0]["sha256"] == "[REDACTED]" and ls_l2["entries"][0]["sha256"] == "[REDACTED]"
     assert ls_l1["snapshot_sha256"] == ls_l2["snapshot_sha256"] and len(ls_l1["snapshot_sha256"]) == 64
     cp_l1 = json.loads(run_cmd([str(mnai_bin), "checkpoint", "--workspace"], cwd=r2_late1).stdout.decode("utf-8"))
@@ -4225,7 +4248,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     (r2_wb / "boundary_ok.txt").write_text(("z" * 4094) + wb_ident + "\n", encoding="utf-8")
     (r2_wb / "boundary_wrap_prev.txt").write_text(("z" * 65406) + wb_ident + (" " * 128) + "\n", encoding="utf-8")
     (r2_wb / "boundary_wrap_straddle.txt").write_text(("z" * 65407) + wb_ident + (" " * 128) + "\n", encoding="utf-8")
-    ls_wb = json.loads(run_cmd([str(mnai_bin), "list"], cwd=r2_wb).stdout.decode("utf-8"))
+    ls_wb = json.loads(run_cmd([str(mnai_bin), "list", "--verbose"], cwd=r2_wb).stdout.decode("utf-8"))
     wb_by_path = {e["path"]: e["sha256"] for e in ls_wb["entries"]}
     for wb_name in ("boundary_ok.txt", "boundary_wrap_prev.txt", "boundary_wrap_straddle.txt"):
         assert len(wb_by_path[wb_name]) == 64 and wb_by_path[wb_name] != "[REDACTED]", (wb_name, wb_by_path)
@@ -4253,7 +4276,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
         assert len(json.loads(cp_big.stdout.decode("utf-8")).get("workspace_sha256", "")) == 64
         st_big17 = run_cmd([str(mnai_bin), "stage", "--checkpoint", "small.txt", "s1\n"], cwd=r2_big_ws)
         assert st_big17.returncode == 0, st_big17.stderr.decode()
-        _, by_big17, _ = send_mcp(mnai_bin, r2_big_ws, [
+        _, by_big17, _ = send_mcp_full(mnai_bin, r2_big_ws, [
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_stage_edit", "arguments": {
                 "path": "small.txt", "content": "s2\n", "dry_run": False, "checkpoint": True,
             }}},
@@ -4295,7 +4318,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
                 {"op": "guard_scan", "paths": ["ok.txt", "sym_link"]},
             ]}}}
         )
-    _, by_r2p, _ = send_mcp(mnai_bin, r2_pol_ws, r2_pol_reqs, extra_args=["--read-only"])
+    _, by_r2p, _ = send_mcp_full(mnai_bin, r2_pol_ws, r2_pol_reqs, extra_args=["--read-only"])
     for rid in range(1, 9):
         assert by_r2p[rid]["error"]["code"] == -32001 and by_r2p[rid]["error"]["message"] == "DENY", (rid, by_r2p[rid])
     if r2_sym_created:
@@ -4387,7 +4410,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
             {"op": "guard_scan", "paths": ["ok.csv", ".env"]},
         ]}}},
     ]
-    _, by_ora_reg, _ = send_mcp(mnai_bin, r3_ora_ws, r3_ora_reqs, extra_args=["--read-only"])
+    _, by_ora_reg, _ = send_mcp_full(mnai_bin, r3_ora_ws, r3_ora_reqs, extra_args=["--read-only"])
     assert "error" not in by_ora_reg[1] and "error" not in by_ora_reg[2], by_ora_reg
     ora_q_reg = parse_mcp_payload(by_ora_reg[1])
     ora_g_reg = parse_mcp_payload(by_ora_reg[2])
@@ -4407,7 +4430,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
     except OSError:
         r3_env.write_text("SECRET=1\n", encoding="utf-8")
     if r3_env_sym:
-        _, by_ora_sym, _ = send_mcp(mnai_bin, r3_ora_ws, r3_ora_reqs, extra_args=["--read-only"])
+        _, by_ora_sym, _ = send_mcp_full(mnai_bin, r3_ora_ws, r3_ora_reqs, extra_args=["--read-only"])
         assert "error" not in by_ora_sym[1] and "error" not in by_ora_sym[2], by_ora_sym
         assert by_ora_sym[1]["result"]["content"][0]["text"] == ora_q_reg_txt
         assert by_ora_sym[2]["result"]["content"][0]["text"] == ora_g_reg_txt
@@ -4415,7 +4438,7 @@ def check_21_v060_batch_compound_stage_and_compact_mcp(mnai_bin, ws):
         r3_env.write_text("SECRET=1\n", encoding="utf-8")
 
     # (d) Direct MCP workspace_query default-path parity
-    _, by_r3_dq, _ = send_mcp(mnai_bin, r3_ora_ws, [
+    _, by_r3_dq, _ = send_mcp_full(mnai_bin, r3_ora_ws, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": ".env", "queries": [{"id": "q1", "path": "ok.csv"}],
         }}},
@@ -4569,7 +4592,7 @@ def check_22_v060_unicode_casefold_and_apple_fgetpath(mnai_bin, ws):
             },
         },
     })
-    res_mcp, by_id, _ = send_mcp(mnai_bin, ws, mcp_reqs, extra_args=["--allow-stage"])
+    res_mcp, by_id, _ = send_mcp_full(mnai_bin, ws, mcp_reqs, extra_args=["--allow-stage"])
     assert res_mcp.returncode == 0, res_mcp.stderr.decode()
     assert sentinel not in res_mcp.stdout.decode("utf-8", errors="replace"), "LEAK in MCP stdout!"
     for qid, tname, ap in deny_ids:
@@ -4726,7 +4749,7 @@ def check_22_v060_unicode_casefold_and_apple_fgetpath(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"queries": [{"id": "q1", "path": "config.json"}]}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_read", "arguments": {"reads": [{"id": "r1", "path": "ok.json"}, {"id": "r2", "path": "config.json"}]}}},
     ]
-    dock_res, dock_by_id, _ = send_mcp(mnai_bin, ws / ".docker", dock_frames, extra_args=["--read-only"])
+    dock_res, dock_by_id, _ = send_mcp_full(mnai_bin, ws / ".docker", dock_frames, extra_args=["--read-only"])
     assert dock_res.returncode == 0 and sentinel not in dock_res.stdout.decode("utf-8", errors="replace"), dock_res.stderr
     dock_qmix = parse_mcp_payload(dock_by_id[2])
     assert dock_qmix["results"][0]["status"] == "ok" and dock_qmix["results"][1]["status"] == "DENY", dock_qmix
@@ -5056,15 +5079,15 @@ def check_23_v061_precision_recover_i128(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
     ]
-    _, def_by, _ = send_mcp(mnai_bin, ws_a, init_list_reqs)
+    _, def_by, _ = send_mcp(mnai_bin, ws_a, init_list_reqs, extra_args=["--full-mcp"])
     def_tools = def_by[2]["result"]["tools"]
-    assert len(def_tools) == 11, len(def_tools)
+    assert len(def_tools) == 12, len(def_tools)
     diag_tool = [t for t in def_tools if t["name"] == "workspace_diagnostics"][0]
-    assert "by_code,by_file,groups" in diag_tool["description"], diag_tool["description"]
+    assert "groups(" in diag_tool["description"], diag_tool["description"]
     def_schema_bytes = len(json.dumps(def_by[2], separators=(",", ":")).encode("utf-8"))
     def_instr_bytes = len(def_by[1]["result"].get("instructions", "").encode("utf-8"))
-    assert def_schema_bytes <= 6600, def_schema_bytes
-    assert def_schema_bytes + def_instr_bytes <= 7000, def_schema_bytes + def_instr_bytes
+    assert def_schema_bytes <= 8200, def_schema_bytes
+    assert def_schema_bytes + def_instr_bytes <= 8500, def_schema_bytes + def_instr_bytes
 
     _, cmp_by, _ = send_mcp(mnai_bin, ws_a, init_list_reqs, extra_args=["--compact-mcp"])
     cmp_tools = cmp_by[2]["result"]["tools"]
@@ -5148,7 +5171,7 @@ def check_23_v061_precision_recover_i128(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "avg_sr2.jsonl", "aggregates": ["avg(v) as a"], "limit": 0}}},
         {"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {"path": "sum_float_int.jsonl", "aggregates": ["sum(v) as s"], "limit": 0}}},
     ]
-    _, q_by, _ = send_mcp(mnai_bin, ws_b, q_reqs)
+    _, q_by, _ = send_mcp_full(mnai_bin, ws_b, q_reqs)
     def _q_aggs(resp):
         p = parse_mcp_payload(resp)
         return p.get("aggregates", p.get("aggs", {}))
@@ -5517,18 +5540,18 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
     assert top_loc["count"] == 3 and top_loc["errors"] == 1 and top_loc["warnings"] == 1 and top_loc["notes"] == 1, top_loc
 
     # MCP checks for all group_by modes, summary_only, min_count=2 & 3, scoped by_code/by_file
-    _, d_by, _ = send_mcp(mnai_bin, ws_d, [
+    _, d_by, _ = send_mcp_full(mnai_bin, ws_d, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
             "path": "build.log", "group_by": "location",
         }}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
-            "path": "build.log", "group_by": "location", "min_count": 2,
+            "path": "build.log", "group_by": "location", "min_count": 2, "include_breakdowns": True,
         }}},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
-            "path": "build.log", "group_by": "code", "min_count": 2,
+            "path": "build.log", "group_by": "code", "min_count": 2, "include_breakdowns": True,
         }}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
-            "path": "build.log", "group_by": "file", "min_count": 3,
+            "path": "build.log", "group_by": "file", "min_count": 3, "include_breakdowns": True,
         }}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
             "path": "build.log", "group_by": "location", "summary_only": True, "min_count": 2,
@@ -5604,7 +5627,7 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
                 {"id": "r", "op": "read", "args": {"reads_from": "d.diag_files"}},
             ]}},
         })
-    _, bp_by, _ = send_mcp(mnai_bin, ws_d, batch_pipe_reqs, extra_args=["--read-only"])
+    _, bp_by, _ = send_mcp_full(mnai_bin, ws_d, batch_pipe_reqs, extra_args=["--read-only"])
     for rid, gmode, expected_paths in pipe_modes:
         bp = parse_mcp_payload(bp_by[rid])
         assert bp["status"] == "ALLOW" and bp["ops_executed"] == 2 and bp["ops_total"] == 2, (gmode, bp)
@@ -5639,7 +5662,7 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
         ab_obj = json.loads(ab_cli.stdout.decode("utf-8"))
         assert ab_obj["status"] == "abstain" and ab_obj["format"] == "jsonl", (cli_v3_flag, ab_obj)
 
-    _, jl_by, _ = send_mcp(mnai_bin, ws_d, [
+    _, jl_by, _ = send_mcp_full(mnai_bin, ws_d, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_diagnostics", "arguments": {
             "path": "lossless.jsonl", "summary_only": True,
         }}},
@@ -5685,7 +5708,7 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
         val_reqs.append({"jsonrpc": "2.0", "id": idx * 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
             {"id": "d", "op": "diagnostics", "args": d_args},
         ]}}})
-    _, val_by, _ = send_mcp(mnai_bin, ws_d, val_reqs, extra_args=["--read-only"])
+    _, val_by, _ = send_mcp_full(mnai_bin, ws_d, val_reqs, extra_args=["--read-only"])
     for idx, (_, exp_substr) in enumerate(bad_diag_mcp_cases, start=1):
         e_mcp = val_by[idx * 2 - 1].get("error", {})
         e_bat = val_by[idx * 2].get("error", {})
@@ -5760,7 +5783,7 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
         encoding="utf-8",
     )
 
-    _, p_by, _ = send_mcp(mnai_bin, ws_q, [
+    _, p_by, _ = send_mcp_full(mnai_bin, ws_q, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "r7_ten.csv", "limit": 0,
             "aggregates": [
@@ -5921,7 +5944,7 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
         bad_pct_reqs.append({"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": {
             "name": "workspace_query", "arguments": {"path": "r7_ten.csv", "aggregates": [spec]},
         }})
-    _, bpct_by, _ = send_mcp(mnai_bin, ws_q, bad_pct_reqs, extra_args=["--read-only"])
+    _, bpct_by, _ = send_mcp_full(mnai_bin, ws_q, bad_pct_reqs, extra_args=["--read-only"])
     for idx, spec in enumerate(bad_pct_specs, start=1):
         assert bpct_by[idx]["error"]["code"] == -32602, (spec, bpct_by[idx])
 
@@ -5974,7 +5997,7 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
     # 7: wide 2^127+1 != 2^127 (integer vs double non-collision)
     # 8: workspace_batch op="query" with having
     # 9: workspace_query queries[] with having
-    _, h_by, _ = send_mcp(mnai_bin, ws_q, [
+    _, h_by, _ = send_mcp_full(mnai_bin, ws_q, [
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
             "path": "hav.jsonl", "group_by": ["g"],
             "aggregates": ["median(v) as med_v", "p95(v) as p95_v"],
@@ -6107,7 +6130,7 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
         bh_reqs.append({"jsonrpc": "2.0", "id": idx * 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
             {"id": "q", "op": "query", "args": q_args},
         ]}}})
-    _, bh_by, _ = send_mcp(mnai_bin, ws_q, bh_reqs, extra_args=["--read-only"])
+    _, bh_by, _ = send_mcp_full(mnai_bin, ws_q, bh_reqs, extra_args=["--read-only"])
     for idx in range(1, len(bad_hav_mcp) + 1):
         assert bh_by[idx * 2 - 1]["error"]["code"] == -32602, (idx, bh_by[idx * 2 - 1])
         assert bh_by[idx * 2]["error"]["code"] == -32602, (idx, bh_by[idx * 2])
@@ -6130,7 +6153,7 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
         "key:contains:Z9Y8X7",
         "key:contains:REDACTED",
     ):
-        rc_rh = run_cmd([str(mnai_bin), "query", "--group-by", "g", "--having", cli_hav, "hav_redacted.jsonl"], cwd=ws_q)
+        rc_rh = run_cmd([str(mnai_bin), "query", "--include-meta", "--group-by", "g", "--having", cli_hav, "hav_redacted.jsonl"], cwd=ws_q)
         assert rc_rh.returncode == 0, (cli_hav, rc_rh.stderr)
         raw_out = rc_rh.stdout.decode("utf-8")
         assert hav_sec_tok not in raw_out, (cli_hav, raw_out)
@@ -6149,14 +6172,14 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
     ]
     rh_reqs = [
         {"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
-            "path": "hav_redacted.jsonl", "group_by": ["g"], "having": [cond],
+            "path": "hav_redacted.jsonl", "group_by": ["g"], "having": [cond], "include_meta": True,
         }}}
         for idx, cond in enumerate(red_hav_mcp_cases, start=1)
     ]
     rh_reqs.append({"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "workspace_query", "arguments": {
         "path": "hav_redacted.jsonl", "group_by": ["g"], "having": [{"field": "key", "op": "eq", "value": hav_sec_tok}],
     }}})
-    rh_res, rh_by, _ = send_mcp(mnai_bin, ws_q, rh_reqs, extra_args=["--read-only"])
+    rh_res, rh_by, _ = send_mcp_full(mnai_bin, ws_q, rh_reqs, extra_args=["--read-only"])
     assert hav_sec_tok not in rh_res.stdout.decode("utf-8", errors="replace"), "secret leaked in HAVING output"
     for idx, cond in enumerate(red_hav_mcp_cases, start=1):
         rh_obj = parse_mcp_payload(rh_by[idx])
@@ -6184,26 +6207,26 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
         {"jsonrpc": "2.0", "id": long_id, "method": "tools/list", "params": {}},
-    ], extra_args=["--allow-stage"])
+    ], extra_args=["--allow-stage", "--full-mcp"])
     sch_wire = wire_bytes_by_id(sch_res)
 
     instr_b = len(sch_by[1]["result"].get("instructions", "").encode("utf-8"))
     def_b_int = sch_wire[2]
     def_b_str61 = sch_wire[long_id]
-    assert def_b_int <= 6600, def_b_int
-    assert def_b_str61 <= 6600, def_b_str61
-    assert def_b_int + instr_b <= 7000, def_b_int + instr_b
-    assert def_b_str61 + instr_b <= 7000, def_b_str61 + instr_b
+    assert def_b_int <= 8200, def_b_int
+    assert def_b_str61 <= 8200, def_b_str61
+    assert def_b_int + instr_b <= 8500, def_b_int + instr_b
+    assert def_b_str61 + instr_b <= 8500, def_b_str61 + instr_b
 
     tools_by_name = {t["name"]: t for t in sch_by[2]["result"]["tools"]}
-    assert len(tools_by_name) == 11
+    assert len(tools_by_name) == 12
     q_props = tools_by_name["workspace_query"]["inputSchema"]["properties"]
     agg_oneof = q_props["aggregates"]["items"].get("oneOf", [])
     assert {"type": "string"} in agg_oneof and {"type": "object"} in agg_oneof, agg_oneof
     assert "having" in q_props, q_props
     d_props = tools_by_name["workspace_diagnostics"]["inputSchema"]["properties"]
-    assert {"summary_only", "group_by", "min_count"}.issubset(d_props.keys()), d_props
-    assert d_props["group_by"]["enum"] == ["code", "file", "location"], d_props["group_by"]
+    assert {"summary_only", "group_by", "min_count", "message_contains", "include_breakdowns", "max_bytes"}.issubset(d_props.keys()), d_props
+    assert d_props["group_by"]["enum"] == ["code", "file", "file_line", "location"], d_props["group_by"]
 
     cmp2_res, cmp2_by, _ = send_mcp(mnai_bin, ws_q, [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
@@ -6237,6 +6260,1089 @@ def check_24_v070_diag_loc_query_stats(mnai_bin, ws):
         f"diag_v3=ok pipe=4_modes pct_r7=ok having=10+7_reject+redacted "
         f"wire_schema={def_b_int}/{def_b_str61}/{cmp2_b}/{cmpro1_b}"
     )
+
+
+
+
+def check_25_v080_calc_slim_compact_default(mnai_bin, ws):
+    # =========================================================================
+    # Pillar 1: Native In-Process C17 calc Engine (Logs + Data + Piping)
+    # =========================================================================
+    ws_c = ws / "calc_ws"
+    ws_c.mkdir()
+
+    # Realistic compiler build.log (warnings, non-fatal errors, fatal errors, multi-column same line, missing headers, unused vars)
+    blog_lines = []
+    for i in range(25):
+        for j in range(10):
+            ln = 10 + (j // 2)
+            col = 4 + (j % 2) * 8
+            flag = ["-Wunused-variable", "-Wshorten-64-to-32", "-Wsign-compare"][j % 3]
+            msg = (
+                "implicit conversion loses integer precision"
+                if flag == "-Wshorten-64-to-32"
+                else f"unused variable 'var_{j}'"
+            )
+            blog_lines.append(f"src/mod_{i:02d}.c:{ln}:{col}: warning: {msg} [{flag}]")
+    # One file with >= 20 warnings already? Each of 25 files has 10 warnings; add 15 more to mod_00.c (total 25)
+    for k in range(15):
+        blog_lines.append(f"src/mod_00.c:{50 + k}:1: warning: unused variable 'extra_{k}' [-Wunused-variable]")
+    # Location with >= 3 warnings on same file:line:
+    blog_lines.append("src/mod_00.c:10:20: warning: implicit conversion loses integer precision [-Wshorten-64-to-32]")
+    blog_lines.append("src/err1.c:7:2: error: undeclared identifier 'foo'")
+    blog_lines.append("src/err2.c:9:1: fatal error: 'missing_a.h' file not found")
+    blog_lines.append("src/err3.c:12:1: fatal error: 'missing_b.h' file not found")
+    (ws_c / "build.log").write_text("\n".join(blog_lines) + "\n", encoding="utf-8")
+
+    # Structured CSV + JSONL for data-session calc queries
+    csv_lines = ["region,tier,amount,ok"]
+    for i in range(60):
+        reg = "us" if i % 2 == 0 else "eu"
+        tier = "pro" if i % 3 == 0 else "free"
+        amt = f"{10 + i * 2.5:.2f}"
+        ok_s = "true" if i % 4 != 0 else "false"
+        csv_lines.append(f"{reg},{tier},{amt},{ok_s}")
+    (ws_c / "orders.csv").write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
+
+    # Secret files & embedded Stripe/GitHub tokens for redaction parity tests
+    stripe_tok = "sk" + "_" + "live" + "_" + "99998888777766665555444433332222"
+    gh_tok = "gh" + "p_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+    (ws_c / "leaked.log").write_text(
+        "ok line 1\n"
+        f"auth={stripe_tok}\n"
+        f"gh={gh_tok}\n"
+        "ok line 4\n",
+        encoding="utf-8",
+    )
+    (ws_c / ".env").write_text(f"API_KEY={stripe_tok}\n", encoding="utf-8")
+    (ws_c / ".ssh").mkdir()
+    (ws_c / ".ssh" / "config").write_text("Host prod\n", encoding="utf-8")
+    has_sym = False
+    if os.name != "nt":
+        os.symlink("/etc/hosts", ws_c / "sym_escape.txt")
+        has_sym = True
+
+    # 1a. Logs-session calc queries via DEFAULT compact MCP (workspace_batch op:"calc")
+    log_ops = [
+        {"id": "sev", "op": "calc", "args": {
+            "lines": "build.log",
+            "steps": [
+                {"extract": r":\s*(?P<sev>fatal error|error|warning):"},
+                {"group": "sev", "aggs": ["count"]},
+                {"sort": "-count"},
+            ],
+        }},
+        {"id": "top_flags", "op": "calc", "args": {
+            "lines": "build.log",
+            "steps": [
+                {"extract": r"\[(?P<flag>-W[a-zA-Z0-9_-]+)\]"},
+                {"group": "flag", "aggs": ["count"]},
+                {"sort": "-count"},
+                {"limit": 3},
+            ],
+        }},
+        {"id": "distinct_fl", "op": "calc", "args": {
+            "lines": "build.log",
+            "steps": [
+                {"extract": r"^(?P<fl>[^:]+:\d+):\d+:\s*warning:"},
+                {"distinct": "fl"},
+                {"count": True},
+            ],
+        }},
+        {"id": "hot_fl", "op": "calc", "args": {
+            "lines": "build.log",
+            "steps": [
+                {"extract": r"^(?P<fl>[^:]+:\d+):\d+:\s*warning:"},
+                {"group": "fl", "aggs": ["count"]},
+                {"where": "count >= 3"},
+                {"sort": "-count"},
+            ],
+        }},
+        {"id": "hot_files", "op": "calc", "args": {
+            "lines": "build.log",
+            "steps": [
+                {"extract": r"^(?P<f>[^:]+):\d+:\d+:\s*warning:"},
+                {"group": "f", "aggs": ["count"]},
+                {"where": "count >= 20"},
+            ],
+        }},
+        {"id": "hdrs", "op": "calc", "args": {
+            "lines": "build.log",
+            "steps": [
+                {"extract": r"'([^']+)' file not found"},
+                {"map": {"header": "g1"}},
+                {"sort": "header"},
+            ],
+        }},
+        {"id": "imp_cnt", "op": "calc", "args": {
+            "lines": "build.log",
+            "steps": [
+                {"where": "'implicit conversion' in line.lower()"},
+                {"count": True},
+            ],
+        }},
+        {"id": "csv_comp", "op": "calc", "args": {
+            "rows": "orders.csv",
+            "steps": [
+                {"where": "ok == true"},
+                {"group": ["region", "tier"], "aggs": ["count", "sum(amount) as total", "avg(amount)", "median(amount)"]},
+                {"sort": "-total"},
+            ],
+        }},
+        {"id": "csv_stats", "op": "calc", "args": {
+            "rows": "orders.csv",
+            "steps": [{"stats": "amount"}],
+        }},
+    ]
+    _, c_by, _ = send_mcp(mnai_bin, ws_c, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": log_ops}}},
+    ], extra_args=["--read-only"])
+    c_res = {it["id"]: it["result"] for it in parse_mcp_payload(c_by[1])["results"]}
+    sev_map = {r["sev"]: r["count"] for r in c_res["sev"]["rows"]}
+    assert sev_map == {"warning": 266, "fatal error": 2, "error": 1}, sev_map
+    assert c_res["top_flags"]["rows"][0]["flag"] == "-Wunused-variable" and len(c_res["top_flags"]["rows"]) == 3
+    assert c_res["distinct_fl"]["value"] == 140, c_res["distinct_fl"]  # 25*5 + 15 extra lines
+    assert c_res["hot_fl"]["rows"] == [{"fl": "src/mod_00.c:10", "count": 3}], c_res["hot_fl"]
+    assert c_res["hot_files"]["rows"] == [{"f": "src/mod_00.c", "count": 26}], c_res["hot_files"]
+    assert [r["header"] for r in c_res["hdrs"]["rows"]] == ["missing_a.h", "missing_b.h"], c_res["hdrs"]
+    assert c_res["imp_cnt"]["value"] == 76, c_res["imp_cnt"]
+    assert len(c_res["csv_comp"]["rows"]) == 4 and "total" in c_res["csv_comp"]["rows"][0] and "median_amount" in c_res["csv_comp"]["rows"][0]
+    assert c_res["csv_stats"]["count"] == 60 and c_res["csv_stats"]["min"] == 10 and c_res["csv_stats"]["max"] == 157.5
+    assert abs(c_res["csv_stats"]["median"] - 83.75) < 1e-9, c_res["csv_stats"]
+    # Verify tiny output footprint on calc aggregations
+    assert len(json.dumps(c_res["distinct_fl"])) < 100
+    assert len(json.dumps(c_res["sev"])) < 200
+
+    # 1b. Security, post-redaction, expression injection, and ReDoS / budget tests on calc
+    # Secret path denials (CLI + MCP)
+    for denied_p in (".env", ".ssh/config", ".\u017fsh/config", "../etc/passwd"):
+        rc_d = run_cmd([str(mnai_bin), "calc", "--json", json.dumps({"lines": denied_p, "steps": [{"count": True}]})], cwd=ws_c)
+        assert rc_d.returncode == 2, (denied_p, rc_d.returncode, rc_d.stderr)
+    if has_sym:
+        rc_sym = run_cmd([str(mnai_bin), "calc", "--json", json.dumps({"lines": "sym_escape.txt", "steps": [{"count": True}]})], cwd=ws_c)
+        assert rc_sym.returncode == 2
+    # Post-redaction parity: neither secret substring nor true token length leaks to calc expressions
+    sec_c = json.loads(run_cmd([str(mnai_bin), "calc", "--json", json.dumps({
+        "lines": "leaked.log",
+        "steps": [
+            {"where": "startswith(line, 'auth=') or startswith(line, 'gh=')"},
+            {"map": {"line": "line", "n": "len(line)"}},
+        ],
+    })], cwd=ws_c).stdout.decode("utf-8"))
+    assert sec_c["redacted"] is True
+    assert sec_c["rows"] == [{"line": "auth=[REDACTED]", "n": 15}, {"line": "gh=[REDACTED]", "n": 13}], sec_c
+    assert stripe_tok not in json.dumps(sec_c) and gh_tok not in json.dumps(sec_c)
+    # Constructed-string probe for Stripe prefix inside expression finds 0 matches post-redaction
+    probe_c = json.loads(run_cmd([str(mnai_bin), "calc", "--json", json.dumps({
+        "lines": "leaked.log",
+        "steps": [{"where": "('sk' + '_' + 'live') in line"}, {"count": True}],
+    })], cwd=ws_c).stdout.decode("utf-8"))
+    assert probe_c["value"] == 0 and probe_c["redacted"] is True, probe_c
+    # Expression injection & dunder / unknown function rejection
+    for bad_expr in (
+        "__import__('os').system('id')",
+        "open('.env').read()",
+        "eval('1+1')",
+        "getattr(line, '__class__')",
+        "import os",
+        "lambda x: x",
+    ):
+        rc_b = run_cmd([str(mnai_bin), "calc", "--json", json.dumps({
+            "lines": "build.log", "steps": [{"where": bad_expr}],
+        })], cwd=ws_c)
+        assert rc_b.returncode == 2, (bad_expr, rc_b.returncode, rc_b.stdout, rc_b.stderr)
+    # Pathological regex (a+)+b finishes in linear time (zero backtracking blowup)
+    (ws_c / "redos.txt").write_text(("a" * 45) + "c\n", encoding="utf-8")
+    t_rx0 = time.perf_counter()
+    rx_c = json.loads(run_cmd([str(mnai_bin), "calc", "--json", json.dumps({
+        "lines": "redos.txt", "steps": [{"grep": "(a+)+b"}, {"count": True}],
+    })], cwd=ws_c).stdout.decode("utf-8"))
+    assert rx_c["value"] == 0 and (time.perf_counter() - t_rx0) < 1.0, rx_c
+
+    # 1c. Batch paths_from piping into calc + mixed-secret per-op zero-oracle DENY
+    pipe_dir = ws_c / "pipe_logs"
+    pipe_dir.mkdir()
+    (pipe_dir / "p1.log").write_text("line1\nline2\n", encoding="utf-8")
+    (pipe_dir / "p2.log").write_text(f"auth={stripe_tok}\n", encoding="utf-8")
+    _, p_by, _ = send_mcp(mnai_bin, ws_c, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "ls", "op": "list", "path": "pipe_logs", "glob": "*.log"},
+            {"id": "cnt", "op": "calc", "args": {"paths_from": "ls.files", "steps": [{"group": "_file", "aggs": ["count"]}, {"sort": "_file"}]}},
+        ]}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "workspace_batch", "arguments": {"ops": [
+            {"id": "bad", "op": "calc", "args": {"lines": ".env", "steps": [{"count": True}]}},
+            {"id": "ok", "op": "calc", "args": {"lines": "redos.txt", "steps": [{"count": True}]}},
+        ]}}},
+    ], extra_args=["--read-only"])
+    p_res = {it["id"]: it for it in parse_mcp_payload(p_by[1])["results"]}
+    assert p_res["cnt"]["status"] == "ALLOW" and len(p_res["cnt"]["result"]["rows"]) == 2
+    assert p_res["cnt"]["result"]["redacted"] is True
+    m_res = {it["id"]: it for it in parse_mcp_payload(p_by[2])["results"]}
+    assert m_res["bad"]["status"] == "DENY" and m_res["ok"]["result"]["value"] == 1
+
+    # =========================================================================
+    # Pillar 2: Slimmed Outputs & Operation-Aware 3.5 KiB Soft Caps
+    # =========================================================================
+    # Diagnostics: fatal/non-fatal split, file_line vs location, message_contains, tiny summary_only
+    d_sum_raw = run_cmd([str(mnai_bin), "diagnostics", "build.log", "--summary-only"], cwd=ws_c).stdout.decode("utf-8").strip()
+    d_sum = json.loads(d_sum_raw)
+    assert len(d_sum_raw) < 420, len(d_sum_raw)
+    assert d_sum["error_count"] == 3 and d_sum["fatal_error_count"] == 2 and d_sum["non_fatal_error_count"] == 1
+    assert "by_code" not in d_sum and "by_file" not in d_sum and "sha256" not in d_sum
+    d_fl = json.loads(run_cmd([str(mnai_bin), "diagnostics", "build.log", "--severity", "warning", "--group-by", "file_line", "--limit", "5"], cwd=ws_c).stdout.decode("utf-8"))
+    d_loc = json.loads(run_cmd([str(mnai_bin), "diagnostics", "build.log", "--severity", "warning", "--group-by", "location", "--limit", "5"], cwd=ws_c).stdout.decode("utf-8"))
+    assert d_fl["unique_groups"] == 140 and d_loc["unique_groups"] == 266, (d_fl["unique_groups"], d_loc["unique_groups"])
+    assert "column" not in d_fl["groups"][0] and "column" in d_loc["groups"][0]
+    d_mc = json.loads(run_cmd([str(mnai_bin), "diagnostics", "build.log", "--message-contains", "implicit conversion", "--summary-only"], cwd=ws_c).stdout.decode("utf-8"))
+    assert d_mc["matched_diagnostics"] == 76, d_mc
+    d_fat = json.loads(run_cmd([str(mnai_bin), "diagnostics", "build.log", "--severity", "fatal_error", "--summary-only"], cwd=ws_c).stdout.decode("utf-8"))
+    assert d_fat["matched_diagnostics"] == 2 and d_fat["fatal_error_count"] == 2 and d_fat["non_fatal_error_count"] == 0
+
+    # Query: no unsolicited rows/histograms/sha256/columns with group_by+aggs; soft-capped rows <= 3584B
+    q_grp_raw = run_cmd([str(mnai_bin), "query", "orders.csv", "--group-by", "region", "--agg", "sum(amount)"], cwd=ws_c).stdout.decode("utf-8").strip()
+    q_grp = json.loads(q_grp_raw)
+    assert "rows" not in q_grp and "histograms" not in q_grp and "sha256" not in q_grp and "columns" not in q_grp
+    assert len(q_grp_raw) < 350, len(q_grp_raw)
+    q_rows_raw = run_cmd([str(mnai_bin), "query", "orders.csv", "--limit", "200"], cwd=ws_c).stdout.decode("utf-8").strip()
+    q_rows = json.loads(q_rows_raw)
+    assert len(q_rows_raw) <= 3584 and q_rows["truncated"] is True and "hint" in q_rows, len(q_rows_raw)
+
+    # Search & List: 3.5 KiB default soft cap + arbitrary byte-capped cursor pagination on list
+    s_raw = run_cmd([str(mnai_bin), "search", "--compact", "warning:", "build.log"], cwd=ws_c).stdout.decode("utf-8").strip()
+    s_obj = json.loads(s_raw)
+    assert len(s_raw) <= 3584 and s_obj["has_more"] is True and s_obj["total_matches"] == 266
+    assert "snapshot_sha256" not in s_obj and "skipped_files" not in s_obj
+
+    src_dir = ws_c / "many_src"
+    src_dir.mkdir()
+    for i in range(95):
+        (src_dir / f"file_{i:03d}.c").write_text(f"int f{i}(void) {{ return {i}; }}\n", encoding="utf-8")
+    l1_raw = run_cmd([str(mnai_bin), "list", "many_src"], cwd=ws_c).stdout.decode("utf-8").strip()
+    l1 = json.loads(l1_raw)
+    assert len(l1_raw) <= 3584 and l1["has_more"] is True and l1["count"] < 95
+    assert "sha256" not in l1["entries"][0] and "utf8" not in l1["entries"][0] and "snapshot_sha256" not in l1
+    l2 = json.loads(run_cmd([str(mnai_bin), "list", "many_src", "--cursor", l1["next_cursor"]], cwd=ws_c).stdout.decode("utf-8"))
+    assert l1["count"] + l2["count"] == 95 and l2["has_more"] is False and l2["complete"] is True
+
+    # Read keeps generous 64 KiB default and sha256 (not soft-capped at 3.5 KiB)
+    (ws_c / "medium.txt").write_text("0123456789abcdef\n" * 600, encoding="utf-8")
+    rd_med = json.loads(run_cmd([str(mnai_bin), "read", "medium.txt"], cwd=ws_c).stdout.decode("utf-8"))
+    assert len(rd_med["content"]) > 9000 and len(rd_med["sha256"]) == 64
+
+    # =========================================================================
+    # Pillar 3: Compact Default MCP + --full-mcp Opt-In + hook --reroute Default
+    # =========================================================================
+    long_id = "r" * 61
+    d_ro_res, d_ro_by, _ = send_mcp(mnai_bin, ws_c, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": long_id, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "workspace_calc", "arguments": {"lines": "redos.txt", "steps": [{"count": True}]}}},
+    ], extra_args=["--read-only"])
+    assert [t["name"] for t in d_ro_by[long_id]["result"]["tools"]] == ["workspace_batch"]
+    assert d_ro_by[3]["error"]["code"] == -32001, "default compact mode must deny direct workspace_calc"
+    d_ro_tl = [ln for ln in d_ro_res.stdout.splitlines() if b'"tools":[' in ln][0]
+    assert len(d_ro_tl) + len(d_ro_by[1]["result"]["instructions"].encode("utf-8")) <= 2200
+
+    d_rw_res, d_rw_by, _ = send_mcp(mnai_bin, ws_c, [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {"jsonrpc": "2.0", "id": long_id, "method": "tools/list", "params": {}},
+    ])
+    assert [t["name"] for t in d_rw_by[long_id]["result"]["tools"]] == ["workspace_batch", "workspace_stage_edit"]
+    d_rw_tl = [ln for ln in d_rw_res.stdout.splitlines() if b'"tools":[' in ln][0]
+    assert len(d_rw_tl) + len(d_rw_by[1]["result"]["instructions"].encode("utf-8")) <= 3000
+
+    # Opt-in --full-mcp exposes direct workspace_calc
+    _, f_by, _ = send_mcp(mnai_bin, ws_c, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "workspace_calc", "arguments": {"lines": "redos.txt", "steps": [{"count": True}]}}},
+    ], extra_args=["--read-only", "--full-mcp"])
+    assert parse_mcp_payload(f_by[1])["value"] == 1
+
+    # Mutual exclusion --compact-mcp --full-mcp fails closed (exit 2)
+    assert run_cmd([str(mnai_bin), "mcp-serve", "--compact-mcp", "--full-mcp"], cwd=ws_c).returncode == 2
+    assert run_cmd([str(mnai_bin), "hook", "--claude", "--reroute", "--compact-mcp", "--full-mcp"], cwd=ws_c).returncode == 2
+    assert run_cmd([str(mnai_bin), "hook", "--claude", "--full-mcp"], cwd=ws_c).returncode == 2
+
+    # hook --reroute defaults to compact target (workspace_batch); --full-mcp opts into workspace_read
+    h_pay = json.dumps({"cwd": str(ws_c), "tool_name": "Read", "tool_input": {"file_path": f"{ws_c}/redos.txt"}}).encode("utf-8")
+    h_def = json.loads(run_cmd([str(mnai_bin), "hook", "--claude", "--reroute"], cwd=ws_c, stdin_data=h_pay).stdout.decode("utf-8"))
+    assert "workspace_batch" in h_def["hookSpecificOutput"]["permissionDecisionReason"], h_def
+    h_full = json.loads(run_cmd([str(mnai_bin), "hook", "--claude", "--reroute", "--full-mcp"], cwd=ws_c, stdin_data=h_pay).stdout.decode("utf-8"))
+    assert "workspace_read" in h_full["hookSpecificOutput"]["permissionDecisionReason"], h_full
+
+    return f"calc=ok redaction=ok diag_file_line=140vs266 soft_caps<=3584B compact_default_1_2=ok"
+
+
+def check_26_v080_hardening(mnai_bin, ws):
+    ws_h = ws / "v080_hard"
+    ws_h.mkdir()
+
+    def run_calc(spec):
+        return run_cmd([str(mnai_bin), "calc", "--json", json.dumps(spec)], cwd=ws_h)
+
+    # 1. Calc double-free / budget exhaustion across grep, extract, and where
+    (ws_h / "budget.txt").write_text(
+        "nomatch\nmatch_me\n" + (("a" * 2000) + "\n") * 30,
+        encoding="utf-8",
+    )
+    rx_exp = ("a?" * 30) + ("a" * 30) + "b"
+    for step in (
+        {"grep": rx_exp},
+        {"extract": rx_exp},
+        {"where": f"extract(line, '{rx_exp}', 1) != null"},
+    ):
+        r_b = run_calc({"lines": "budget.txt", "steps": [step]})
+        assert r_b.returncode == 0, (step, r_b.returncode, r_b.stderr)
+        b_obj = json.loads(r_b.stdout.decode("utf-8"))
+        assert b_obj.get("status") == "abstain", (step, b_obj)
+
+    # 2. UTF-8 slicing & substr overflow
+    (ws_h / "utf8.jsonl").write_text(json.dumps({"s": "a\u00e9b"}, ensure_ascii=False) + "\n", encoding="utf-8")
+    r_u = run_calc({
+        "rows": "utf8.jsonl",
+        "steps": [{
+            "map": {
+                "sub_e": "substr('\u00e9', 0, 1)",
+                "sl_e": "slice('a\u00e9b', 1, 2)",
+                "idx_e": "s[1]",
+                "sub_ovf": "substr('abc', 1, 9223372036854775807)",
+            }
+        }],
+    })
+    assert r_u.returncode == 0, r_u.stderr
+    u_obj = json.loads(r_u.stdout.decode("utf-8"))
+    assert u_obj["rows"] == [{
+        "sub_e": "\u00e9",
+        "sl_e": "\u00e9",
+        "idx_e": "\u00e9",
+        "sub_ovf": "bc",
+    }], u_obj
+
+    # 3. Mixed-type sort transitivity: null < bool < numeric < str
+    mixed_vals = ["10a", 10, True, "9", None, False, 9223372036854775809]
+    (ws_h / "mixed.jsonl").write_text(
+        "".join(json.dumps({"v": v}) + "\n" for v in mixed_vals),
+        encoding="utf-8",
+    )
+    r_ms = run_calc({"rows": "mixed.jsonl", "steps": [{"sort": "v"}]})
+    assert r_ms.returncode == 0, r_ms.stderr
+    ms_rows = json.loads(r_ms.stdout.decode("utf-8"))["rows"]
+    expected_asc = [
+        ("bool", False),
+        ("bool", True),
+        ("int", 10),
+        ("int", 9223372036854775809),
+        ("str", "10a"),
+        ("str", "9"),
+        ("NoneType", None),
+    ]
+    got_asc = [(type(r["v"]).__name__, r["v"]) for r in ms_rows]
+    assert got_asc == expected_asc, got_asc
+    r_msd = run_calc({"rows": "mixed.jsonl", "steps": [{"sort": "-v"}]})
+    assert r_msd.returncode == 0, r_msd.stderr
+    got_desc = [(type(r["v"]).__name__, r["v"]) for r in json.loads(r_msd.stdout.decode("utf-8"))["rows"]]
+    assert got_desc == list(reversed(expected_asc[:-1])) + [("NoneType", None)], got_desc
+
+    # 4. Exact 384-bit integer precision (JSON & CSV, terminal sum & group sum)
+    (ws_h / "big.jsonl").write_text(
+        '{"k":"a","v":9223372036854775809}\n{"k":"a","v":2}\n',
+        encoding="utf-8",
+    )
+    (ws_h / "big.csv").write_text(
+        "k,v\na,9223372036854775809\na,2\n",
+        encoding="utf-8",
+    )
+    for fname in ("big.jsonl", "big.csv"):
+        r_ts = run_calc({"rows": fname, "steps": [{"sum": "v"}]})
+        assert r_ts.returncode == 0, (fname, r_ts.stderr)
+        ts_raw = r_ts.stdout.decode("utf-8")
+        assert "9223372036854775811" in ts_raw, (fname, ts_raw)
+        assert json.loads(ts_raw)["value"] == 9223372036854775811
+        r_gs = run_calc({"rows": fname, "steps": [{"group": "k", "aggs": ["sum(v) as total"]}]})
+        assert r_gs.returncode == 0, (fname, r_gs.stderr)
+        gs_raw = r_gs.stdout.decode("utf-8")
+        assert "9223372036854775811" in gs_raw, (fname, gs_raw)
+        assert json.loads(gs_raw)["rows"][0]["total"] == 9223372036854775811
+
+    # 5. Fail-closed caps & ANSI-split redaction
+    (ws_h / "longline.txt").write_text(("x" * 70000) + "\n", encoding="utf-8")
+    r_ll = run_calc({"lines": "longline.txt", "steps": [{"count": True}]})
+    assert r_ll.returncode == 0 and json.loads(r_ll.stdout.decode("utf-8")).get("status") == "abstain", r_ll.stdout
+
+    cols66 = [f"c{i}" for i in range(66)]
+    (ws_h / "wide.csv").write_text(
+        ",".join(cols66) + "\n" + ",".join(str(i) for i in range(66)) + "\n",
+        encoding="utf-8",
+    )
+    (ws_h / "wide.jsonl").write_text(
+        json.dumps({f"c{i}": i for i in range(66)}) + "\n",
+        encoding="utf-8",
+    )
+    for wf in ("wide.csv", "wide.jsonl"):
+        r_w = run_calc({"rows": wf, "steps": [{"count": True}]})
+        assert r_w.returncode == 0 and json.loads(r_w.stdout.decode("utf-8")).get("status") == "abstain", (wf, r_w.stdout)
+
+    (ws_h / "nonobj.jsonl").write_text("[1, 2, 3]\n", encoding="utf-8")
+    r_no = run_calc({"rows": "nonobj.jsonl", "steps": [{"count": True}]})
+    assert r_no.returncode == 0 and json.loads(r_no.stdout.decode("utf-8")).get("status") == "abstain", r_no.stdout
+
+    aggs17 = [f"sum(v) as s{i}" for i in range(17)]
+    r_17 = run_calc({"rows": "big.jsonl", "steps": [{"group": "k", "aggs": aggs17}]})
+    assert r_17.returncode == 2, (r_17.returncode, r_17.stdout, r_17.stderr)
+    _, m17_by, _ = send_mcp(mnai_bin, ws_h, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "workspace_calc",
+            "arguments": {"rows": "big.jsonl", "steps": [{"group": "k", "aggs": aggs17}]},
+        }},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "workspace_calc",
+            "arguments": {"rows": "big.jsonl", "steps": [{"where": "true", "limit": 0}]},
+        }},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "workspace_calc",
+            "arguments": {"rows": "big.jsonl", "steps": [{"sort": "a", "desc": True}]},
+        }},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+            "name": "workspace_calc",
+            "arguments": {"rows": "big.jsonl", "max_bytes": 100, "steps": [{"count": True}]},
+        }},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+            "name": "workspace_search",
+            "arguments": {"query": "x", "bogus_unknown_arg": True},
+        }},
+    ], extra_args=["--read-only", "--full-mcp"])
+    for mid in (1, 2, 3, 4, 5):
+        assert m17_by[mid]["error"]["code"] == -32602, (mid, m17_by[mid])
+    valid_srch = m17_by[5]["error"]["data"]["valid"]
+    assert "max_bytes" in valid_srch and "verbose" in valid_srch, m17_by[5]
+
+    ansi_secret = "ghp_\x1b[0m1234567890abcdef1234567890"
+    (ws_h / "ansi.csv").write_text(f'k,tok\na,"{ansi_secret}"\n', encoding="utf-8")
+    (ws_h / "ansi.jsonl").write_text(json.dumps({"k": "a", "tok": ansi_secret}) + "\n", encoding="utf-8")
+    for af in ("ansi.csv", "ansi.jsonl"):
+        r_af = run_calc({"rows": af, "steps": [{"limit": 10}]})
+        assert r_af.returncode == 0, (af, r_af.stderr)
+        af_raw = r_af.stdout.decode("utf-8")
+        af_obj = json.loads(af_raw)
+        assert af_obj.get("redacted") is True, (af, af_obj)
+        for frag in ("ghp_", "1234567890abcdef", "abcdef1234567890"):
+            assert frag not in af_raw, (af, frag, af_raw)
+
+    # 6. Strict step validation & new verbs
+    for bad_step in ({"where": "true", "limit": 0}, {"sort": "a", "desc": True}):
+        r_bs = run_calc({"rows": "big.jsonl", "steps": [bad_step]})
+        assert r_bs.returncode == 2, (bad_step, r_bs.returncode, r_bs.stdout, r_bs.stderr)
+
+    (ws_h / "verbs.jsonl").write_text(
+        '{"a":1,"b":30,"opt":"x"}\n{"a":2,"b":10,"opt":null}\n{"a":3,"b":20,"opt":"z"}\n',
+        encoding="utf-8",
+    )
+    r_der = run_calc({"rows": "verbs.jsonl", "steps": [{"derive": {"sum_ab": "a + b"}}, {"sort": "a"}]})
+    assert r_der.returncode == 0, r_der.stderr
+    assert json.loads(r_der.stdout.decode("utf-8"))["rows"] == [
+        {"a": 1, "b": 30, "opt": "x", "sum_ab": 31},
+        {"a": 2, "b": 10, "opt": None, "sum_ab": 12},
+        {"a": 3, "b": 20, "opt": "z", "sum_ab": 23},
+    ]
+    r_top_d = run_calc({"rows": "verbs.jsonl", "steps": [{"top": 2, "by": "b"}]})
+    assert r_top_d.returncode == 0, r_top_d.stderr
+    assert [r["b"] for r in json.loads(r_top_d.stdout.decode("utf-8"))["rows"]] == [30, 20]
+    r_top_a = run_calc({"rows": "verbs.jsonl", "steps": [{"top": 2, "by": "b", "asc": True}]})
+    assert r_top_a.returncode == 0, r_top_a.stderr
+    assert [r["b"] for r in json.loads(r_top_a.stdout.decode("utf-8"))["rows"]] == [10, 20]
+
+    (ws_h / "pjson.txt").write_text('{"x":10,"y":"hi"}\n{"x":20,"y":"lo"}\n', encoding="utf-8")
+    r_pj = run_calc({"lines": "pjson.txt", "steps": [{"parse_json": "line"}, {"sort": "x"}]})
+    assert r_pj.returncode == 0, r_pj.stderr
+    pj_rows = json.loads(r_pj.stdout.decode("utf-8"))["rows"]
+    assert [(r["x"], r["y"]) for r in pj_rows] == [(10, "hi"), (20, "lo")], pj_rows
+
+    (ws_h / "spl.txt").write_text("alpha,beta,gamma\n", encoding="utf-8")
+    r_sp1 = run_calc({"lines": "spl.txt", "steps": [{"split": ",", "into": ["c1", "c2", "c3"]}]})
+    assert r_sp1.returncode == 0, r_sp1.stderr
+    sp1_r = json.loads(r_sp1.stdout.decode("utf-8"))["rows"][0]
+    assert (sp1_r["c1"], sp1_r["c2"], sp1_r["c3"]) == ("alpha", "beta", "gamma"), sp1_r
+    r_sp2 = run_calc({"lines": "spl.txt", "steps": [{"split": ","}]})
+    assert r_sp2.returncode == 0, r_sp2.stderr
+    sp2_r = json.loads(r_sp2.stdout.decode("utf-8"))["rows"][0]
+    assert (sp2_r["f1"], sp2_r["f2"], sp2_r["f3"]) == ("alpha", "beta", "gamma"), sp2_r
+
+    r_cnt_t = run_calc({"rows": "verbs.jsonl", "steps": [{"count": True}]})
+    r_cnt_e = run_calc({"rows": "verbs.jsonl", "steps": [{"count": "opt"}]})
+    assert r_cnt_t.returncode == 0 and json.loads(r_cnt_t.stdout.decode("utf-8"))["value"] == 3
+    assert r_cnt_e.returncode == 0 and json.loads(r_cnt_e.stdout.decode("utf-8"))["value"] == 2
+
+    (ws_h / "stats101.jsonl").write_text(
+        "".join(f'{{"v":{i}}}\n' for i in range(101)),
+        encoding="utf-8",
+    )
+    r_st = run_calc({"rows": "stats101.jsonl", "steps": [{"stats": "v"}]})
+    assert r_st.returncode == 0, r_st.stderr
+    st_obj = json.loads(r_st.stdout.decode("utf-8"))
+    assert st_obj["median"] == 50 and st_obj["p95"] == 95 and st_obj["p99"] == 99, st_obj
+
+    # 7. Expr & regex edge cases
+    for bad_rx in (r"(a)\1", r"\x41"):
+        r_brx = run_calc({"lines": "utf8.jsonl", "steps": [{"grep": bad_rx}]})
+        assert r_brx.returncode == 2, (bad_rx, r_brx.returncode, r_brx.stderr)
+    for bad_cap in ("(?<line>x)", "(?<a>x)(?<a>y)"):
+        r_bc = run_calc({"lines": "utf8.jsonl", "steps": [{"extract": bad_cap}]})
+        assert r_bc.returncode == 2, (bad_cap, r_bc.returncode, r_bc.stderr)
+
+    r_ex = run_calc({
+        "rows": "utf8.jsonl",
+        "steps": [{
+            "map": {
+                "nplus": "null + 1",
+                "rnd": "round(1.234, 2.0)",
+                "ext_v": r'extract("k=42", "k=(?<v>\\d+)", "v")',
+                "ext_oor": r'extract("k=42", "k=(\\d+)", 5)',
+            }
+        }],
+    })
+    assert r_ex.returncode == 0, r_ex.stderr
+    ex_row = json.loads(r_ex.stdout.decode("utf-8"))["rows"][0]
+    assert ex_row["nplus"] is None and ex_row["rnd"] == 1.23, ex_row
+    assert ex_row["ext_v"] == "42" and ex_row["ext_oor"] is None, ex_row
+
+    # 8. Terminal & single-row max_bytes enforcement + paths_from CSV auto-detect
+    (ws_h / "longstr.jsonl").write_text(json.dumps({"s": "A" * 400}) + "\n", encoding="utf-8")
+    r_tmax = run_calc({"rows": "longstr.jsonl", "max_bytes": 256, "steps": [{"max": "s"}]})
+    assert r_tmax.returncode == 0, r_tmax.stderr
+    tmax_raw = r_tmax.stdout.rstrip(b"\r\n")
+    assert len(tmax_raw) <= 256 and json.loads(tmax_raw.decode("utf-8")).get("status") == "abstain", tmax_raw
+
+    r_srow = run_calc({"rows": "longstr.jsonl", "max_bytes": 256, "steps": [{"limit": 10}]})
+    assert r_srow.returncode == 0, r_srow.stderr
+    srow_raw = r_srow.stdout.rstrip(b"\r\n")
+    assert len(srow_raw) <= 256 and json.loads(srow_raw.decode("utf-8")).get("status") == "abstain", srow_raw
+
+    one_csv = ws_h / "one_csv"
+    one_csv.mkdir()
+    (one_csv / "sales.csv").write_text("item,qty\npen,5\nbook,12\n", encoding="utf-8")
+    sixty_dir = ws_h / "sixty"
+    sixty_dir.mkdir()
+    for i in range(60):
+        (sixty_dir / f"f{i:02d}.txt").write_text(f"ok_{i}\n", encoding="utf-8")
+
+    _, bp_by, _ = send_mcp(mnai_bin, ws_h, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "workspace_batch",
+            "arguments": {"ops": [
+                {"id": "ls", "op": "list", "path": "one_csv", "glob": "*.csv"},
+                {"id": "tot", "op": "calc", "args": {"paths_from": "ls.files", "steps": [{"sum": "qty"}]}},
+            ]},
+        }},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "workspace_batch",
+            "arguments": {"ops": [
+                {"id": "ls", "op": "list", "path": "sixty"},
+                {"id": "rd", "op": "read", "paths_from": "ls.files"},
+            ]},
+        }},
+    ], extra_args=["--read-only"])
+    bp1 = {it["id"]: it for it in parse_mcp_payload(bp_by[1])["results"]}
+    assert bp1["tot"]["status"] == "ALLOW" and bp1["tot"]["result"]["value"] == 17, bp1
+    bp2 = {it["id"]: it for it in parse_mcp_payload(bp_by[2])["results"]}
+    assert bp2["ls"]["status"] == "ALLOW" and bp2["rd"]["status"] == "ALLOW", bp2
+
+    # 9. Non-calc v0.8.0 fixes: search oversized first hit, list cursor pagination, bounds, diagnostics
+    (ws_h / "ov_search.txt").write_text(
+        "NEEDLE " + ("x" * 300) + "\nNEEDLE second_hit\nNEEDLE third_hit\n",
+        encoding="utf-8",
+    )
+    r_sp1 = run_cmd([str(mnai_bin), "search", "NEEDLE", "ov_search.txt", "--compact", "--max-bytes", "256"], cwd=ws_h)
+    assert r_sp1.returncode == 0, r_sp1.stderr
+    sp1 = json.loads(r_sp1.stdout.decode("utf-8"))
+    assert sp1["count"] == 1 and sp1["has_more"] is True and sp1.get("next_cursor"), sp1
+    r_sp2 = run_cmd([str(mnai_bin), "search", "NEEDLE", "ov_search.txt", "--compact", "--max-bytes", "256", "--cursor", sp1["next_cursor"]], cwd=ws_h)
+    assert r_sp2.returncode == 0, r_sp2.stderr
+    sp2_txt = r_sp2.stdout.decode("utf-8")
+    sp2 = json.loads(sp2_txt)
+    assert sp2["count"] >= 1 and ("second_hit" in sp2_txt or "third_hit" in sp2_txt), sp2
+
+    # List cursor pagination: empty dir, single oversized entry, multipage Unicode, stale snapshot
+    empty_d = ws_h / "empty_d"
+    empty_d.mkdir()
+    le = json.loads(run_cmd([str(mnai_bin), "list", "empty_d"], cwd=ws_h).stdout.decode("utf-8"))
+    assert le["count"] == 0 and le["entries"] == [] and le["has_more"] is False and le["complete"] is True, le
+
+    big_name_d = ws_h / "big_name_d"
+    big_name_d.mkdir()
+    long_fname = ("n" * 180) + ".txt"
+    (big_name_d / long_fname).write_text("hi\n", encoding="utf-8")
+    r_bn = run_cmd([str(mnai_bin), "list", "big_name_d", "--max-bytes", "256"], cwd=ws_h)
+    assert r_bn.returncode == 0, r_bn.stderr
+    lbn = json.loads(r_bn.stdout.decode("utf-8"))
+    assert lbn["count"] == 1 and lbn["entries"][0]["path"].endswith(long_fname) and lbn["has_more"] is False, lbn
+
+    uni_d = ws_h / "uni_d"
+    uni_d.mkdir()
+    for i in range(25):
+        (uni_d / f"f_{i:02d}_caf\u00e9_\u65e5\u672c\u8a9e_\u03c0.txt").write_text(f"{i}\n", encoding="utf-8")
+    full_r = run_cmd([str(mnai_bin), "list", "uni_d", "--max-bytes", "65536"], cwd=ws_h)
+    assert full_r.returncode == 0, full_r.stderr
+    full_paths = [e["path"] for e in json.loads(full_r.stdout.decode("utf-8"))["entries"]]
+    assert len(full_paths) == 25
+
+    paged_paths = []
+    paged_wire_chunks = []
+    first_cursor = None
+    cur = None
+    while True:
+        cmd = [str(mnai_bin), "list", "uni_d", "--max-bytes", "512"]
+        if cur:
+            cmd += ["--cursor", cur]
+        pr = run_cmd(cmd, cwd=ws_h)
+        assert pr.returncode == 0, pr.stderr
+        paged_wire_chunks.append(pr.stdout)
+        po = json.loads(pr.stdout.decode("utf-8"))
+        if len(po["entries"]) > 1:
+            assert len(pr.stdout.rstrip(b"\r\n")) <= 512, (len(pr.stdout.rstrip(b"\r\n")), pr.stdout)
+        paged_paths.extend(e["path"] for e in po["entries"])
+        if po.get("has_more"):
+            cur = po["next_cursor"]
+            if first_cursor is None:
+                first_cursor = cur
+        else:
+            break
+    assert first_cursor is not None and len(paged_wire_chunks) >= 2
+    assert paged_paths == full_paths, (len(paged_paths), len(full_paths))
+    all_wire = b"".join(paged_wire_chunks)
+    for p in full_paths:
+        assert p.encode("utf-8") in all_wire, p
+
+    # Mutate snapshot and verify stale cursor fails closed (rc == 2)
+    (uni_d / "z_added_after_cursor.txt").write_text("new\n", encoding="utf-8")
+    r_stale = run_cmd([str(mnai_bin), "list", "uni_d", "--max-bytes", "512", "--cursor", first_cursor], cwd=ws_h)
+    assert r_stale.returncode == 2, (r_stale.returncode, r_stale.stdout, r_stale.stderr)
+
+    # Bound rejections & flag mutual exclusion
+    assert run_cmd([str(mnai_bin), "list", "uni_d", "--max-bytes", "100"], cwd=ws_h).returncode == 2
+    assert run_cmd([str(mnai_bin), "search", "NEEDLE", "ov_search.txt", "--max-bytes", "100"], cwd=ws_h).returncode == 2
+    assert run_calc({"lines": "utf8.jsonl", "max_bytes": 100, "steps": [{"count": True}]}).returncode == 2
+    assert run_cmd([str(mnai_bin), "read", "utf8.jsonl", "--max-bytes", "70000"], cwd=ws_h).returncode == 2
+    assert run_cmd([str(mnai_bin), "mcp-tools", "--compact-mcp", "--full-mcp"], cwd=ws_h).returncode == 2
+
+    # Diagnostics: locationless LINK + collect2 under (build), fatal_error severity & file_line upgrade
+    (ws_h / "diag_link.log").write_text(
+        "LINK : fatal error LNK1104: cannot open file 'foo.lib'\n",
+        encoding="utf-8",
+    )
+    (ws_h / "diag_ld.log").write_text(
+        "collect2: error: ld returned 1 exit status\n",
+        encoding="utf-8",
+    )
+    (ws_h / "diag_mix.log").write_text(
+        "LINK : fatal error LNK1104: cannot open file 'foo.lib'\n"
+        "collect2: error: ld returned 1 exit status\n"
+        "src/a.c:10:5: error: normal error\n"
+        "src/a.c:10:12: fatal error: missing.h: No such file or directory\n",
+        encoding="utf-8",
+    )
+    d_link = json.loads(run_cmd([str(mnai_bin), "diagnostics", "diag_link.log"], cwd=ws_h).stdout.decode("utf-8"))
+    assert d_link["fatal_error_count"] == 1 and "(build)" in d_link["groups"][0]["sample_locations"] and d_link["groups"][0]["severity"] == "fatal_error", d_link
+    d_ld = json.loads(run_cmd([str(mnai_bin), "diagnostics", "diag_ld.log"], cwd=ws_h).stdout.decode("utf-8"))
+    assert d_ld["error_count"] == 1 and "(build)" in d_ld["groups"][0]["sample_locations"], d_ld
+    d_mix = json.loads(run_cmd([str(mnai_bin), "diagnostics", "diag_mix.log", "--group-by", "file_line"], cwd=ws_h).stdout.decode("utf-8"))
+    by_fl = {(g["path"], g.get("line", 0)): g for g in d_mix["groups"]}
+    assert by_fl[("src/a.c", 10)]["severity"] == "fatal_error" and by_fl[("src/a.c", 10)]["count"] == 2, d_mix
+    assert by_fl[("(build)", 0)]["severity"] == "fatal_error" and by_fl[("(build)", 0)]["count"] == 2, d_mix
+
+    # 10. Round 1 audit regressions (R1-P0-1..P0-3, R1-P1-1..P1-11)
+    # R1-P0-1: capture-name UAF — both CLI and MCP return clean error naming bad capture
+    for bad_cap, expect_tok in (
+        ("(?<line>x)", "line"),
+        ("(?<line_no>x)", "line_no"),
+        ("(?<dup>x)(?<dup>y)", "INVALID_REGEX"),
+    ):
+        r_bc1 = run_calc({"lines": "utf8.jsonl", "steps": [{"extract": bad_cap}]})
+        assert r_bc1.returncode == 2, (bad_cap, r_bc1.returncode, r_bc1.stderr)
+        bc1_msg = (r_bc1.stderr + r_bc1.stdout).decode("utf-8", errors="replace")
+        assert expect_tok in bc1_msg or "dup" in bc1_msg, (bad_cap, expect_tok, bc1_msg)
+    _, r1p01_by, _ = send_mcp(mnai_bin, ws_h, [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "workspace_calc",
+            "arguments": {"lines": "utf8.jsonl", "steps": [{"extract": "(?<line>x)"}]},
+        }},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "workspace_calc",
+            "arguments": {"lines": "utf8.jsonl", "steps": [{"extract": "(?<line_no>x)"}]},
+        }},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "workspace_calc",
+            "arguments": {"lines": "utf8.jsonl", "steps": [{"extract": "(?<dup>x)(?<dup>y)"}]},
+        }},
+    ], extra_args=["--read-only", "--full-mcp"])
+    for mid, expect_tok in ((1, "line"), (2, "line_no"), (3, "INVALID_REGEX")):
+        assert r1p01_by[mid]["error"]["code"] == -32602, (mid, r1p01_by[mid])
+        err_dump = json.dumps(r1p01_by[mid]["error"])
+        assert expect_tok in err_dump or (mid == 3 and "dup" in err_dump), (mid, expect_tok, r1p01_by[mid])
+
+    # R1-P0-2: nested JSON ANSI-strip before PEM/secret redaction & serialization
+    tok_pfx = "gh" + "p_"
+    tok_a = "9876543210fedcba"
+    tok_b = "fedcba9876543210"
+    ansi_tok_r1 = tok_pfx + "\x1b[0m" + tok_a + tok_b
+    pem_beg = "-----BEG" + "IN PRIVATE KEY-----"
+    pem_end = "-----EN" + "D PRIVATE KEY-----"
+    pem_secret_1 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw"
+    ansi_pem_r1 = "-----BEG\x1b[31m" + "IN PRIVATE KEY-----\n" + pem_secret_1 + "\n" + pem_end
+    (ws_h / "nested_ansi.jsonl").write_text(
+        json.dumps({"meta": {"tok": ansi_tok_r1}}) + "\n"
+        + json.dumps({"arr": [ansi_tok_r1, ansi_pem_r1]}) + "\n",
+        encoding="utf-8",
+    )
+    r_na = run_calc({"rows": "nested_ansi.jsonl", "steps": [{"limit": 10}]})
+    assert r_na.returncode == 0, r_na.stderr
+    na_raw = r_na.stdout.decode("utf-8")
+    assert json.loads(na_raw).get("redacted") is True, na_raw
+    for frag in (tok_pfx, tok_a, tok_b, pem_secret_1):
+        assert frag not in na_raw, (frag, na_raw)
+
+    # R1-P0-3: CSV multi-cell & cross-row PEM bypass
+    pem_secret_cell = "SECRETCELLPAYLOAD998877665544332211"
+    pem_secret_row = "SECRETROWPAYLOAD112233445566778899"
+    (ws_h / "csv_pem_cell.csv").write_text(
+        f'c0,c1\n"{pem_beg}\nFIRSTCELLLINE","{pem_secret_cell}\n{pem_end}"\n',
+        encoding="utf-8",
+    )
+    (ws_h / "csv_pem_row.csv").write_text(
+        f'c0,c1\n"{pem_beg}\nFIRSTROWLINE",ok1\n"{pem_secret_row}","{pem_end}"\n',
+        encoding="utf-8",
+    )
+    for cf, secret_frag in (("csv_pem_cell.csv", pem_secret_cell), ("csv_pem_row.csv", pem_secret_row)):
+        r_cp = run_calc({"rows": cf, "steps": [{"limit": 10}]})
+        assert r_cp.returncode == 0, (cf, r_cp.stderr)
+        cp_raw = r_cp.stdout.decode("utf-8")
+        assert json.loads(cp_raw).get("redacted") is True, (cf, cp_raw)
+        assert secret_frag not in cp_raw, (cf, secret_frag, cp_raw)
+
+    # R1-P1-1: Full 384-bit decimal literals round-trip & overflow rejection
+    i384_p95 = 10**95
+    i384_max = (1 << 383) - 1
+    i384_min = -((1 << 383) - 1)
+    i384_ovf_pos = 1 << 383
+    i384_ovf_neg = -(1 << 383)
+    (ws_h / "i384_ok.jsonl").write_text(
+        f'{{"p95":{i384_p95},"mx":{i384_max},"mn":{i384_min}}}\n',
+        encoding="utf-8",
+    )
+    (ws_h / "i384_ok.csv").write_text(
+        f"p95,mx,mn\n{i384_p95},{i384_max},{i384_min}\n",
+        encoding="utf-8",
+    )
+    for fname in ("i384_ok.jsonl", "i384_ok.csv"):
+        r_i3 = run_calc({"rows": fname, "steps": [{"limit": 10}]})
+        assert r_i3.returncode == 0, (fname, r_i3.stderr)
+        i3_raw = r_i3.stdout.decode("utf-8")
+        for s_val in (str(i384_p95), str(i384_max), str(i384_min)):
+            assert s_val in i3_raw, (fname, s_val, i3_raw)
+        i3_row = json.loads(i3_raw)["rows"][0]
+        assert i3_row == {"p95": i384_p95, "mx": i384_max, "mn": i384_min}, (fname, i3_row)
+    r_i3e = run_calc({
+        "rows": "utf8.jsonl",
+        "steps": [{
+            "map": {
+                "p95": str(i384_p95),
+                "mx": f"+{i384_max}",
+                "mn": str(i384_min),
+            }
+        }],
+    })
+    assert r_i3e.returncode == 0, r_i3e.stderr
+    i3e_raw = r_i3e.stdout.decode("utf-8")
+    for s_val in (str(i384_p95), str(i384_max), str(i384_min)):
+        assert s_val in i3e_raw, (s_val, i3e_raw)
+    assert json.loads(i3e_raw)["rows"][0] == {"p95": i384_p95, "mx": i384_max, "mn": i384_min}
+    for bad_lit in (str(i384_ovf_pos), str(i384_ovf_neg)):
+        r_ovf = run_calc({"rows": "utf8.jsonl", "steps": [{"map": {"x": bad_lit}}]})
+        assert r_ovf.returncode == 2, (bad_lit, r_ovf.returncode, r_ovf.stdout, r_ovf.stderr)
+    for idx_ovf, bad_lit in enumerate((str(i384_ovf_pos), str(i384_ovf_neg))):
+        jf = f"i384_ovf_{idx_ovf}.jsonl"
+        (ws_h / jf).write_text(f'{{"x":{bad_lit}}}\n', encoding="utf-8")
+        r_jovf = run_calc({"rows": jf, "steps": [{"limit": 10}]})
+        if r_jovf.returncode == 0:
+            jo = json.loads(r_jovf.stdout.decode("utf-8"))
+            assert jo.get("status") == "abstain" or (
+                isinstance(jo["rows"][0]["x"], str) and jo["rows"][0]["x"] == bad_lit
+            ), (jf, jo)
+        else:
+            assert r_jovf.returncode == 2, (jf, r_jovf.returncode, r_jovf.stdout, r_jovf.stderr)
+
+    # R1-P1-2: Exact 384-bit *, //, % + float % null
+    r_arith = run_calc({
+        "rows": "utf8.jsonl",
+        "steps": [{
+            "map": {
+                "m1": "9223372036854775809 % 2",
+                "m2": "18446744073709551617 % 10",
+                "mul1": "9223372036854775807 * 3",
+                "mul2": "4294967296 * 4294967296",
+                "div1": "18446744073709551616 // 2",
+                "div2": "-9223372036854775808 // -1",
+                "fmod": "1e20 % 7",
+            }
+        }],
+    })
+    assert r_arith.returncode == 0, r_arith.stderr
+    ar_raw = r_arith.stdout.decode("utf-8")
+    for exact_s in ("27670116110564327421", "18446744073709551616", "9223372036854775808"):
+        assert exact_s in ar_raw, (exact_s, ar_raw)
+    assert "e+" not in ar_raw and "E+" not in ar_raw, ar_raw
+    ar_row = json.loads(ar_raw)["rows"][0]
+    assert ar_row == {
+        "m1": 1,
+        "m2": 7,
+        "mul1": 27670116110564327421,
+        "mul2": 18446744073709551616,
+        "div1": 9223372036854775808,
+        "div2": 9223372036854775808,
+        "fmod": None,
+    }, ar_row
+
+    # R1-P1-3: Exact 384-bit integral R-7 percentile (singleton 2**200 + 1)
+    p200_val = (1 << 200) + 1
+    (ws_h / "p200.jsonl").write_text(f'{{"v":{p200_val}}}\n', encoding="utf-8")
+    r_p200 = run_calc({"rows": "p200.jsonl", "steps": [{"stats": "v"}]})
+    assert r_p200.returncode == 0, r_p200.stderr
+    p200_raw = r_p200.stdout.decode("utf-8")
+    assert str(p200_val) in p200_raw, p200_raw
+    assert json.loads(p200_raw)["median"] == p200_val, p200_raw
+
+    # R1-P1-4: Unified == / < / distinct
+    r_cmp = run_calc({
+        "rows": "utf8.jsonl",
+        "steps": [{
+            "map": {
+                "eq_ns": "1 == '1'",
+                "lt_ns": "1 < '1'",
+                "eq_if": "1 == 1.0",
+            }
+        }],
+    })
+    assert r_cmp.returncode == 0, r_cmp.stderr
+    cmp_row = json.loads(r_cmp.stdout.decode("utf-8"))["rows"][0]
+    assert cmp_row == {"eq_ns": False, "lt_ns": True, "eq_if": True}, cmp_row
+    (ws_h / "dist_num.jsonl").write_text('{"v":1}\n{"v":1.0}\n', encoding="utf-8")
+    r_dn = run_calc({"rows": "dist_num.jsonl", "steps": [{"distinct": "v"}]})
+    assert r_dn.returncode == 0, r_dn.stderr
+    dn_obj = json.loads(r_dn.stdout.decode("utf-8"))
+    dn_vals = dn_obj.get("values", dn_obj.get("rows"))
+    assert dn_vals == [1], dn_obj
+
+    # R1-P1-5: slice index validity
+    r_slv = run_calc({
+        "rows": "utf8.jsonl",
+        "steps": [{
+            "map": {
+                "sl_f1": "slice('abc', float(1))",
+                "sl_f15": "slice('abc', 1.5)",
+            }
+        }],
+    })
+    assert r_slv.returncode == 0, r_slv.stderr
+    slv_row = json.loads(r_slv.stdout.decode("utf-8"))["rows"][0]
+    assert slv_row == {"sl_f1": "bc", "sl_f15": None}, slv_row
+
+    # R1-P1-6 / R1-P1-8 / R1-P1-9: 65th field abstain, 160B map key reject, group collision reject, >65536B derive abstain
+    row64 = {"line": "x=1"}
+    for i in range(1, 64):
+        row64[f"c{i}"] = i
+    (ws_h / "wide64.jsonl").write_text(json.dumps(row64) + "\n", encoding="utf-8")
+    r_w65 = run_calc({"rows": "wide64.jsonl", "steps": [{"extract": r"x=(?<extra>\d+)"}]})
+    assert r_w65.returncode == 0 and json.loads(r_w65.stdout.decode("utf-8")).get("status") == "abstain", r_w65.stdout
+
+    r_k160 = run_calc({"rows": "utf8.jsonl", "steps": [{"map": {"k" * 160: "1"}}]})
+    assert r_k160.returncode == 2, (r_k160.returncode, r_k160.stdout, r_k160.stderr)
+
+    for grp_step in (
+        {"group": "k", "aggs": ["count as k"]},
+        {"group": "k", "aggs": ["sum(v) as k"]},
+    ):
+        r_gc = run_calc({"rows": "big.jsonl", "steps": [grp_step]})
+        assert r_gc.returncode == 2, (grp_step, r_gc.returncode, r_gc.stdout, r_gc.stderr)
+
+    (ws_h / "bigstr.jsonl").write_text(json.dumps({"s": "A" * 40000}) + "\n", encoding="utf-8")
+    r_ds = run_calc({"rows": "bigstr.jsonl", "steps": [{"derive": {"big": "s + s"}}]})
+    assert r_ds.returncode == 0 and json.loads(r_ds.stdout.decode("utf-8")).get("status") == "abstain", r_ds.stdout
+
+    # R1-P1-10: default-cap list --verbose <= 3584 wire bytes
+    r_lv = run_cmd([str(mnai_bin), "list", "sixty", "--verbose"], cwd=ws_h)
+    assert r_lv.returncode == 0, r_lv.stderr
+    assert len(r_lv.stdout.rstrip(b"\r\n")) <= 3584, len(r_lv.stdout.rstrip(b"\r\n"))
+
+    # R1-P1-11: diagnostics Apple/GNU ld: forms
+    (ws_h / "diag_ld_forms.log").write_text(
+        "ld: undefined symbol: _missing_hook\n"
+        "ld: cannot find -lfoo\n",
+        encoding="utf-8",
+    )
+    r_dlf = run_cmd([str(mnai_bin), "diagnostics", "diag_ld_forms.log"], cwd=ws_h)
+    assert r_dlf.returncode == 0, r_dlf.stderr
+    dlf = json.loads(r_dlf.stdout.decode("utf-8"))
+    assert dlf["error_count"] == 2 and all("(build)" in g["sample_locations"] for g in dlf["groups"]), dlf
+
+    # R2-P0-1: Non-CSI ANSI escapes (OSC, charset, 2-byte ESC) stripped recursively in nested JSON
+    r2_tok_pfx = "gh" + "p_"
+    r2_tok_body = "A" * 36
+    r2_pem_secret = "R2_NESTED_PEM_SECRET_42"
+    r2_pem_beg = "-----BEG" + "\x1b(B" + "IN PRI" + "\x1b7" + "VATE KEY-----"
+    r2_pem_end = "-----E" + "ND PRI" + "VATE KEY-----"
+    r2_nested_obj = {
+        "outer": {
+            "items": [
+                {"tok": "\x1b]0;title\x07" + r2_tok_pfx + "\x1b]0;x\x07" + r2_tok_body},
+                {"pem": f"{r2_pem_beg}\n{r2_pem_secret}\n{r2_pem_end}"},
+                "\x1b(Bclean\x1b7",
+            ]
+        }
+    }
+    (ws_h / "r2_ansi_nested.jsonl").write_text(json.dumps(r2_nested_obj) + "\n", encoding="utf-8")
+    r_r2_ansi = run_calc({"rows": "r2_ansi_nested.jsonl", "steps": [{"limit": 10}]})
+    assert r_r2_ansi.returncode == 0, r_r2_ansi.stderr
+    r2_ansi_raw = r_r2_ansi.stdout.decode("utf-8")
+    assert "\x1b" not in r2_ansi_raw and "\\u001b" not in r2_ansi_raw and "\\u001B" not in r2_ansi_raw, r2_ansi_raw
+    assert r2_tok_body not in r2_ansi_raw and (r2_tok_pfx + r2_tok_body) not in r2_ansi_raw, r2_ansi_raw
+    assert r2_pem_secret not in r2_ansi_raw, r2_ansi_raw
+    assert json.loads(r2_ansi_raw).get("redacted") is True, r2_ansi_raw
+
+    # R2-P1-1: Symmetric 384-bit literal boundary -(2**383) rejected in JSON & calc; +/-(2**383 - 1) exact
+    r2_neg_oob = -(1 << 383)
+    (ws_h / "r2_neg_oob.jsonl").write_text(f'{{"v":{r2_neg_oob}}}\n', encoding="utf-8")
+    r_r2_joob = run_calc({"rows": "r2_neg_oob.jsonl", "steps": [{"limit": 10}]})
+    if r_r2_joob.returncode == 0:
+        r2_jo = json.loads(r_r2_joob.stdout.decode("utf-8"))
+        assert r2_jo.get("status") == "abstain" or (
+            isinstance(r2_jo["rows"][0]["v"], str) and r2_jo["rows"][0]["v"] == str(r2_neg_oob)
+        ), r2_jo
+    else:
+        assert r_r2_joob.returncode == 2, (r_r2_joob.returncode, r_r2_joob.stdout, r_r2_joob.stderr)
+    r_r2_eoob = run_calc({"rows": "utf8.jsonl", "steps": [{"map": {"v": str(r2_neg_oob)}}]})
+    assert r_r2_eoob.returncode != 0, (r_r2_eoob.returncode, r_r2_eoob.stdout, r_r2_eoob.stderr)
+    (ws_h / "r2_i384_sym.jsonl").write_text(f'{{"lo":{i384_min},"hi":{i384_max}}}\n', encoding="utf-8")
+    r_r2_jsym = run_calc({"rows": "r2_i384_sym.jsonl", "steps": [{"limit": 10}]})
+    assert r_r2_jsym.returncode == 0, r_r2_jsym.stderr
+    jsym_row = json.loads(r_r2_jsym.stdout.decode("utf-8"))["rows"][0]
+    assert type(jsym_row["lo"]) is int and jsym_row["lo"] == i384_min, jsym_row
+    assert type(jsym_row["hi"]) is int and jsym_row["hi"] == i384_max, jsym_row
+    r_r2_esym = run_calc({"rows": "utf8.jsonl", "steps": [{"map": {"lo": str(i384_min), "hi": f"+{i384_max}"}}]})
+    assert r_r2_esym.returncode == 0, r_r2_esym.stderr
+    esym_row = json.loads(r_r2_esym.stdout.decode("utf-8"))["rows"][0]
+    assert type(esym_row["lo"]) is int and esym_row["lo"] == i384_min, esym_row
+    assert type(esym_row["hi"]) is int and esym_row["hi"] == i384_max, esym_row
+
+    # R2-P1-2: Overflow-free exact 384-bit R-7 percentiles near +/-2**380
+    r2_p380_pos = (1 << 380) + 3
+    r2_p380_neg = -((1 << 380) + 3)
+    (ws_h / "r2_p380_pos.jsonl").write_text(
+        f'{{"v":{(1 << 380) + 2}}}\n{{"v":{(1 << 380) + 4}}}\n', encoding="utf-8"
+    )
+    (ws_h / "r2_p380_neg.jsonl").write_text(
+        f'{{"v":{-((1 << 380) + 4)}}}\n{{"v":{-((1 << 380) + 2)}}}\n', encoding="utf-8"
+    )
+    for pf, exp_med in (("r2_p380_pos.jsonl", r2_p380_pos), ("r2_p380_neg.jsonl", r2_p380_neg)):
+        r_p380 = run_calc({"rows": pf, "steps": [{"stats": "v"}]})
+        assert r_p380.returncode == 0, (pf, r_p380.stderr)
+        p380_raw = r_p380.stdout.decode("utf-8")
+        assert str(exp_med) in p380_raw, (pf, exp_med, p380_raw)
+        p380_med = json.loads(p380_raw)["median"]
+        assert type(p380_med) is int and p380_med == exp_med, (pf, p380_med, p380_raw)
+
+    # R2-P1-3: Unified null comparison consistency
+    r_ncmp = run_calc({
+        "rows": "utf8.jsonl",
+        "steps": [{
+            "map": {
+                "eq": "null == null",
+                "le": "null <= null",
+                "ge": "null >= null",
+                "lt": "null < null",
+                "gt": "null > null",
+                "lt_f": "null < false",
+            }
+        }],
+    })
+    assert r_ncmp.returncode == 0, r_ncmp.stderr
+    ncmp_row = json.loads(r_ncmp.stdout.decode("utf-8"))["rows"][0]
+    assert ncmp_row == {
+        "eq": True,
+        "le": True,
+        "ge": True,
+        "lt": False,
+        "gt": False,
+        "lt_f": True,
+    }, ncmp_row
+
+    # R2-P1-5: list exact max_bytes boundary (compact & verbose) + incomplete last-page cap
+    r2_lok = ws_h / "r2_list_ok"
+    r2_lok.mkdir()
+    for i in range(5):
+        (r2_lok / (f"r2_exact_cap_entry_file_{i:02d}_" + "x" * 40 + ".txt")).write_text(f"v{i}\n", encoding="utf-8")
+    for extra_flags in ([], ["--verbose"]):
+        r_full = run_cmd([str(mnai_bin), "list", "r2_list_ok"] + extra_flags, cwd=ws_h)
+        assert r_full.returncode == 0, (extra_flags, r_full.stderr)
+        full_wire = r_full.stdout.rstrip(b"\r\n")
+        full_obj = json.loads(full_wire.decode("utf-8"))
+        assert full_obj["has_more"] is False and len(full_obj["entries"]) == 5, (extra_flags, full_obj)
+        L = len(full_wire)
+        assert L > 256, (extra_flags, L)
+        r_eq = run_cmd([str(mnai_bin), "list", "r2_list_ok", "--max-bytes", str(L)] + extra_flags, cwd=ws_h)
+        assert r_eq.returncode == 0, (extra_flags, r_eq.stderr)
+        eq_wire = r_eq.stdout.rstrip(b"\r\n")
+        eq_obj = json.loads(eq_wire.decode("utf-8"))
+        assert eq_obj["has_more"] is False and len(eq_obj["entries"]) == 5 and len(eq_wire) == L, (
+            extra_flags, L, len(eq_wire), eq_obj,
+        )
+        r_lt = run_cmd([str(mnai_bin), "list", "r2_list_ok", "--max-bytes", str(L - 1)] + extra_flags, cwd=ws_h)
+        assert r_lt.returncode == 0, (extra_flags, r_lt.stderr)
+        lt_wire = r_lt.stdout.rstrip(b"\r\n")
+        lt_obj = json.loads(lt_wire.decode("utf-8"))
+        assert lt_obj["has_more"] is True and len(lt_wire) <= L - 1, (extra_flags, L - 1, len(lt_wire), lt_obj)
+
+    r2_linc = ws_h / "r2_list_inc"
+    r2_linc.mkdir()
+    for i in range(2):
+        (r2_linc / (f"r2_inc_normal_file_{i}_" + "a" * 90 + ".txt")).write_text("ok\n", encoding="utf-8")
+    for i in range(3):
+        (r2_linc / f"r2_inc_sym_{i}.lnk").symlink_to(ws_h.parent / f"r2_outside_missing_{i}.txt")
+    for extra_flags in ([], ["--verbose"]):
+        r_inc = run_cmd([str(mnai_bin), "list", "r2_list_inc"] + extra_flags, cwd=ws_h)
+        assert r_inc.returncode == 0, (extra_flags, r_inc.stderr)
+        inc_wire = r_inc.stdout.rstrip(b"\r\n")
+        inc_obj = json.loads(inc_wire.decode("utf-8"))
+        assert inc_obj.get("unavailable_entries") == 3 and inc_obj.get("complete") is False, (extra_flags, inc_obj)
+        assert inc_obj.get("has_more") is False and len(inc_obj["entries"]) == 2, (extra_flags, inc_obj)
+        M = len(inc_wire)
+        assert M - 2 >= 256, (extra_flags, M)
+        for cap in (M - 1, M - 2):
+            r_cap = run_cmd([str(mnai_bin), "list", "r2_list_inc", "--max-bytes", str(cap)] + extra_flags, cwd=ws_h)
+            assert r_cap.returncode == 0, (extra_flags, cap, r_cap.stderr)
+            cap_wire = r_cap.stdout.rstrip(b"\r\n")
+            cap_obj = json.loads(cap_wire.decode("utf-8"))
+            assert not (len(cap_obj["entries"]) > 1 and len(cap_wire) > cap), (
+                extra_flags, cap, len(cap_wire), cap_obj,
+            )
+
+    # R2-P1-6: Prefix-free whole-row distinct
+    (ws_h / "r2_dist_pf.jsonl").write_text('{"a":"x=N:1"}\n{"a=S:5:x":1}\n', encoding="utf-8")
+    r_dpf = run_calc({"rows": "r2_dist_pf.jsonl", "steps": [{"distinct": True}]})
+    assert r_dpf.returncode == 0, r_dpf.stderr
+    dpf = json.loads(r_dpf.stdout.decode("utf-8"))
+    assert dpf["count"] == 2 and dpf["rows"] == [{"a": "x=N:1"}, {"a=S:5:x": 1}], dpf
+
+    # R2-P1-7: Empty JSON property name {"":1} in parse_json and JSONL
+    (ws_h / "r2_empty_key.jsonl").write_text('{"":1}\n', encoding="utf-8")
+    (ws_h / "r2_empty_key.txt").write_text('{"":1}\n', encoding="utf-8")
+    r_ek_j = run_calc({"rows": "r2_empty_key.jsonl", "steps": [{"limit": 10}]})
+    assert r_ek_j.returncode == 0, r_ek_j.stderr
+    ek_j = json.loads(r_ek_j.stdout.decode("utf-8"))
+    assert ek_j.get("status") == "ok" and ek_j.get("rows") == [{"": 1}], ek_j
+    r_ek_p = run_calc({"lines": "r2_empty_key.txt", "steps": [{"parse_json": "line"}]})
+    assert r_ek_p.returncode == 0, r_ek_p.stderr
+    ek_p = json.loads(r_ek_p.stdout.decode("utf-8"))
+    assert ek_p.get("status") == "ok" and len(ek_p.get("rows", [])) == 1 and ek_p["rows"][0].get("") == 1, ek_p
+
+    return "budget_abstain=ok utf8_sort_i384=ok caps_ansi=ok verbs_expr=ok batch_list_search_diag=ok r1_audit=ok r2_audit=ok"
 
 
 def main():
@@ -6275,6 +7381,8 @@ def main():
             ("22_v060_unicode_casefold_and_apple_fgetpath", check_22_v060_unicode_casefold_and_apple_fgetpath),
             ("23_v061_precision_recover_i128", check_23_v061_precision_recover_i128),
             ("24_v070_diag_loc_query_stats", check_24_v070_diag_loc_query_stats),
+            ("25_v080_calc_slim_compact_default", check_25_v080_calc_slim_compact_default),
+            ("26_v080_hardening", check_26_v080_hardening),
         ]
         for idx, (name, fn) in enumerate(cases, start=2):
             ws = root / f"w{idx:02d}"

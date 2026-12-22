@@ -6523,15 +6523,28 @@ def run_preflight(
             return 1
         print(f"  [PASS] mnai --version -> {(vproc.stdout or '').strip()}", flush=True)
         ver_txt = (vproc.stdout or "").strip()
-        is_v060_plus = ("0.6." in ver_txt) or ("0.7." in ver_txt) or ("1." in ver_txt)
-        surface_checks = (
-            (["--read-only"], 9 if is_v060_plus else 8),
-            (["--allow-stage"], 11 if is_v060_plus else 10),
-        )
-        if is_v060_plus:
-            surface_checks = surface_checks + (
+        ver_m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver_txt)
+        ver_t = tuple(int(x) for x in ver_m.groups()) if ver_m else (0, 0, 0)
+        if ver_t >= (0, 8, 0):
+            surface_checks = (
+                (["--read-only"], 1),
+                (["--allow-stage"], 2),
                 (["--read-only", "--compact-mcp"], 1),
                 (["--allow-stage", "--compact-mcp"], 2),
+                (["--read-only", "--full-mcp"], 10),
+                (["--allow-stage", "--full-mcp"], 12),
+            )
+        elif ver_t >= (0, 6, 0):
+            surface_checks = (
+                (["--read-only"], 9),
+                (["--allow-stage"], 11),
+                (["--read-only", "--compact-mcp"], 1),
+                (["--allow-stage", "--compact-mcp"], 2),
+            )
+        else:
+            surface_checks = (
+                (["--read-only"], 8),
+                (["--allow-stage"], 10),
             )
         for mode_flags, expected_tools in surface_checks:
             mode_label = " ".join(mode_flags)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Reproducible Tier 1 Deterministic Benchmark Suite (B1-B11) for mnai.
+Reproducible Tier 1 Deterministic Benchmark Suite (B1-B12) for mnai.
 
 Standard library only. Zero network calls. Runs entirely inside a disposable
 temporary directory and writes structured JSON metrics with binary provenance.
@@ -277,8 +277,9 @@ def bench_b2(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
         {"path": "codes.dsv", "format": "dsv", "delimiter": ";", "has_header": False, "headers": ["code", "grp", "val"], "filters": [{"field": "grp", "op": "eq", "value": "grp2"}], "count_only": True},
     ]
 
+    full_flag = ["--full-mcp"] if parse_mnai_semver(mnai) >= (0, 8, 0) else []
     proc = subprocess.Popen(
-        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only"],
+        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only", *full_flag],
         cwd=str(ws),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -1109,19 +1110,23 @@ def bench_b8(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
         )
     (ws / "redos.txt").write_text(("a" * 5000) + "\n", encoding="utf-8")
 
+    ver_b8 = parse_mnai_semver(mnai)
+    regex_cmd = [str(mnai), "search", "--regex", r"dispatch_[0-9]{2}\(", "--glob", "**/*.{c,h}", "--group-matches"]
+    if ver_b8 >= (0, 8, 0):
+        regex_cmd += ["--max-bytes", "16384"]
     regex_st, regex_out, _ = timed_run(
-        [str(mnai), "search", "--regex", r"dispatch_[0-9]{2}\(", "--glob", "**/*.{c,h}", "--group-matches"],
+        regex_cmd,
         ws, iters, warmup,
     )
     regex_obj = json.loads(regex_out.decode("utf-8"))
-    assert regex_obj["total_matches"] == 80 and regex_obj["scan_complete"] is True
+    assert regex_obj["total_matches"] == 80 and regex_obj.get("scan_complete", regex_obj.get("complete")) is True
 
     redos_st, redos_out, _ = timed_run(
         [str(mnai), "search", "--regex", "(a+)+b", "redos.txt"],
         ws, min(iters, 30), warmup,
     )
     redos_obj = json.loads(redos_out.decode("utf-8"))
-    assert redos_obj["total_matches"] == 0 and redos_obj["scan_complete"] is True
+    assert redos_obj["total_matches"] == 0 and redos_obj.get("scan_complete", redos_obj.get("complete")) is True
 
     list_sum_st, list_sum_out, _ = timed_run([str(mnai), "list", "--summary-only"], ws, iters, warmup)
     list_sum_obj = json.loads(list_sum_out.decode("utf-8"))
@@ -1236,12 +1241,13 @@ def bench_b8(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
     assert json.loads(hk_cl_a_out.decode("utf-8")) == {}
     assert json.loads(hk_cl_d_out.decode("utf-8"))["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert json.loads(hk_cl_bd_out.decode("utf-8"))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    expected_rr_tool = "workspace_batch" if ver_b8 >= (0, 8, 0) else "workspace_read"
     cl_rr_obj = json.loads(hk_cl_rr_out.decode("utf-8"))["hookSpecificOutput"]
-    assert cl_rr_obj["permissionDecision"] == "deny" and "workspace_read" in cl_rr_obj.get("permissionDecisionReason", "")
+    assert cl_rr_obj["permissionDecision"] == "deny" and expected_rr_tool in cl_rr_obj.get("permissionDecisionReason", "")
     assert json.loads(hk_agy_d_out.decode("utf-8"))["decision"] == "deny"
     assert json.loads(hk_agy_bd_out.decode("utf-8"))["decision"] == "deny"
     agy_rr_obj = json.loads(hk_agy_rr_out.decode("utf-8"))
-    assert agy_rr_obj["decision"] == "deny" and "workspace_read" in agy_rr_obj.get("reason", "")
+    assert agy_rr_obj["decision"] == "deny" and expected_rr_tool in agy_rr_obj.get("reason", "")
 
     return {
         "mcp_schema_budget": {
@@ -1338,9 +1344,11 @@ def bench_b9(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
 
     # 1. MCP Schema budgets across all 4 surfaces (default 11/9 vs compact 2/1)
     surfaces = {}
+    ver_b9 = parse_mnai_semver(mnai)
+    full_flag_b9 = ["--full-mcp"] if ver_b9 >= (0, 8, 0) else []
     for label, flags in (
-        ("default_11", ["--allow-stage"]),
-        ("readonly_9", ["--read-only"]),
+        ("default_11", ["--allow-stage", *full_flag_b9]),
+        ("readonly_9", ["--read-only", *full_flag_b9]),
         ("compact_2", ["--allow-stage", "--compact-mcp"]),
         ("compact_ro_1", ["--read-only", "--compact-mcp"]),
     ):
@@ -1366,16 +1374,19 @@ def bench_b9(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
             if proc.stdin:
                 proc.stdin.close()
             proc.wait(timeout=10)
-    assert surfaces["default_11"]["tool_count"] == 11 and surfaces["readonly_9"]["tool_count"] == 9
+    exp_full_rw = 12 if ver_b9 >= (0, 8, 0) else 11
+    exp_full_ro = 10 if ver_b9 >= (0, 8, 0) else 9
+    exp_full_comb = 8500 if ver_b9 >= (0, 8, 0) else 7000
+    assert surfaces["default_11"]["tool_count"] == exp_full_rw and surfaces["readonly_9"]["tool_count"] == exp_full_ro
     assert surfaces["compact_2"]["tool_count"] == 2 and surfaces["compact_ro_1"]["tool_count"] == 1
-    assert surfaces["default_11"]["combined_bytes"] <= 7000
+    assert surfaces["default_11"]["combined_bytes"] <= exp_full_comb
     assert surfaces["compact_ro_1"]["combined_bytes"] < surfaces["readonly_9"]["combined_bytes"]
 
     # 2. S3-style 3-op batch ([diagnostics, sanitizer, diff]) vs 3 sequential MCP calls,
     #    plus S1-style 4-op $ref pipeline ([list, search, read(reads_from), guard_scan(paths_from)])
     n_run = min(iters, 30)
     proc = subprocess.Popen(
-        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only"],
+        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only", *full_flag_b9],
         cwd=str(ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     try:
@@ -1781,8 +1792,9 @@ def bench_b10(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
     mcp_ws.mkdir(parents=True, exist_ok=True)
     surfaces = {}
     diag_desc = ""
+    full_flag_b10 = ["--full-mcp"] if ver >= (0, 8, 0) else []
     for label, flags in (
-        ("default_11", ["--allow-stage"]),
+        ("default_11", ["--allow-stage", *full_flag_b10]),
         ("compact_2", ["--allow-stage", "--compact-mcp"]),
         ("compact_ro_1", ["--read-only", "--compact-mcp"]),
     ):
@@ -1811,13 +1823,16 @@ def bench_b10(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
                 proc.stdin.close()
             proc.wait(timeout=10)
 
-    default_11_cap = 6600 if ver >= (0, 7, 0) else 6500
-    assert surfaces["default_11"]["tool_count"] == 11
+    default_11_cap = 8200 if ver >= (0, 8, 0) else (6600 if ver >= (0, 7, 0) else 6500)
+    assert surfaces["default_11"]["tool_count"] == (12 if ver >= (0, 8, 0) else 11)
     assert surfaces["default_11"]["tools_list_envelope_bytes"] <= default_11_cap, surfaces["default_11"]
-    assert surfaces["default_11"]["combined_bytes"] <= 7000, surfaces["default_11"]
+    assert surfaces["default_11"]["combined_bytes"] <= (8500 if ver >= (0, 8, 0) else 7000), surfaces["default_11"]
     assert surfaces["compact_2"]["combined_bytes"] <= 3000, surfaces["compact_2"]
     assert surfaces["compact_ro_1"]["combined_bytes"] <= 2200, surfaces["compact_ro_1"]
-    assert "by_code,by_file,groups" in diag_desc, diag_desc
+    if ver >= (0, 8, 0):
+        assert "groups(" in diag_desc, diag_desc
+    else:
+        assert "by_code,by_file,groups" in diag_desc, diag_desc
 
     return {
         "precision_boundary_scorecard": {
@@ -1903,8 +1918,10 @@ def bench_b11(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
     q_jsonl_bytes = ("\n".join(q_lines) + "\n").encode("utf-8")
     (ws / "metrics_v3.jsonl").write_bytes(q_jsonl_bytes)
 
+    ver_b11 = parse_mnai_semver(mnai)
+    full_flag_b11 = ["--full-mcp"] if ver_b11 >= (0, 8, 0) else []
     proc = subprocess.Popen(
-        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only"],
+        [str(mnai), "mcp-serve", "--workspace", str(ws), "--read-only", *full_flag_b11],
         cwd=str(ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     try:
@@ -2020,7 +2037,7 @@ def bench_b11(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
     agg_object_advertised = False
     diag_v3_schema_advertised = False
     for label, flags in (
-        ("default_11", ["--allow-stage"]),
+        ("default_11", ["--allow-stage", *full_flag_b11]),
         ("compact_2", ["--allow-stage", "--compact-mcp"]),
         ("compact_ro_1", ["--read-only", "--compact-mcp"]),
     ):
@@ -2065,11 +2082,13 @@ def bench_b11(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
                 proc_m.stdin.close()
             proc_m.wait(timeout=10)
 
-    assert surfaces["default_11"]["tool_count"] == 11
-    assert surfaces["default_11"]["tools_list_envelope_id1_bytes"] <= 6600, surfaces["default_11"]
-    assert surfaces["default_11"]["tools_list_envelope_id61_bytes"] <= 6600, surfaces["default_11"]
-    assert surfaces["default_11"]["combined_id1_bytes"] <= 7000, surfaces["default_11"]
-    assert surfaces["default_11"]["combined_id61_bytes"] <= 7000, surfaces["default_11"]
+    assert surfaces["default_11"]["tool_count"] == (12 if ver_b11 >= (0, 8, 0) else 11)
+    full_cap_b11 = 8200 if ver_b11 >= (0, 8, 0) else 6600
+    full_comb_b11 = 8500 if ver_b11 >= (0, 8, 0) else 7000
+    assert surfaces["default_11"]["tools_list_envelope_id1_bytes"] <= full_cap_b11, surfaces["default_11"]
+    assert surfaces["default_11"]["tools_list_envelope_id61_bytes"] <= full_cap_b11, surfaces["default_11"]
+    assert surfaces["default_11"]["combined_id1_bytes"] <= full_comb_b11, surfaces["default_11"]
+    assert surfaces["default_11"]["combined_id61_bytes"] <= full_comb_b11, surfaces["default_11"]
     assert surfaces["compact_2"]["combined_id1_bytes"] <= 3000, surfaces["compact_2"]
     assert surfaces["compact_2"]["combined_id61_bytes"] <= 3000, surfaces["compact_2"]
     assert surfaces["compact_ro_1"]["combined_id1_bytes"] <= 2200, surfaces["compact_ro_1"]
@@ -2099,8 +2118,8 @@ def bench_b11(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
         },
         "mcp_schema_budget_v070": {
             "caps": {
-                "default_11_max_bytes": 6600,
-                "combined_max_bytes": 7000,
+                "default_11_max_bytes": full_cap_b11,
+                "combined_max_bytes": full_comb_b11,
                 "compact_2_max_bytes": 3000,
                 "compact_ro_1_max_bytes": 2200,
             },
@@ -2111,8 +2130,294 @@ def bench_b11(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
     }
 
 
+def bench_b12(mnai: Path, base_ws: Path, iters: int, warmup: int) -> dict:
+    """B12: v0.8.0 calc (PikeVM captures, 100k-row high-card JSONL, exact R-7 stats, ReDoS step-cap), output-diet ratios, and default compact MCP wire budgets."""
+    ver = parse_mnai_semver(mnai)
+    if ver < (0, 8, 0):
+        return {
+            "skipped": True,
+            "reason": f"requires mnai >= 0.8.0 (detected {ver[0]}.{ver[1]}.{ver[2]})",
+        }
+
+    n_run = min(iters, 30)
+    ws = base_ws / "b12_v080"
+    ws.mkdir(parents=True, exist_ok=True)
+
+    # 1. PikeVM capture extraction + exact group-by aggregation + exact R-7 stats (median/p95/p99)
+    svcs = ("auth", "billing", "edge", "search")
+    log_lines = [
+        f"2026-12-22T12:{(lat // 60):02d}:{(lat % 60):02d}Z level={'WARN' if lat > 90 else 'INFO'} svc={svc} lat_ms={lat} status={500 if lat == 100 else 200}"
+        for lat in range(1, 101)
+        for svc in svcs
+    ]
+    log_bytes = ("\n".join(log_lines) + "\n").encode("utf-8")
+    (ws / "app.log").write_bytes(log_bytes)
+
+    calc_grp_spec = json.dumps({
+        "lines": "app.log",
+        "steps": [
+            {"extract": r"level=(?P<lvl>[A-Z]+) svc=(?P<svc>[a-z]+) lat_ms=(?P<lat>[0-9]+) status=(?P<code_num>[0-9]+)"},
+            {"derive": {"lat_i": "int(lat)"}},
+            {"group": "svc", "aggs": [
+                "count",
+                "sum(lat_i) as sum_lat",
+                "median(lat_i) as med_lat",
+                "p95(lat_i) as p95_lat",
+                "p99(lat_i) as p99_lat",
+            ]},
+            {"sort": "svc"},
+        ],
+    }, separators=(",", ":"))
+    grp_st, grp_out, _ = timed_run([str(mnai), "calc", "--json", calc_grp_spec], ws, n_run, warmup)
+    grp_obj = json.loads(grp_out.decode("utf-8"))
+    grp_rows = grp_obj["rows"]
+    assert [r["svc"] for r in grp_rows] == ["auth", "billing", "edge", "search"], grp_rows
+    for r in grp_rows:
+        assert r["count"] == 100 and r["sum_lat"] == 5050, r
+        assert abs(r["med_lat"] - 50.5) < 1e-9, r
+        assert abs(r["p95_lat"] - 95.05) < 1e-9, r
+        assert abs(r["p99_lat"] - 99.01) < 1e-9, r
+
+    calc_stats_spec = json.dumps({
+        "lines": "app.log",
+        "steps": [
+            {"extract": r"svc=(?P<svc>[a-z]+) lat_ms=(?P<lat>[0-9]+)"},
+            {"where": "svc == 'auth'"},
+            {"derive": {"lat_i": "int(lat)"}},
+            {"stats": "lat_i"},
+        ],
+    }, separators=(",", ":"))
+    stats_st, stats_out, _ = timed_run([str(mnai), "calc", "--json", calc_stats_spec], ws, n_run, warmup)
+    st_obj = json.loads(stats_out.decode("utf-8"))
+    assert st_obj["count"] == 100 and st_obj["sum"] == 5050 and st_obj["min"] == 1 and st_obj["max"] == 100, st_obj
+    assert abs(st_obj["avg"] - 50.5) < 1e-9, st_obj
+    assert abs(st_obj["median"] - 50.5) < 1e-9, st_obj
+    assert abs(st_obj["p95"] - 95.05) < 1e-9, st_obj
+    assert abs(st_obj["p99"] - 99.01) < 1e-9, st_obj
+
+    # 2. High-cardinality grouping / 100k-row JSONL reduction throughput + ReDoS capture step-cap timing
+    jsonl_100k_path = ws / "rows_100k.jsonl"
+    with jsonl_100k_path.open("w", encoding="utf-8") as f:
+        for i in range(100000):
+            f.write(f'{{"k":"k{i % 2000:04d}","v":{(i // 2000) + 1}}}\n')
+    jsonl_100k_bytes = jsonl_100k_path.stat().st_size
+
+    hc_spec = json.dumps({
+        "lines": "rows_100k.jsonl",
+        "steps": [
+            {"parse_json": True},
+            {"group": "k", "aggs": ["count", "sum(v) as sv"]},
+            {"sort": "k"},
+            {"limit": 5},
+        ],
+    }, separators=(",", ":"))
+    hc_iters = min(iters, 10)
+    hc_st, hc_out, _ = timed_run([str(mnai), "calc", "--json", hc_spec], ws, hc_iters, min(warmup, 2))
+    hc_obj = json.loads(hc_out.decode("utf-8"))
+    assert len(hc_obj["rows"]) == 5, hc_obj
+    for idx, r in enumerate(hc_obj["rows"]):
+        assert r["k"] == f"k{idx:04d}" and r["count"] == 50 and r["sv"] == 1275, r
+    hc_rows_per_sec = round(100000.0 / max(hc_st["p50_ms"] / 1000.0, 1e-6), 1)
+    hc_mib_per_sec = round((jsonl_100k_bytes / (1024.0 * 1024.0)) / max(hc_st["p50_ms"] / 1000.0, 1e-6), 2)
+
+    redos_path = ws / "redos_cap.txt"
+    redos_line = ("a" * 250) + "c\n"
+    redos_path.write_text(redos_line * 5000, encoding="utf-8")
+    redos_spec = json.dumps({
+        "lines": "redos_cap.txt",
+        "steps": [
+            {"extract": "(?P<a1>a+)(?P<a2>a+)(?P<a3>a+)(?P<a4>a+)(?P<a5>a+)(?P<a6>a+)b"},
+            {"count": True},
+        ],
+    }, separators=(",", ":"))
+    rd_st, rd_out, rd_err = timed_run(
+        [str(mnai), "calc", "--json", redos_spec], ws, min(iters, 10), min(warmup, 2), expected_rc=0
+    )
+    rd_obj = json.loads(rd_out.decode("utf-8"))
+    assert rd_obj.get("status") == "abstain", (rd_obj, rd_err)
+    assert rd_obj.get("reason") == "calc regex step budget exceeded", (rd_obj, rd_err)
+    assert rd_st["max_ms"] < 5000.0, (rd_obj, rd_st)
+    rd_abstained = True
+
+    # 3. v0.8.0 output-diet byte ratio (default compact diagnostics / query / list vs verbose/legacy)
+    diet_diag_lines = []
+    for i in range(180):
+        diet_diag_lines.append(
+            f"src/m{i % 12:02d}.c:{10 + (i % 9)}:5: warning: implicit conversion detail #{i % 7} [-Wconv-{i % 6}]"
+        )
+    diet_diag_lines.append("src/m00.c:1:10: fatal error: 'missing_hdr.h' file not found")
+    diet_diag_lines.append("src/m01.c:2:10: fatal error: 'missing_cfg.h' file not found")
+    diet_diag_lines.append("src/m02.c:14:7: error: incompatible pointer type [-Werror=type]")
+    diet_diag_lines.append("src/m03.c:28:7: error: undeclared identifier 'foo' [-Wundeclared]")
+    diet_diag_lines.append("ld: undefined symbol: _missing_hook")
+    diet_diag_lines.append("ld: cannot find -lfoo")
+    diet_diag_lines.append("LINK : fatal error LNK1120: 1 unresolved externals")
+    (ws / "diet_build.log").write_text("\n".join(diet_diag_lines) + "\n", encoding="utf-8")
+
+    d_def_st, d_def_out, _ = timed_run([str(mnai), "diagnostics", "diet_build.log"], ws, n_run, warmup)
+    d_verb_st, d_verb_out, _ = timed_run(
+        [str(mnai), "diagnostics", "diet_build.log", "--include-breakdowns", "--max-bytes", "65536"], ws, n_run, warmup
+    )
+    d_sum_st, d_sum_out, _ = timed_run([str(mnai), "diagnostics", "diet_build.log", "--summary-only"], ws, n_run, warmup)
+    d_sumbd_st, d_sumbd_out, _ = timed_run(
+        [str(mnai), "diagnostics", "diet_build.log", "--summary-only", "--include-breakdowns"], ws, n_run, warmup
+    )
+    d_sum_obj = json.loads(d_sum_out.decode("utf-8"))
+    d_verb_obj = json.loads(d_verb_out.decode("utf-8"))
+    assert len(d_def_out.strip()) <= 3584 and len(d_def_out) < len(d_verb_out), (len(d_def_out), len(d_verb_out))
+    assert len(d_sum_out) < len(d_sumbd_out), (len(d_sum_out), len(d_sumbd_out))
+    assert (
+        d_sum_obj["error_count"] == 7
+        and d_sum_obj["fatal_error_count"] == 3
+        and d_sum_obj["non_fatal_error_count"] == 4
+        and d_sum_obj["warning_count"] == 180
+    ), d_sum_obj
+    linker_groups = {
+        (g["severity"], g["code"], g["message"]): g["count"]
+        for g in d_verb_obj["groups"]
+        if "(build)" in g.get("sample_locations", [])
+    }
+    assert linker_groups == {
+        ("error", "(none)", "undefined symbol: _missing_hook"): 1,
+        ("error", "(none)", "cannot find -lfoo"): 1,
+        ("fatal_error", "LNK1120", "1 unresolved externals"): 1,
+    }, (linker_groups, d_verb_obj["groups"])
+
+    diet_csv = ws / "diet_orders.csv"
+    with diet_csv.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["region", "sku", "amount", "note"])
+        for i in range(300):
+            w.writerow([f"r{i % 6}", f"SKU-{i:04d}", (i % 50) * 10 + 5, f"order record payload entry number {i:04d}"])
+    q_def_st, q_def_out, _ = timed_run(
+        [str(mnai), "query", "diet_orders.csv", "--group-by", "region", "--agg", "sum(amount)"], ws, n_run, warmup
+    )
+    q_verb_st, q_verb_out, _ = timed_run(
+        [str(mnai), "query", "diet_orders.csv", "--group-by", "region", "--agg", "sum(amount)", "--include-rows", "--include-meta", "--max-bytes", "65536"],
+        ws, n_run, warmup,
+    )
+    q_def_obj = json.loads(q_def_out.decode("utf-8"))
+    assert "rows" not in q_def_obj and "sha256" not in q_def_obj and len(q_def_out) < len(q_verb_out)
+
+    diet_src = ws / "diet_src"
+    diet_src.mkdir(exist_ok=True)
+    for i in range(95):
+        (diet_src / f"f_{i:03d}.c").write_text(f"int f_{i:03d}(void) {{ return {i}; }}\n", encoding="utf-8")
+    l_def_st, l_def_out, _ = timed_run([str(mnai), "list", "diet_src"], ws, n_run, warmup)
+    l_verb_st, l_verb_out, _ = timed_run([str(mnai), "list", "diet_src", "--verbose", "--max-bytes", "65536"], ws, n_run, warmup)
+    l_def_obj = json.loads(l_def_out.decode("utf-8"))
+    assert len(l_def_out.strip()) <= 3584 and l_def_obj["has_more"] is True and l_def_obj.get("next_cursor")
+    assert len(l_def_out) < len(l_verb_out), (len(l_def_out), len(l_verb_out))
+    p_l2 = subprocess.run([str(mnai), "list", "diet_src", "--cursor", l_def_obj["next_cursor"]], cwd=str(ws), capture_output=True, check=True)
+    l2_obj = json.loads(p_l2.stdout.decode("utf-8"))
+    assert l_def_obj["count"] + l2_obj["count"] == 95 and l2_obj["complete"] is True
+
+    # 4. Default no-flag compact MCP wire bytes (RO <= 2200 B, RW <= 3000 B, --full-mcp RW <= 8500 B)
+    id_61 = "x" * 61
+    mcp_surfaces = {}
+    for label, flags in (
+        ("default_ro_1", ["--read-only"]),
+        ("default_rw_2", ["--allow-stage"]),
+        ("full_mcp_rw_12", ["--allow-stage", "--full-mcp"]),
+    ):
+        proc = subprocess.Popen(
+            [str(mnai), "mcp-serve", "--workspace", str(ws), *flags],
+            cwd=str(ws), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            r_init, _ = mcp_send_recv(proc, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+            r_l1, _, raw_l1 = mcp_send_recv_raw(proc, {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            r_l61, _, raw_l61 = mcp_send_recv_raw(proc, {"jsonrpc": "2.0", "id": id_61, "method": "tools/list", "params": {}})
+            tools = r_l1["result"]["tools"]
+            assert r_l61["id"] == id_61
+            instr_bytes = len(r_init["result"].get("instructions", "").encode("utf-8"))
+            mcp_surfaces[label] = {
+                "tool_count": len(tools),
+                "tool_names": [t["name"] for t in tools],
+                "tools_list_id1_bytes": len(raw_l1),
+                "tools_list_id61_bytes": len(raw_l61),
+                "instructions_bytes": instr_bytes,
+                "combined_id1_bytes": len(raw_l1) + instr_bytes,
+                "combined_id61_bytes": len(raw_l61) + instr_bytes,
+            }
+        finally:
+            if proc.stdin:
+                proc.stdin.close()
+            proc.wait(timeout=10)
+
+    assert mcp_surfaces["default_ro_1"]["tool_names"] == ["workspace_batch"]
+    assert mcp_surfaces["default_rw_2"]["tool_names"] == ["workspace_batch", "workspace_stage_edit"]
+    assert mcp_surfaces["full_mcp_rw_12"]["tool_count"] == 12 and "workspace_calc" in mcp_surfaces["full_mcp_rw_12"]["tool_names"]
+    assert mcp_surfaces["default_ro_1"]["combined_id1_bytes"] <= 2200 and mcp_surfaces["default_ro_1"]["combined_id61_bytes"] <= 2200, mcp_surfaces["default_ro_1"]
+    assert mcp_surfaces["default_rw_2"]["combined_id1_bytes"] <= 3000 and mcp_surfaces["default_rw_2"]["combined_id61_bytes"] <= 3000, mcp_surfaces["default_rw_2"]
+    assert mcp_surfaces["full_mcp_rw_12"]["combined_id1_bytes"] <= 8500 and mcp_surfaces["full_mcp_rw_12"]["combined_id61_bytes"] <= 8500, mcp_surfaces["full_mcp_rw_12"]
+
+    return {
+        "calc_pikevm_group_and_r7_stats": {
+            "raw_log_bytes": len(log_bytes),
+            "group_output_bytes": len(grp_out),
+            "stats_output_bytes": len(stats_out),
+            "exact_answers_verified": True,
+            "extract_group_timing": grp_st,
+            "extract_r7_stats_timing": stats_st,
+        },
+        "calc_100k_high_card_jsonl": {
+            "rows": 100000,
+            "distinct_keys": 2000,
+            "raw_bytes": jsonl_100k_bytes,
+            "output_bytes": len(hc_out),
+            "byte_reduction_pct": reduction_pct(jsonl_100k_bytes, len(hc_out)),
+            "p50_rows_per_sec": hc_rows_per_sec,
+            "p50_mib_per_sec": hc_mib_per_sec,
+            "timing": hc_st,
+        },
+        "calc_redos_capture_step_cap": {
+            "abstained_cleanly": rd_abstained,
+            "timing": rd_st,
+        },
+        "v080_output_diet_ratios": {
+            "diagnostics_default_vs_verbose": {
+                "compact_bytes": len(d_def_out),
+                "verbose_bytes": len(d_verb_out),
+                "byte_reduction_pct": reduction_pct(len(d_verb_out), len(d_def_out)),
+                "compact_timing": d_def_st,
+                "verbose_timing": d_verb_st,
+            },
+            "diagnostics_summary_vs_breakdowns": {
+                "compact_bytes": len(d_sum_out),
+                "verbose_bytes": len(d_sumbd_out),
+                "byte_reduction_pct": reduction_pct(len(d_sumbd_out), len(d_sum_out)),
+                "compact_timing": d_sum_st,
+                "verbose_timing": d_sumbd_st,
+            },
+            "query_group_default_vs_verbose": {
+                "compact_bytes": len(q_def_out),
+                "verbose_bytes": len(q_verb_out),
+                "byte_reduction_pct": reduction_pct(len(q_verb_out), len(q_def_out)),
+                "compact_timing": q_def_st,
+                "verbose_timing": q_verb_st,
+            },
+            "list_default_vs_verbose": {
+                "compact_bytes": len(l_def_out),
+                "verbose_bytes": len(l_verb_out),
+                "byte_reduction_pct": reduction_pct(len(l_verb_out), len(l_def_out)),
+                "compact_timing": l_def_st,
+                "verbose_timing": l_verb_st,
+            },
+        },
+        "default_compact_mcp_wire_bytes": {
+            "caps": {
+                "default_ro_1_max_bytes": 2200,
+                "default_rw_2_max_bytes": 3000,
+                "full_mcp_rw_12_max_bytes": 8500,
+            },
+            "surfaces": mcp_surfaces,
+        },
+    }
+
+
 def main():
-    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B11)")
+    ap = argparse.ArgumentParser(description="mnai Tier 1 deterministic benchmark suite (B1-B12)")
     ap.add_argument("--bin", required=True, help="Path to compiled mnai binary")
     ap.add_argument("--iterations", type=int, default=50, help="Timed iterations per group (default: 50)")
     ap.add_argument("--warmup", type=int, default=3, help="Warmup iterations (default: 3)")
@@ -2160,6 +2465,7 @@ def main():
             ("B9_v060_batch_pipeline", lambda: bench_b9(mnai, ws, args.iterations, args.warmup)),
             ("B10_v061_precision_recover_i128", lambda: bench_b10(mnai, ws, args.iterations, args.warmup)),
             ("B11_v070_diag_v3_percentiles_having", lambda: bench_b11(mnai, ws, args.iterations, args.warmup)),
+            ("B12_v080_calc_diet_compact_mcp", lambda: bench_b12(mnai, ws, args.iterations, args.warmup)),
         ]
         wanted = None if args.groups.strip().lower() == "all" else {g.strip() for g in args.groups.split(",") if g.strip()}
         for gid, fn in all_groups:

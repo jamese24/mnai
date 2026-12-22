@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #ifdef _WIN32
+#if defined(__MINGW32__) && !defined(__USE_MINGW_ANSI_STDIO)
+#define __USE_MINGW_ANSI_STDIO 1
+#endif
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS 1
 #endif
@@ -234,14 +237,14 @@ static void mnai_sha_final_hex(mnai_sha_ctx_t *ctx, char out_hex[65]) {
 
 bool mnai_eval_tool_gate(bool a, bool b, bool c, bool d, bool e, bool f) { return a && b && c && d && e && f; }
 bool mnai_is_allowed_mcp_tool(const char *s) {
-    static const char *const allow[12] = {
+    static const char *const allow[13] = {
         "workspace_read", "workspace_search", "workspace_list", "workspace_query",
-        "workspace_diff", "workspace_guard_scan", "workspace_diagnostics",
+        "workspace_calc", "workspace_diff", "workspace_guard_scan", "workspace_diagnostics",
         "workspace_sanitizer", "workspace_batch", "workspace_stage_edit",
         "workspace_checkpoint", "session_checkpoint"
     };
     if (s == NULL) { return false; }
-    for (size_t i = 0U; i < 12U; ++i) { if (strcmp(s, allow[i]) == 0) { return true; } }
+    for (size_t i = 0U; i < 13U; ++i) { if (strcmp(s, allow[i]) == 0) { return true; } }
     return false;
 }
 bool mnai_is_allowed_compact_mcp_tool(const char *s, bool read_only) {
@@ -3237,6 +3240,8 @@ typedef struct {
     bool group_matches;
     unsigned int ctx_lines;
     const char *id;
+    size_t max_bytes;
+    bool verbose;
 } mnai_search_req_t;
 
 static bool mnai_glob_match_raw(const char *pat, const char *str) {
@@ -3401,7 +3406,8 @@ enum {
     MNAI_NFA_NWB = 8,
     MNAI_NFA_NOT_WPREV = 9,
     MNAI_NFA_NOT_WNEXT = 10,
-    MNAI_NFA_MATCH = 11
+    MNAI_NFA_MATCH = 11,
+    MNAI_NFA_SAVE = 12
 };
 typedef struct {
     unsigned char op;
@@ -3419,6 +3425,8 @@ typedef struct {
     int16_t n_st;
     int16_t start;
     bool ic;
+    uint8_t n_caps;
+    char cap_names[MNAI_MAX_REGEX_CAPTURES][32];
 } mnai_nfa_t;
 typedef struct { int16_t start; int16_t end; } mnai_nfrag_t;
 typedef struct {
@@ -3428,6 +3436,9 @@ typedef struct {
     bool ic;
     bool err;
     int depth;
+    bool capture_mode;
+    bool replay_caps;
+    uint8_t replay_cap_cursor;
     mnai_nfa_t *nfa;
 } mnai_nparse_t;
 
@@ -3488,7 +3499,16 @@ static bool mnai_nfa_read_class_elem(mnai_nparse_t *p, uint32_t *out_cp, char *o
             *out_sh = e;
             return true;
         }
-        *out_cp = (e == 't') ? (uint32_t)'\t' : (e == 'n') ? (uint32_t)'\n' : (e == 'r') ? (uint32_t)'\r' : (uint32_t)nx;
+        if (e == 't') { *out_cp = (uint32_t)'\t'; return true; }
+        if (e == 'n') { *out_cp = (uint32_t)'\n'; return true; }
+        if (e == 'r') { *out_cp = (uint32_t)'\r'; return true; }
+        if ((nx >= (unsigned char)'A' && nx <= (unsigned char)'Z') ||
+            (nx >= (unsigned char)'a' && nx <= (unsigned char)'z') ||
+            (nx >= (unsigned char)'0' && nx <= (unsigned char)'9')) {
+            p->err = true;
+            return false;
+        }
+        *out_cp = (uint32_t)nx;
         return true;
     }
     if ((unsigned char)p->pat[p->pos] >= 0x80U) {
@@ -3596,11 +3616,63 @@ static mnai_nfrag_t mnai_nfa_parse_atom(mnai_nparse_t *p) {
     if (c == '(') {
         if (p->depth >= 24) { p->err = true; return bad; }
         ++p->pos; ++p->depth;
-        if (p->pos + 1U < p->len && p->pat[p->pos] == '?' && p->pat[p->pos + 1U] == ':') { p->pos += 2U; }
+        uint8_t cap_idx = 0U;
+        if (p->pos < p->len && p->pat[p->pos] == '?') {
+            if (p->pos + 1U < p->len && p->pat[p->pos + 1U] == ':') {
+                p->pos += 2U;
+            } else if (p->capture_mode &&
+                       ((p->pos + 2U < p->len && p->pat[p->pos + 1U] == 'P' && p->pat[p->pos + 2U] == '<') ||
+                        (p->pos + 1U < p->len && p->pat[p->pos + 1U] == '<'))) {
+                p->pos += (p->pat[p->pos + 1U] == 'P') ? 3U : 2U;
+                size_t ns = p->pos;
+                while (p->pos < p->len && p->pat[p->pos] != '>') { ++p->pos; }
+                size_t nl = p->pos - ns;
+                if (p->pos >= p->len || p->pat[p->pos] != '>' || nl == 0U || nl >= 32U ||
+                    !(mnai_is_alpha_ch(p->pat[ns]) || p->pat[ns] == '_')) {
+                    p->err = true; --p->depth; return bad;
+                }
+                for (size_t k = 1U; k < nl; ++k) {
+                    if (!mnai_is_word_ch(p->pat[ns + k])) { p->err = true; --p->depth; return bad; }
+                }
+                ++p->pos; /* skip '>' */
+                if (p->replay_caps) {
+                    cap_idx = ++p->replay_cap_cursor;
+                } else {
+                    if (p->nfa->n_caps >= MNAI_MAX_REGEX_CAPTURES) { p->err = true; --p->depth; return bad; }
+                    for (uint8_t k = 0U; k < p->nfa->n_caps; ++k) {
+                        if (strlen(p->nfa->cap_names[k]) == nl && memcmp(p->nfa->cap_names[k], p->pat + ns, nl) == 0) {
+                            p->err = true; --p->depth; return bad;
+                        }
+                    }
+                    cap_idx = ++p->nfa->n_caps;
+                    memcpy(p->nfa->cap_names[cap_idx - 1U], p->pat + ns, nl);
+                    p->nfa->cap_names[cap_idx - 1U][nl] = '\0';
+                }
+            } else {
+                p->err = true; --p->depth; return bad;
+            }
+        } else if (p->capture_mode) {
+            if (p->replay_caps) {
+                cap_idx = ++p->replay_cap_cursor;
+            } else if (p->nfa->n_caps < MNAI_MAX_REGEX_CAPTURES) {
+                cap_idx = ++p->nfa->n_caps;
+                p->nfa->cap_names[cap_idx - 1U][0] = '\0';
+            } else {
+                p->err = true; --p->depth; return bad;
+            }
+        }
         mnai_nfrag_t sub = mnai_nfa_parse_alt(p);
         --p->depth;
         if (p->err || p->pos >= p->len || p->pat[p->pos] != ')') { p->err = true; return bad; }
         ++p->pos;
+        if (cap_idx > 0U) {
+            int16_t s_open = mnai_nfa_add(p, MNAI_NFA_SAVE, (unsigned char)(cap_idx * 2U), sub.start, -1);
+            int16_t s_close = mnai_nfa_add(p, MNAI_NFA_SAVE, (unsigned char)(cap_idx * 2U + 1U), -1, -1);
+            if (p->err) { return bad; }
+            p->nfa->st[sub.end].out1 = s_close;
+            mnai_nfrag_t r = {s_open, s_close};
+            return r;
+        }
         return sub;
     }
     if (c == '[') { return mnai_nfa_parse_class(p); }
@@ -3626,7 +3698,20 @@ static mnai_nfrag_t mnai_nfa_parse_atom(mnai_nparse_t *p) {
             if (e == 'D' || e == 'W' || e == 'S') { p->nfa->st[id].u8_neg = 1U; }
             mnai_nfrag_t r = {id, id}; return r;
         }
-        unsigned char lit = (e == 't') ? '\t' : (e == 'n') ? '\n' : (e == 'r') ? '\r' : (unsigned char)e;
+        unsigned char lit;
+        if (e == 't') { lit = (unsigned char)'\t'; }
+        else if (e == 'n') { lit = (unsigned char)'\n'; }
+        else if (e == 'r') { lit = (unsigned char)'\r'; }
+        else {
+            unsigned char ux = (unsigned char)e;
+            if ((ux >= (unsigned char)'A' && ux <= (unsigned char)'Z') ||
+                (ux >= (unsigned char)'a' && ux <= (unsigned char)'z') ||
+                (ux >= (unsigned char)'0' && ux <= (unsigned char)'9')) {
+                p->err = true;
+                return bad;
+            }
+            lit = ux;
+        }
         if (p->ic) { lit = mnai_lower_ch(lit); }
         int16_t id = mnai_nfa_add(p, MNAI_NFA_CHAR, lit, -1, -1);
         mnai_nfrag_t r = {id, id}; return r;
@@ -3661,9 +3746,24 @@ static mnai_nfrag_t mnai_nfa_apply_q(mnai_nparse_t *p, mnai_nfrag_t f, char q, b
     if (q == '+') { p->nfa->st[f.end].out1 = sp; mnai_nfrag_t r = {f.start, en}; return r; }
     p->nfa->st[f.end].out1 = en; mnai_nfrag_t r = {sp, en}; return r;
 }
+static mnai_nfrag_t mnai_nfa_reparse_atom(mnai_nparse_t *p, size_t atom_start, size_t atom_end, uint8_t caps_before) {
+    size_t saved_pos = p->pos;
+    bool saved_rp = p->replay_caps;
+    uint8_t saved_rc = p->replay_cap_cursor;
+    p->pos = atom_start;
+    p->replay_caps = true;
+    p->replay_cap_cursor = caps_before;
+    mnai_nfrag_t cp = mnai_nfa_parse_atom(p);
+    if (p->pos != atom_end) { p->err = true; }
+    p->pos = saved_pos;
+    p->replay_caps = saved_rp;
+    p->replay_cap_cursor = saved_rc;
+    return cp;
+}
 static mnai_nfrag_t mnai_nfa_parse_quant(mnai_nparse_t *p) {
     mnai_nfrag_t bad = {-1, -1};
     size_t atom_start = p->pos;
+    uint8_t caps_before = p->replay_caps ? p->replay_cap_cursor : p->nfa->n_caps;
     mnai_nfrag_t f = mnai_nfa_parse_atom(p);
     if (p->err) { return bad; }
     size_t atom_end = p->pos;
@@ -3706,11 +3806,7 @@ static mnai_nfrag_t mnai_nfa_parse_quant(mnai_nparse_t *p) {
                 cur = mnai_nfa_apply_q(p, f, (has_comma && !has_mx) ? '*' : '?', lazy);
                 unsigned int extra_opt = has_mx ? (mx > 0U ? mx - 1U : 0U) : 0U;
                 for (unsigned int k = 0U; k < extra_opt && !p->err; ++k) {
-                    size_t saved_pos = p->pos;
-                    p->pos = atom_start;
-                    mnai_nfrag_t cp = mnai_nfa_parse_atom(p);
-                    if (p->pos != atom_end) { p->err = true; }
-                    p->pos = saved_pos;
+                    mnai_nfrag_t cp = mnai_nfa_reparse_atom(p, atom_start, atom_end, caps_before);
                     cp = mnai_nfa_apply_q(p, cp, '?', lazy);
                     if (!p->err) { p->nfa->st[cur.end].out1 = cp.start; cur.end = cp.end; }
                 }
@@ -3718,28 +3814,16 @@ static mnai_nfrag_t mnai_nfa_parse_quant(mnai_nparse_t *p) {
             }
             cur = f;
             for (unsigned int k = 1U; k < m && !p->err; ++k) {
-                size_t saved_pos = p->pos;
-                p->pos = atom_start;
-                mnai_nfrag_t cp = mnai_nfa_parse_atom(p);
-                if (p->pos != atom_end) { p->err = true; }
-                p->pos = saved_pos;
+                mnai_nfrag_t cp = mnai_nfa_reparse_atom(p, atom_start, atom_end, caps_before);
                 if (!p->err) { p->nfa->st[cur.end].out1 = cp.start; cur.end = cp.end; }
             }
             if (has_comma && !has_mx && !p->err) {
-                size_t saved_pos = p->pos;
-                p->pos = atom_start;
-                mnai_nfrag_t cp = mnai_nfa_parse_atom(p);
-                if (p->pos != atom_end) { p->err = true; }
-                p->pos = saved_pos;
+                mnai_nfrag_t cp = mnai_nfa_reparse_atom(p, atom_start, atom_end, caps_before);
                 cp = mnai_nfa_apply_q(p, cp, '*', lazy);
                 if (!p->err) { p->nfa->st[cur.end].out1 = cp.start; cur.end = cp.end; }
             } else if (has_mx && mx > m && !p->err) {
                 for (unsigned int k = m; k < mx && !p->err; ++k) {
-                    size_t saved_pos = p->pos;
-                    p->pos = atom_start;
-                    mnai_nfrag_t cp = mnai_nfa_parse_atom(p);
-                    if (p->pos != atom_end) { p->err = true; }
-                    p->pos = saved_pos;
+                    mnai_nfrag_t cp = mnai_nfa_reparse_atom(p, atom_start, atom_end, caps_before);
                     cp = mnai_nfa_apply_q(p, cp, '?', lazy);
                     if (!p->err) { p->nfa->st[cur.end].out1 = cp.start; cur.end = cp.end; }
                 }
@@ -3781,13 +3865,21 @@ static mnai_nfrag_t mnai_nfa_parse_alt(mnai_nparse_t *p) {
     }
     return p->err ? bad : left;
 }
-static bool mnai_nfa_compile(const char *pat, size_t plen, bool ic, bool whole_word, mnai_nfa_t *out) {
+static bool mnai_nfa_compile_ex(const char *pat, size_t plen, bool ic, bool whole_word, bool capture_mode, mnai_nfa_t *out) {
     memset(out, 0, sizeof(*out));
     out->ic = ic;
-    if (pat == NULL || plen == 0U || plen > 256U) { return false; }
-    mnai_nparse_t p = {pat, plen, 0U, ic, false, 0, out};
+    size_t max_plen = capture_mode ? 512U : 256U;
+    if (pat == NULL || plen == 0U || plen > max_plen) { return false; }
+    mnai_nparse_t p = {pat, plen, 0U, ic, false, 0, capture_mode, false, 0U, out};
     mnai_nfrag_t root = mnai_nfa_parse_alt(&p);
     if (p.err || p.pos != plen || root.start < 0) { return false; }
+    if (capture_mode) {
+        int16_t s0 = mnai_nfa_add(&p, MNAI_NFA_SAVE, 0U, root.start, -1);
+        int16_t s1 = mnai_nfa_add(&p, MNAI_NFA_SAVE, 1U, -1, -1);
+        if (p.err) { return false; }
+        out->st[root.end].out1 = s1;
+        root.start = s0; root.end = s1;
+    }
     if (whole_word) {
         int16_t wb1 = mnai_nfa_add(&p, MNAI_NFA_NOT_WPREV, 0U, root.start, -1);
         int16_t wb2 = mnai_nfa_add(&p, MNAI_NFA_NOT_WNEXT, 0U, -1, -1);
@@ -3800,6 +3892,9 @@ static bool mnai_nfa_compile(const char *pat, size_t plen, bool ic, bool whole_w
     out->st[root.end].out1 = m;
     out->start = root.start;
     return true;
+}
+static bool mnai_nfa_compile(const char *pat, size_t plen, bool ic, bool whole_word, mnai_nfa_t *out) {
+    return mnai_nfa_compile_ex(pat, plen, ic, whole_word, false, out);
 }
 static bool mnai_nfa_at_wb(const char *txt, size_t tlen, size_t pos) {
     bool lw = (pos > 0U) && mnai_is_word_ch(txt[pos - 1U]);
@@ -3832,7 +3927,7 @@ static bool mnai_nfa_eps_add(const mnai_nfa_t *nfa, int16_t s, size_t start_pos,
             }
             continue;
         }
-        if (st->op == MNAI_NFA_NOP) {
+        if (st->op == MNAI_NFA_NOP || st->op == MNAI_NFA_SAVE) {
             int16_t nx = st->out1;
             if (nx >= 0 && vis[nx] != epoch) { vis[nx] = epoch; stk[sp++] = nx; }
         } else if (st->op == MNAI_NFA_SPLIT) {
@@ -3972,6 +4067,251 @@ static bool mnai_nfa_find_first(const mnai_nfa_t *nfa, const char *txt, size_t t
     if (!have_best) { return false; }
     *out_pos = best_start;
     *out_len = best_end - best_start;
+    return true;
+}
+
+/* Bounded linear-time PikeVM with capture groups (<= MNAI_MAX_REGEX_CAPTURES, zero backtracking) */
+#define MNAI_PIKE_SLOTS (2U * (MNAI_MAX_REGEX_CAPTURES + 1U))
+typedef struct {
+    size_t start;
+    size_t end;
+    bool matched;
+} mnai_cap_span_t;
+typedef struct {
+    int16_t s;
+    uint8_t wait;
+    size_t slots[MNAI_PIKE_SLOTS];
+} mnai_pike_thr_t;
+typedef struct {
+    int16_t s;
+    size_t slots[MNAI_PIKE_SLOTS];
+} mnai_pike_frame_t;
+typedef struct {
+    mnai_pike_thr_t cur[4U * MNAI_MAX_REGEX_STATES];
+    mnai_pike_thr_t cls[4U * MNAI_MAX_REGEX_STATES];
+    mnai_pike_thr_t nxt[4U * MNAI_MAX_REGEX_STATES];
+    mnai_pike_frame_t stk[2U * MNAI_MAX_REGEX_STATES];
+    uint32_t vis[MNAI_MAX_REGEX_STATES];
+    uint32_t nvis[4][MNAI_MAX_REGEX_STATES];
+    uint32_t epoch;
+} mnai_pike_ctx_t;
+
+static bool mnai_pike_eps_add(const mnai_nfa_t *nfa, mnai_pike_ctx_t *vm,
+                              int16_t s, const size_t in_slots[MNAI_PIKE_SLOTS],
+                              const char *txt, size_t tlen, size_t pos, bool u8_boundary,
+                              size_t *cls_n, size_t out_match_slots[MNAI_PIKE_SLOTS],
+                              uint64_t *steps_left) {
+    if (s < 0 || s >= nfa->n_st || vm->vis[s] == vm->epoch) { return false; }
+    size_t sp = 0U;
+    vm->stk[sp].s = s;
+    memcpy(vm->stk[sp].slots, in_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+    ++sp;
+    while (sp > 0U) {
+        if (steps_left != NULL) {
+            if (*steps_left == 0ULL) { return false; }
+            --(*steps_left);
+        }
+        --sp;
+        int16_t cur = vm->stk[sp].s;
+        if (cur < 0 || cur >= nfa->n_st || vm->vis[cur] == vm->epoch) { continue; }
+        vm->vis[cur] = vm->epoch;
+        size_t cur_slots[MNAI_PIKE_SLOTS];
+        memcpy(cur_slots, vm->stk[sp].slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+        const mnai_nfa_st_t *st = &nfa->st[cur];
+        if (st->op == MNAI_NFA_MATCH) {
+            if (u8_boundary) {
+                memcpy(out_match_slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                return true;
+            }
+            continue;
+        }
+        if (st->op == MNAI_NFA_NOP) {
+            if (st->out1 >= 0 && vm->vis[st->out1] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out1;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+        } else if (st->op == MNAI_NFA_SAVE) {
+            if (st->ch < MNAI_PIKE_SLOTS) { cur_slots[st->ch] = pos; }
+            if (st->out1 >= 0 && vm->vis[st->out1] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out1;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+        } else if (st->op == MNAI_NFA_SPLIT) {
+            /* Push out2 first so LIFO explores out1 (higher priority) first */
+            if (st->out2 >= 0 && vm->vis[st->out2] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out2;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+            if (st->out1 >= 0 && vm->vis[st->out1] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out1;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+        } else if (st->op == MNAI_NFA_BOL) {
+            if (pos == 0U && st->out1 >= 0 && vm->vis[st->out1] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out1;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+        } else if (st->op == MNAI_NFA_EOL) {
+            if (pos == tlen && st->out1 >= 0 && vm->vis[st->out1] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out1;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+        } else if (st->op == MNAI_NFA_WB) {
+            if (mnai_nfa_at_wb(txt, tlen, pos) && st->out1 >= 0 && vm->vis[st->out1] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out1;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+        } else if (st->op == MNAI_NFA_NWB) {
+            if (!mnai_nfa_at_wb(txt, tlen, pos) && st->out1 >= 0 && vm->vis[st->out1] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out1;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+        } else if (st->op == MNAI_NFA_NOT_WPREV) {
+            if ((pos == 0U || !mnai_is_word_ch(txt[pos - 1U])) && st->out1 >= 0 && vm->vis[st->out1] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out1;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+        } else if (st->op == MNAI_NFA_NOT_WNEXT) {
+            if ((pos == tlen || !mnai_is_word_ch(txt[pos])) && st->out1 >= 0 && vm->vis[st->out1] != vm->epoch && sp < 2U * MNAI_MAX_REGEX_STATES) {
+                vm->stk[sp].s = st->out1;
+                memcpy(vm->stk[sp].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++sp;
+            }
+        } else if (*cls_n < 4U * MNAI_MAX_REGEX_STATES) {
+            vm->cls[*cls_n].s = cur;
+            vm->cls[*cls_n].wait = 0U;
+            memcpy(vm->cls[*cls_n].slots, cur_slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+            ++(*cls_n);
+        }
+    }
+    return false;
+}
+
+static bool mnai_nfa_find_captures(const mnai_nfa_t *nfa, mnai_pike_ctx_t *vm,
+                                   const char *txt, size_t tlen, size_t from_pos,
+                                   mnai_cap_span_t out_caps[MNAI_MAX_REGEX_CAPTURES + 1U],
+                                   uint64_t *steps_left, bool *out_exhausted) {
+    for (size_t k = 0U; k <= MNAI_MAX_REGEX_CAPTURES; ++k) {
+        out_caps[k].start = 0U; out_caps[k].end = 0U; out_caps[k].matched = false;
+    }
+    size_t empty_slots[MNAI_PIKE_SLOTS];
+    for (size_t k = 0U; k < MNAI_PIKE_SLOTS; ++k) { empty_slots[k] = SIZE_MAX; }
+    size_t best_slots[MNAI_PIKE_SLOTS];
+    memcpy(best_slots, empty_slots, sizeof(best_slots));
+    size_t cur_n = 0U;
+    bool have_best = false;
+
+    for (size_t pos = from_pos; pos <= tlen; ++pos) {
+        if (steps_left != NULL && *steps_left == 0ULL) {
+            if (out_exhausted != NULL) { *out_exhausted = true; }
+            return false;
+        }
+        ++vm->epoch;
+        if (vm->epoch == 0U) {
+            memset(vm->vis, 0, sizeof(vm->vis));
+            memset(vm->nvis, 0, sizeof(vm->nvis));
+            vm->epoch = 1U;
+        }
+        bool u8_boundary = (pos == tlen || ((unsigned char)txt[pos] & 0xC0U) != 0x80U);
+        size_t cls_n = 0U;
+        bool hit_match = false;
+        size_t m_slots[MNAI_PIKE_SLOTS];
+
+        for (size_t i = 0U; i < cur_n; ++i) {
+            if (vm->cur[i].wait > 0U) {
+                if (cls_n < 4U * MNAI_MAX_REGEX_STATES) { vm->cls[cls_n++] = vm->cur[i]; }
+                continue;
+            }
+            if (mnai_pike_eps_add(nfa, vm, vm->cur[i].s, vm->cur[i].slots, txt, tlen, pos, u8_boundary, &cls_n, m_slots, steps_left)) {
+                hit_match = true;
+                break;
+            }
+        }
+        if (!hit_match && !have_best && u8_boundary) {
+            if (mnai_pike_eps_add(nfa, vm, nfa->start, empty_slots, txt, tlen, pos, u8_boundary, &cls_n, m_slots, steps_left)) {
+                hit_match = true;
+            }
+        }
+        if (steps_left != NULL && *steps_left == 0ULL) {
+            if (out_exhausted != NULL) { *out_exhausted = true; }
+            return false;
+        }
+        if (hit_match) {
+            have_best = true;
+            memcpy(best_slots, m_slots, sizeof(best_slots));
+        }
+        if (pos == tlen) { break; }
+        unsigned char c = (unsigned char)txt[pos];
+        unsigned char cl = nfa->ic ? mnai_lower_ch(c) : c;
+        uint32_t cp_here = (uint32_t)c;
+        size_t ulen_here = (c < 0x80U) ? 1U : mnai_utf8_decode((const uint8_t *)(txt + pos), tlen - pos, &cp_here);
+        size_t nxt_n = 0U;
+        for (size_t i = 0U; i < cls_n; ++i) {
+            if (steps_left != NULL) {
+                if (*steps_left == 0ULL) { if (out_exhausted != NULL) { *out_exhausted = true; } return false; }
+                --(*steps_left);
+            }
+            if (vm->cls[i].wait > 0U) {
+                uint8_t nw = (uint8_t)(vm->cls[i].wait - 1U);
+                int16_t ts = vm->cls[i].s;
+                if (ts >= 0 && vm->nvis[nw][ts] != vm->epoch) {
+                    vm->nvis[nw][ts] = vm->epoch;
+                    vm->nxt[nxt_n] = vm->cls[i];
+                    vm->nxt[nxt_n].wait = nw;
+                    ++nxt_n;
+                }
+                continue;
+            }
+            const mnai_nfa_st_t *st = &nfa->st[vm->cls[i].s];
+            bool ok = false;
+            uint8_t nw = 0U;
+            if (st->op == MNAI_NFA_CHAR) {
+                ok = (cl == st->ch);
+            } else if (st->op == MNAI_NFA_ANY) {
+                if (c != '\n' && ulen_here > 0U) { ok = true; nw = (uint8_t)(ulen_here - 1U); }
+            } else if (st->op == MNAI_NFA_CLASS) {
+                if (c < 0x80U) {
+                    ok = ((st->bits[c >> 3] & (1U << (c & 7U))) != 0U);
+                } else if (ulen_here > 0U) {
+                    bool in_u8 = false;
+                    for (uint8_t k = 0U; k < st->u8_n; ++k) {
+                        if (cp_here >= st->u8_lo[k] && cp_here <= st->u8_hi[k]) { in_u8 = true; break; }
+                    }
+                    ok = (st->u8_neg != 0U) ? !in_u8 : in_u8;
+                    if (ok) { nw = (uint8_t)(ulen_here - 1U); }
+                }
+            }
+            if (ok && st->out1 >= 0 && vm->nvis[nw][st->out1] != vm->epoch) {
+                vm->nvis[nw][st->out1] = vm->epoch;
+                vm->nxt[nxt_n].s = st->out1;
+                vm->nxt[nxt_n].wait = nw;
+                memcpy(vm->nxt[nxt_n].slots, vm->cls[i].slots, MNAI_PIKE_SLOTS * sizeof(size_t));
+                ++nxt_n;
+            }
+        }
+        if (have_best && nxt_n == 0U) { break; }
+        if (nxt_n > 0U) { memcpy(vm->cur, vm->nxt, nxt_n * sizeof(mnai_pike_thr_t)); }
+        cur_n = nxt_n;
+    }
+    if (!have_best) { return false; }
+    for (size_t k = 0U; k <= (size_t)nfa->n_caps && k <= MNAI_MAX_REGEX_CAPTURES; ++k) {
+        size_t a = best_slots[k * 2U];
+        size_t b = best_slots[k * 2U + 1U];
+        if (a != SIZE_MAX && b != SIZE_MAX && a <= b && b <= tlen) {
+            out_caps[k].start = a;
+            out_caps[k].end = b;
+            out_caps[k].matched = true;
+        }
+    }
     return true;
 }
 
@@ -4371,8 +4711,11 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
     if (max_out_bytes > 0U && max_out_bytes < MNAI_MIN_MAX_BYTES) { return -2; }
     if (req->n_exts > MNAI_MAX_BATCH_ITEMS) { return -2; }
     if (!mnai_glob_valid(req->include_glob) || !mnai_glob_valid(req->exclude_glob)) { return -2; }
-    size_t out_cap = (max_out_bytes > 0U && max_out_bytes < MNAI_MAX_READ_BYTES) ? max_out_bytes : MNAI_MAX_READ_BYTES;
-    size_t hit_pad = (out_cap > 2048U) ? 1024U : 256U;
+    size_t soft_cap = (req->max_bytes > 0U)
+        ? ((req->max_bytes > MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : req->max_bytes)
+        : MNAI_DEFAULT_SOFT_CAP_BYTES;
+    size_t out_cap = (max_out_bytes > 0U && max_out_bytes < soft_cap) ? max_out_bytes : soft_cap;
+    size_t hit_pad = (out_cap > 4096U) ? 768U : ((out_cap > 1024U) ? 448U : 192U);
     uint64_t skip = 0ULL;
     if (req->cursor != NULL) {
         if (req->count_only || req->group_matches || strlen(req->cursor) < 66U || req->cursor[64] != ':' || !mnai_parse_u64(req->cursor + 65, &skip) || skip == 0ULL) { return -2; }
@@ -4460,9 +4803,10 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
         size_t fpat_c[MNAI_MAX_BATCH_ITEMS] = {0};
         size_t fpat_o[MNAI_MAX_BATCH_ITEMS] = {0};
         mnai_mgrp_tab_t fmgrp; memset(&fmgrp, 0, sizeof(fmgrp));
+        bool cap_want_hits = (cap != NULL && !req->count_only && !req->group_matches && tmp_cap.n_match_hits < 256U);
         sc.cur_file_id = i + 1U;
         sc.base_total = total;
-        sc.base_count = hit_byte_cap ? MNAI_MAX_SEARCH_HITS : count;
+        sc.base_count = hit_byte_cap ? (cap_want_hits ? 0U : MNAI_MAX_SEARCH_HITS) : count;
         sc.pat_counts = (req->n_pats > 1U || req->count_only) ? fpat_c : NULL;
         sc.pat_occ = (req->n_pats > 1U || req->count_only) ? fpat_o : NULL;
         sc.mgrp = req->group_matches ? &fmgrp : NULL;
@@ -4501,6 +4845,9 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
         if (ftotal > 0U) {
             ++matched_files;
             if (cap != NULL) {
+                if (!req->count_only && !req->group_matches && skip == 0ULL && ftotal > fhit_n) {
+                    tmp_cap.cap_overflow = true;
+                }
                 if (!mnai_batch_cap_add_str(tmp_cap.match_paths, &tmp_cap.n_match_paths, path, &tmp_cap.cap_overflow)) {
                     for (size_t k = 0U; k < fhit_n; ++k) { mnai_fhit_free(&fhits[k]); }
                     mgrp_oom = true;
@@ -4533,8 +4880,10 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
                         mnai_buf_puts(&one, "{\"path\":\""); mnai_buf_json_esc(&one, path, strlen(path));
                         mnai_buf_puts(&one, "\",\"line\":"); mnai_buf_u64(&one, (uint64_t)fhits[k].line);
                         if (req->n_pats > 1U) { mnai_buf_puts(&one, ",\"pattern\":\""); mnai_buf_json_esc(&one, req->pats[fhits[k].pat_idx], plens[fhits[k].pat_idx]); mnai_buf_putc(&one, '"'); }
-                        mnai_buf_puts(&one, ",\"sha256\":\""); mnai_buf_puts(&one, file_red ? "[REDACTED]" : hx);
-                        mnai_buf_puts(&one, "\",\"snippet\":\""); mnai_buf_json_esc(&one, fhits[k].snip, fhits[k].snlen); mnai_buf_putc(&one, '"');
+                        if (req->verbose) {
+                            mnai_buf_puts(&one, ",\"sha256\":\""); mnai_buf_puts(&one, file_red ? "[REDACTED]" : hx); mnai_buf_putc(&one, '"');
+                        }
+                        mnai_buf_puts(&one, ",\"snippet\":\""); mnai_buf_json_esc(&one, fhits[k].snip, fhits[k].snlen); mnai_buf_putc(&one, '"');
                     }
                     if (req->ctx_lines > 0U) {
                         mnai_buf_puts(&one, ",\"before\":[");
@@ -4550,7 +4899,8 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
                         mnai_buf_putc(&one, ']');
                     }
                     mnai_buf_putc(&one, '}');
-                    if (!one.bad && hits.n + one.n + hit_pad <= out_cap) {
+                    size_t fhdr_est = (req->compact && emitted_in_file == 0U) ? (strlen(path) + 32U) : 4U;
+                    if (!one.bad && (count == 0U || hits.n + one.n + fhdr_est + hit_pad <= out_cap)) {
                         if (req->compact) {
                             if (emitted_in_file == 0U) {
                                 if (fgroups++) { mnai_buf_putc(&hits, ','); }
@@ -4590,6 +4940,8 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
     bool more = !req->count_only && !req->group_matches && count > 0U && (skip + (uint64_t)count < (uint64_t)total);
     bool incomplete = (omitted > 0U) || (coverage.depth > 0U) || (coverage.limit > 0U) || (unavail_all > 0U) || sc.step_budget_exceeded;
     bool grp_incomplete = false;
+    bool grp_scan_incomplete = false;
+    bool grp_byte_cap = false;
     char stats[256], snapshot[65], key[96];
     (void)snprintf(stats, sizeof(stats), ",\"scanned_files\":%zu,\"skipped_files\":%zu,\"depth_omissions\":%zu,\"limit_omissions\":%zu,\"unavailable_entries\":%zu", files.n - omitted, omitted, coverage.depth, coverage.limit, unavail_all);
     mnai_slist_free(&files);
@@ -4620,10 +4972,11 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
             mnai_buf_puts(&one, "\",\"occurrences\":"); mnai_buf_u64(&one, mgrp.entries[gi].occurrences);
             mnai_buf_puts(&one, ",\"files\":"); mnai_buf_u64(&one, mgrp.entries[gi].files);
             mnai_buf_putc(&one, '}');
-            if (!one.bad && out.n + one.n + hit_pad <= out_cap) {
+            if (!one.bad && (mg_emitted == 0U || out.n + one.n + hit_pad <= out_cap)) {
                 if (mg_emitted++) { mnai_buf_putc(&out, ','); }
                 mnai_buf_put(&out, one.d, one.n);
             } else {
+                grp_byte_cap = true;
                 mnai_buf_free(&one); break;
             }
             mnai_buf_free(&one);
@@ -4631,6 +4984,7 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
         mnai_buf_putc(&out, ']');
         if (mgrp.n > mg_emitted) { mnai_buf_puts(&out, ",\"match_groups_truncated\":true"); }
         grp_incomplete = (mgrp.overflow || mgrp.key_truncated || mgrp.n > mg_emitted);
+        grp_scan_incomplete = (mgrp.overflow || mgrp.key_truncated || (mgrp.n > mg_emitted && !grp_byte_cap));
         mnai_buf_free(&hits); mnai_buf_free(&fcounts);
     } else if (req->count_only) {
         mnai_buf_puts(&out, ",\"count_only\":true,\"count\":"); mnai_buf_u64(&out, (uint64_t)total);
@@ -4699,24 +5053,33 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
     }
     if (hit_trunc_zero) { mnai_buf_puts(&out, ",\"truncated\":true"); }
     if (filtered_out > 0U) { mnai_buf_puts(&out, ",\"filtered_out_files\":"); mnai_buf_u64(&out, (uint64_t)filtered_out); }
-    mnai_buf_puts(&out, ",\"snapshot_sha256\":\""); mnai_buf_puts(&out, snapshot); mnai_buf_putc(&out, '"');
-    mnai_buf_puts(&out, stats);
-    mnai_buf_puts(&out, incomplete ? ",\"scan_complete\":false" : ",\"scan_complete\":true");
+    if (req->verbose) {
+        mnai_buf_puts(&out, ",\"snapshot_sha256\":\""); mnai_buf_puts(&out, snapshot); mnai_buf_putc(&out, '"');
+        mnai_buf_puts(&out, stats);
+        mnai_buf_puts(&out, incomplete ? ",\"scan_complete\":false" : ",\"scan_complete\":true");
+    } else {
+        mnai_buf_puts(&out, ",\"scanned_files\":"); mnai_buf_u64(&out, (uint64_t)(files.n - omitted));
+        if (omitted > 0U) { mnai_buf_puts(&out, ",\"skipped_files\":"); mnai_buf_u64(&out, (uint64_t)omitted); }
+        if (coverage.depth > 0U) { mnai_buf_puts(&out, ",\"depth_omissions\":"); mnai_buf_u64(&out, (uint64_t)coverage.depth); }
+        if (coverage.limit > 0U) { mnai_buf_puts(&out, ",\"limit_omissions\":"); mnai_buf_u64(&out, (uint64_t)coverage.limit); }
+        if (unavail_all > 0U) { mnai_buf_puts(&out, ",\"unavailable_entries\":"); mnai_buf_u64(&out, (uint64_t)unavail_all); }
+        if (incomplete) { mnai_buf_puts(&out, ",\"scan_complete\":false"); }
+    }
     mnai_buf_puts(&out, (incomplete || more || grp_incomplete || hit_trunc_zero) ? ",\"complete\":false" : ",\"complete\":true");
     if (more) {
         mnai_page_key(snapshot, skip + (uint64_t)count, key);
         mnai_buf_puts(&out, ",\"has_more\":true,\"next_cursor\":\""); mnai_buf_puts(&out, key); mnai_buf_putc(&out, '"');
         if (!incomplete) {
-            mnai_buf_puts(&out, ",\"hint\":\"All workspace files were scanned (scan_complete:true; total_matches and total_occurrences are exact). Pass next_cursor only if you need more hit snippets.\"");
+            mnai_buf_puts(&out, ",\"hint\":\"Matches capped (total_matches is exact); pass next_cursor, max_bytes, count_only:true, or use calc for aggregation.\"");
         } else {
-            mnai_buf_puts(&out, ",\"hint\":\"More matches available and some entries were omitted (see skipped_files/unavailable_entries); pass next_cursor or narrow path.\"");
+            mnai_buf_puts(&out, ",\"hint\":\"More matches available and some entries were omitted; pass next_cursor, max_bytes, or narrow path.\"");
         }
     } else {
         mnai_buf_puts(&out, ",\"has_more\":false");
         if (rx_sus) {
             mnai_buf_puts(&out, ",\"hint\":\"0 literal matches; pattern contains regex metacharacters -- retry with regex:true.\"");
         } else if (incomplete) {
-            mnai_buf_puts(&out, ",\"hint\":\"Some entries were omitted (see skipped_files/unavailable_entries); narrow path to inspect.\"");
+            mnai_buf_puts(&out, ",\"hint\":\"Some entries were omitted; narrow path to inspect.\"");
         }
     }
     mnai_buf_putc(&out, '}');
@@ -4727,7 +5090,7 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
         return -1;
     }
     bool abstained = false;
-    if (out.n > out_cap) {
+    if (max_out_bytes > 0U && (out.n > max_out_bytes || hit_trunc_zero)) {
         abstained = true;
         mnai_buf_puts(jb, "{\"status\":\"abstain\",\"truncated\":true,\"reason\":\"batch_budget_exceeded\",\"complete\":false,\"doNotRetryShell\":true}");
     } else {
@@ -4736,7 +5099,7 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
     mnai_buf_free(&out);
     if (cap != NULL) {
         mnai_batch_cap_free(cap);
-        if (!abstained && !incomplete && !more && !grp_incomplete && !hit_trunc_zero && !mgrp_oom &&
+        if (!abstained && !incomplete && (!more || hit_byte_cap) && !grp_scan_incomplete && !hit_trunc_zero && !mgrp_oom &&
             (req->cursor == NULL || req->cursor[0] == '\0') && !jb->bad) {
             *cap = tmp_cap;
             cap->ok = true;
@@ -4750,7 +5113,7 @@ static int mnai_search_v2_ex(const mnai_search_req_t *req, uint64_t *io_steps_le
     return jb->bad ? -1 : 0;
 }
 static int mnai_search_v2(const mnai_search_req_t *req, mnai_buf_t *jb) {
-    return mnai_search_v2_ex(req, NULL, MNAI_MAX_READ_BYTES, NULL, jb);
+    return mnai_search_v2_ex(req, NULL, 0U, NULL, jb);
 }
 static int mnai_search_ex(const char *const *pats, size_t n_pats, const char *rel_dir, const char *cursor, bool compact, bool count_only, bool include_total_count, unsigned int ctx_lines, mnai_buf_t *jb) {
     mnai_search_req_t req; memset(&req, 0, sizeof(req));
@@ -5061,14 +5424,24 @@ static bool mnai_stream_stat_file(const char *path, uint64_t *out_bytes, uint64_
                                   char out_hx[65], bool *out_file_red, char out_red_hx[65]) {
     return mnai_stream_stat_file_ex(path, MNAI_MAX_SEARCH_BYTES, out_bytes, out_lines, out_utf8, out_hx, out_file_red, out_red_hx);
 }
+static size_t mnai_u64_dec_len(uint64_t v) {
+    size_t n = 1U;
+    while (v >= 10ULL) { v /= 10ULL; ++n; }
+    return n;
+}
 static int mnai_op_list_core(const char *rel_dir, const char *cursor, const char *glob_pat,
                              const char *const *exts, size_t n_exts, bool summary_only,
+                             size_t max_bytes, bool verbose,
                              mnai_batch_cap_t *cap, mnai_buf_t *jb) {
     if (cap != NULL) { mnai_batch_cap_free(cap); }
     uint64_t skip = 0ULL;
     if (n_exts > MNAI_MAX_BATCH_ITEMS) { return -2; }
+    if (max_bytes > 0U && max_bytes < MNAI_MIN_MAX_BYTES) { return -2; }
     if (!mnai_glob_valid(glob_pat)) { return -2; }
-    if (cursor && (summary_only || strlen(cursor) < 66U || cursor[64] != ':' || !mnai_parse_u64(cursor + 65, &skip) || skip == 0ULL || (skip % MNAI_MAX_LIST_ENTRIES) != 0ULL)) { return -2; }
+    if (cursor && (summary_only || strlen(cursor) < 66U || cursor[64] != ':' || !mnai_parse_u64(cursor + 65, &skip) || skip == 0ULL)) { return -2; }
+    size_t eff_cap = (max_bytes > 0U)
+        ? ((max_bytes > MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : max_bytes)
+        : MNAI_DEFAULT_SOFT_CAP_BYTES;
     char norm_dir[256] = {0}; bool is_single = false;
     if (mnai_norm_scope_path(rel_dir, norm_dir, &is_single) != 0) { return -2; }
     mnai_slist_t raw_files = {0}; mnai_coverage_t coverage = {0};
@@ -5097,7 +5470,10 @@ static int mnai_op_list_core(const char *rel_dir, const char *cursor, const char
     mnai_batch_cap_t tmp_cap; memset(&tmp_cap, 0, sizeof(tmp_cap));
     uint64_t sum_bytes = 0ULL, sum_lines = 0ULL, u8_cnt = 0ULL, bin_cnt = 0ULL;
     size_t count = 0U, total = 0U, omitted = 0U;
-    bool cap_oom = false;
+    bool cap_oom = false, entry_byte_cap = false, early_cap = false;
+    size_t unavail_all = coverage.unavailable + coverage.symlinks;
+    size_t entry_end[MNAI_MAX_LIST_ENTRIES];
+    size_t cand_n = 0U;
     for (size_t i = 0U; i < files.n; ++i) {
         const char *path = files.v[i];
         mnai_buf_put(&identity, path, strlen(path) + 1U);
@@ -5122,13 +5498,27 @@ static int mnai_op_list_core(const char *rel_dir, const char *cursor, const char
             const char *sl = strchr(path, '/');
             if (sl != NULL) { (void)mnai_mgrp_add(&dir_tab, path, (size_t)(sl - path), i + 1U); }
             else { (void)mnai_mgrp_add(&dir_tab, "(root)", 6U, i + 1U); }
-        } else if ((uint64_t)total >= skip && count < MNAI_MAX_LIST_ENTRIES) {
-            if (count++) { mnai_buf_putc(&entries, ','); }
-            mnai_buf_puts(&entries, "{\"path\":\""); mnai_buf_json_esc(&entries, path, strlen(path));
-            mnai_buf_puts(&entries, "\",\"bytes\":"); mnai_buf_u64(&entries, fbytes);
-            mnai_buf_puts(&entries, ",\"lines\":"); mnai_buf_u64(&entries, flines);
-            mnai_buf_puts(&entries, is_u8 ? ",\"utf8\":true,\"sha256\":\"" : ",\"utf8\":false,\"sha256\":\"");
-            mnai_buf_puts(&entries, file_red ? "[REDACTED]" : hx); mnai_buf_puts(&entries, "\"}");
+        } else if (!early_cap && (uint64_t)total >= skip && cand_n < MNAI_MAX_LIST_ENTRIES) {
+            mnai_buf_t one; mnai_buf_init(&one);
+            mnai_buf_puts(&one, "{\"path\":\""); mnai_buf_json_esc(&one, path, strlen(path));
+            mnai_buf_puts(&one, "\",\"bytes\":"); mnai_buf_u64(&one, fbytes);
+            mnai_buf_puts(&one, ",\"lines\":"); mnai_buf_u64(&one, flines);
+            if (verbose) {
+                mnai_buf_puts(&one, is_u8 ? ",\"utf8\":true,\"sha256\":\"" : ",\"utf8\":false,\"sha256\":\"");
+                mnai_buf_puts(&one, file_red ? "[REDACTED]" : hx); mnai_buf_puts(&one, "\"}");
+            } else {
+                if (!is_u8) { mnai_buf_puts(&one, ",\"utf8\":false"); }
+                mnai_buf_putc(&one, '}');
+            }
+            if (!one.bad && (cand_n == 0U || entries.n + 1U + one.n <= eff_cap)) {
+                if (cand_n > 0U) { mnai_buf_putc(&entries, ','); }
+                mnai_buf_put(&entries, one.d, one.n);
+                entry_end[cand_n++] = entries.n;
+            } else {
+                if (one.bad) { entries.bad = true; }
+                early_cap = true;
+            }
+            mnai_buf_free(&one);
         }
         ++total;
     }
@@ -5138,8 +5528,7 @@ static int mnai_op_list_core(const char *rel_dir, const char *cursor, const char
         mnai_slist_free(&files); mnai_mgrp_free(&ext_tab); mnai_mgrp_free(&dir_tab);
         mnai_buf_free(&identity); mnai_buf_free(&entries); return -1;
     }
-    size_t unavail_all = coverage.unavailable + coverage.symlinks;
-    bool more = !summary_only && (skip + (uint64_t)count) < (uint64_t)total;
+    bool more = false;
     bool incomplete = omitted || coverage.depth || coverage.limit || unavail_all;
     char stats[256], snapshot[65], key[96];
     (void)snprintf(stats, sizeof(stats), ",\"scanned_files\":%zu,\"skipped_files\":%zu,\"depth_omissions\":%zu,\"limit_omissions\":%zu,\"unavailable_entries\":%zu", total, omitted, coverage.depth, coverage.limit, unavail_all);
@@ -5149,6 +5538,23 @@ static int mnai_op_list_core(const char *rel_dir, const char *cursor, const char
     mnai_sha256_hex((const uint8_t *)identity.d, identity.n, snapshot); mnai_buf_free(&identity);
     mnai_page_key(snapshot, skip, key);
     if (cursor && (skip >= (uint64_t)total || strcmp(cursor, key) != 0)) { mnai_batch_cap_free(&tmp_cap); if (cap != NULL) { mnai_batch_cap_free(cap); } mnai_mgrp_free(&ext_tab); mnai_mgrp_free(&dir_tab); mnai_buf_free(&entries); return -2; }
+
+    mnai_buf_t mid; mnai_buf_init(&mid);
+    if (filtered_out > 0U) { mnai_buf_puts(&mid, ",\"filtered_out_files\":"); mnai_buf_u64(&mid, (uint64_t)filtered_out); }
+    if (verbose) {
+        mnai_buf_puts(&mid, ",\"snapshot_sha256\":\""); mnai_buf_puts(&mid, snapshot); mnai_buf_putc(&mid, '"');
+        mnai_buf_puts(&mid, stats);
+    } else {
+        mnai_buf_puts(&mid, ",\"scanned_files\":"); mnai_buf_u64(&mid, (uint64_t)total);
+        if (omitted > 0U) { mnai_buf_puts(&mid, ",\"skipped_files\":"); mnai_buf_u64(&mid, (uint64_t)omitted); }
+        if (coverage.depth > 0U) { mnai_buf_puts(&mid, ",\"depth_omissions\":"); mnai_buf_u64(&mid, (uint64_t)coverage.depth); }
+        if (coverage.limit > 0U) { mnai_buf_puts(&mid, ",\"limit_omissions\":"); mnai_buf_u64(&mid, (uint64_t)coverage.limit); }
+        if (unavail_all > 0U) { mnai_buf_puts(&mid, ",\"unavailable_entries\":"); mnai_buf_u64(&mid, (uint64_t)unavail_all); }
+    }
+    if (mid.bad) {
+        mnai_buf_free(&mid); mnai_batch_cap_free(&tmp_cap); if (cap != NULL) { mnai_batch_cap_free(cap); }
+        mnai_mgrp_free(&ext_tab); mnai_mgrp_free(&dir_tab); mnai_buf_free(&entries); return -1;
+    }
 
     if (summary_only) {
         if (ext_tab.n > 1U) { qsort(ext_tab.entries, ext_tab.n, sizeof(mnai_mgrp_t), mnai_cmp_mgrp); }
@@ -5173,20 +5579,61 @@ static int mnai_op_list_core(const char *rel_dir, const char *cursor, const char
         mnai_buf_putc(jb, '}');
         mnai_buf_free(&entries);
     } else {
+        size_t pre_base = (sizeof("{\"status\":\"ALLOW\",\"count\":") - 1U)
+                        + (sizeof(",\"total_files\":") - 1U) + mnai_u64_dec_len((uint64_t)total)
+                        + (sizeof(",\"entries\":[") - 1U);
+        size_t mid_len = 1U + mid.n;
+        size_t final_suf_len = incomplete
+            ? (sizeof(",\"complete\":false,\"has_more\":false,\"hint\":\"Some entries were omitted; narrow path to inspect.\"}") - 1U)
+            : (sizeof(",\"complete\":true,\"has_more\":false}") - 1U);
+        size_t more_suf_fixed = (sizeof(",\"complete\":false,\"has_more\":true,\"next_cursor\":\"") - 1U)
+                              + (sizeof("\",\"hint\":\"More files available: pass next_cursor, max_bytes, narrow path/glob/extensions, or set summary_only:true.\"}") - 1U);
+        if (skip + (uint64_t)cand_n == (uint64_t)total) {
+            size_t ebytes = (cand_n > 0U) ? entry_end[cand_n - 1U] : 0U;
+            if (cand_n <= 1U || pre_base + mnai_u64_dec_len((uint64_t)cand_n) + ebytes + mid_len + final_suf_len <= eff_cap) {
+                count = cand_n;
+                more = false;
+                entry_byte_cap = false;
+            } else {
+                more = true;
+                entry_byte_cap = true;
+                count = 1U;
+                for (size_t c = cand_n - 1U; c >= 1U; --c) {
+                    char next_k[96];
+                    mnai_page_key(snapshot, skip + (uint64_t)c, next_k);
+                    if (pre_base + mnai_u64_dec_len((uint64_t)c) + entry_end[c - 1U] + mid_len + more_suf_fixed + strlen(next_k) <= eff_cap) {
+                        count = c;
+                        break;
+                    }
+                }
+            }
+        } else {
+            more = true;
+            count = (cand_n > 0U) ? 1U : 0U;
+            for (size_t c = cand_n; c >= 1U; --c) {
+                char next_k[96];
+                mnai_page_key(snapshot, skip + (uint64_t)c, next_k);
+                if (pre_base + mnai_u64_dec_len((uint64_t)c) + entry_end[c - 1U] + mid_len + more_suf_fixed + strlen(next_k) <= eff_cap) {
+                    count = c;
+                    break;
+                }
+            }
+            entry_byte_cap = (count < MNAI_MAX_LIST_ENTRIES);
+        }
+        entries.n = (count > 0U) ? entry_end[count - 1U] : 0U;
         mnai_buf_puts(jb, "{\"status\":\"ALLOW\",\"count\":"); mnai_buf_u64(jb, (uint64_t)count);
         mnai_buf_puts(jb, ",\"total_files\":"); mnai_buf_u64(jb, (uint64_t)total);
         mnai_buf_puts(jb, ",\"entries\":["); mnai_buf_put(jb, entries.d, entries.n); mnai_buf_free(&entries);
         mnai_buf_putc(jb, ']');
     }
     mnai_mgrp_free(&ext_tab); mnai_mgrp_free(&dir_tab);
-    if (filtered_out > 0U) { mnai_buf_puts(jb, ",\"filtered_out_files\":"); mnai_buf_u64(jb, (uint64_t)filtered_out); }
-    mnai_buf_puts(jb, ",\"snapshot_sha256\":\""); mnai_buf_puts(jb, snapshot); mnai_buf_putc(jb, '"');
-    mnai_buf_puts(jb, stats);
+    mnai_buf_put(jb, mid.d, mid.n);
+    mnai_buf_free(&mid);
     mnai_buf_puts(jb, (incomplete || more) ? ",\"complete\":false" : ",\"complete\":true");
     if (more) {
         mnai_page_key(snapshot, skip + (uint64_t)count, key);
         mnai_buf_puts(jb, ",\"has_more\":true,\"next_cursor\":\""); mnai_buf_puts(jb, key); mnai_buf_putc(jb, '"');
-        mnai_buf_puts(jb, ",\"hint\":\"More files available: pass next_cursor, narrow path/glob/extensions, or set summary_only:true.\"");
+        mnai_buf_puts(jb, ",\"hint\":\"More files available: pass next_cursor, max_bytes, narrow path/glob/extensions, or set summary_only:true.\"");
     } else {
         mnai_buf_puts(jb, ",\"has_more\":false");
         if (incomplete) { mnai_buf_puts(jb, ",\"hint\":\"Some entries were omitted; narrow path to inspect.\""); }
@@ -5194,7 +5641,7 @@ static int mnai_op_list_core(const char *rel_dir, const char *cursor, const char
     mnai_buf_putc(jb, '}');
     if (cap != NULL) {
         mnai_batch_cap_free(cap);
-        if (!summary_only && !more && !incomplete && !jb->bad) {
+        if (!summary_only && (!more || entry_byte_cap) && !incomplete && !jb->bad) {
             *cap = tmp_cap;
             cap->ok = true;
             memset(&tmp_cap, 0, sizeof(tmp_cap));
@@ -5205,11 +5652,12 @@ static int mnai_op_list_core(const char *rel_dir, const char *cursor, const char
     return jb->bad ? -1 : 0;
 }
 static int mnai_op_list_ex(const char *rel_dir, const char *cursor, const char *glob_pat,
-                           const char *const *exts, size_t n_exts, bool summary_only, mnai_buf_t *jb) {
-    return mnai_op_list_core(rel_dir, cursor, glob_pat, exts, n_exts, summary_only, NULL, jb);
+                           const char *const *exts, size_t n_exts, bool summary_only,
+                           size_t max_bytes, bool verbose, mnai_buf_t *jb) {
+    return mnai_op_list_core(rel_dir, cursor, glob_pat, exts, n_exts, summary_only, max_bytes, verbose, NULL, jb);
 }
 static int mnai_op_list(const char *rel_dir, const char *cursor, mnai_buf_t *jb) {
-    return mnai_op_list_ex(rel_dir, cursor, NULL, NULL, 0U, false, jb);
+    return mnai_op_list_ex(rel_dir, cursor, NULL, NULL, 0U, false, 0U, false, jb);
 }
 
 /* =========================================================================
@@ -5341,6 +5789,9 @@ typedef struct {
     uint64_t offset;
     bool count_only;
     bool schema_only;
+    bool include_rows;
+    bool include_meta;
+    size_t max_bytes;
 } mnai_qreq_t;
 
 typedef struct { uint64_t hi; uint64_t lo; } mnai_i128_t;
@@ -5498,8 +5949,8 @@ static bool mnai_i384_parse_dec(const char *p, size_t len, mnai_i384_t *out) {
     if (p[i] == '-') { neg = true; ++i; }
     if (i >= len) { return false; }
     uint64_t w[6] = { 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL };
-    const uint64_t max_top = neg ? 0x8000000000000000ULL : 0x7FFFFFFFFFFFFFFFULL;
-    const uint64_t max_rest = neg ? 0ULL : UINT64_MAX;
+    const uint64_t max_top = 0x7FFFFFFFFFFFFFFFULL;
+    const uint64_t max_rest = UINT64_MAX;
     for (; i < len; ++i) {
         if (p[i] < '0' || p[i] > '9') { return false; }
         uint64_t carry = (uint64_t)(p[i] - '0');
@@ -5636,6 +6087,153 @@ static void mnai_i384_divmod_u64(mnai_i384_t a, uint64_t den, mnai_i384_t *out_q
         }
     }
     if (out_r != NULL) { *out_r = rem; }
+}
+static bool mnai_i384_from_mag(const uint64_t mag[6], bool neg, mnai_i384_t *out) {
+    bool is_z = ((mag[0] | mag[1] | mag[2] | mag[3] | mag[4] | mag[5]) == 0ULL);
+    if (is_z) {
+        memset(out, 0, sizeof(*out));
+        return true;
+    }
+    if (neg) {
+        if (mag[5] > 0x8000000000000000ULL) { return false; }
+        if (mag[5] == 0x8000000000000000ULL && (mag[0] | mag[1] | mag[2] | mag[3] | mag[4]) != 0ULL) { return false; }
+        uint64_t carry = 1ULL;
+        for (int k = 0; k < 6; ++k) {
+            uint64_t inv = ~mag[k];
+            uint64_t sum = inv + carry;
+            carry = (sum < inv) ? 1ULL : 0ULL;
+            out->w[k] = sum;
+        }
+    } else {
+        if ((mag[5] >> 63) != 0ULL) { return false; }
+        for (int k = 0; k < 6; ++k) { out->w[k] = mag[k]; }
+    }
+    return true;
+}
+static bool mnai_i384_mul_checked(mnai_i384_t a, mnai_i384_t b, mnai_i384_t *out) {
+    if (mnai_i384_is_zero(a) || mnai_i384_is_zero(b)) {
+        memset(out, 0, sizeof(*out));
+        return true;
+    }
+    bool neg = (mnai_i384_is_neg(a) != mnai_i384_is_neg(b));
+    uint64_t ua[6], ub[6];
+    mnai_i384_abs_limbs(a, ua);
+    mnai_i384_abs_limbs(b, ub);
+    uint32_t al[12], bl[12];
+    for (int k = 0; k < 6; ++k) {
+        al[2 * k]     = (uint32_t)(ua[k] & 0xFFFFFFFFULL);
+        al[2 * k + 1] = (uint32_t)(ua[k] >> 32);
+        bl[2 * k]     = (uint32_t)(ub[k] & 0xFFFFFFFFULL);
+        bl[2 * k + 1] = (uint32_t)(ub[k] >> 32);
+    }
+    uint32_t res[24];
+    memset(res, 0, sizeof(res));
+    for (int i = 0; i < 12; ++i) {
+        if (al[i] == 0U) { continue; }
+        uint64_t carry = 0ULL;
+        for (int j = 0; j < 12; ++j) {
+            uint64_t prod = (uint64_t)al[i] * (uint64_t)bl[j] + (uint64_t)res[i + j] + carry;
+            res[i + j] = (uint32_t)(prod & 0xFFFFFFFFULL);
+            carry = prod >> 32;
+        }
+        int k = i + 12;
+        while (carry != 0ULL && k < 24) {
+            uint64_t s = (uint64_t)res[k] + carry;
+            res[k] = (uint32_t)(s & 0xFFFFFFFFULL);
+            carry = s >> 32;
+            ++k;
+        }
+    }
+    for (int k = 12; k < 24; ++k) {
+        if (res[k] != 0U) { return false; }
+    }
+    uint64_t p[6];
+    for (int k = 0; k < 6; ++k) {
+        p[k] = (uint64_t)res[2 * k] | ((uint64_t)res[2 * k + 1] << 32);
+    }
+    return mnai_i384_from_mag(p, neg, out);
+}
+static void mnai_u384_divmod(const uint64_t num[6], const uint64_t den[6],
+                             uint64_t out_q[6], uint64_t out_r[6]) {
+    uint64_t q[6] = {0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+    uint64_t r[6] = {0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL};
+    int top_limb = 5;
+    while (top_limb >= 0 && num[top_limb] == 0ULL) { --top_limb; }
+    for (int limb = top_limb; limb >= 0; --limb) {
+        uint64_t word = num[limb];
+        for (int bit = 63; bit >= 0; --bit) {
+            uint64_t carry = (word >> bit) & 1ULL;
+            for (int k = 0; k < 6; ++k) {
+                uint64_t next_c = r[k] >> 63;
+                r[k] = (r[k] << 1) | carry;
+                carry = next_c;
+            }
+            bool ge = (carry != 0ULL);
+            if (!ge) {
+                ge = true;
+                for (int k = 5; k >= 0; --k) {
+                    if (r[k] < den[k]) { ge = false; break; }
+                    if (r[k] > den[k]) { ge = true; break; }
+                }
+            }
+            if (ge) {
+                uint64_t borrow = 0ULL;
+                for (int k = 0; k < 6; ++k) {
+                    uint64_t dk = den[k];
+                    uint64_t d1 = r[k] - dk;
+                    uint64_t b1 = (r[k] < dk) ? 1ULL : 0ULL;
+                    uint64_t d2 = d1 - borrow;
+                    uint64_t b2 = (d1 < borrow) ? 1ULL : 0ULL;
+                    r[k] = d2;
+                    borrow = b1 | b2;
+                }
+                q[limb] |= (1ULL << bit);
+            }
+        }
+    }
+    if (out_q != NULL) { for (int k = 0; k < 6; ++k) { out_q[k] = q[k]; } }
+    if (out_r != NULL) { for (int k = 0; k < 6; ++k) { out_r[k] = r[k]; } }
+}
+static bool mnai_i384_floordivmod(mnai_i384_t a, mnai_i384_t b,
+                                  mnai_i384_t *out_q, mnai_i384_t *out_r) {
+    if (mnai_i384_is_zero(b)) { return false; }
+    bool a_neg = mnai_i384_is_neg(a);
+    bool b_neg = mnai_i384_is_neg(b);
+    uint64_t ua[6], ub[6], uq[6], ur[6];
+    mnai_i384_abs_limbs(a, ua);
+    mnai_i384_abs_limbs(b, ub);
+    mnai_u384_divmod(ua, ub, uq, ur);
+    bool r_nz = ((ur[0] | ur[1] | ur[2] | ur[3] | ur[4] | ur[5]) != 0ULL);
+    bool diff_sign = (a_neg != b_neg);
+    uint64_t qmag[6], rmag[6];
+    for (int k = 0; k < 6; ++k) { qmag[k] = uq[k]; rmag[k] = ur[k]; }
+    bool q_neg = diff_sign;
+    bool r_neg = b_neg;
+    if (diff_sign && r_nz) {
+        /* q = -(uq + 1), r = sign(b) * (ub - ur) */
+        uint64_t carry = 1ULL;
+        for (int k = 0; k < 6; ++k) {
+            uint64_t s = qmag[k] + carry;
+            carry = (s < qmag[k]) ? 1ULL : 0ULL;
+            qmag[k] = s;
+        }
+        uint64_t borrow = 0ULL;
+        for (int k = 0; k < 6; ++k) {
+            uint64_t d1 = ub[k] - ur[k];
+            uint64_t b1 = (ub[k] < ur[k]) ? 1ULL : 0ULL;
+            uint64_t d2 = d1 - borrow;
+            uint64_t b2 = (d1 < borrow) ? 1ULL : 0ULL;
+            rmag[k] = d2;
+            borrow = b1 | b2;
+        }
+    }
+    if (out_q != NULL) {
+        if (!mnai_i384_from_mag(qmag, q_neg, out_q)) { return false; }
+    }
+    if (out_r != NULL) {
+        if (!mnai_i384_from_mag(rmag, r_neg, out_r)) { return false; }
+    }
+    return true;
 }
 static bool mnai_i384_add_checked(mnai_i384_t a, mnai_i384_t b, mnai_i384_t *out) {
     mnai_i384_t r;
@@ -5956,7 +6554,7 @@ static bool mnai_parse_strict_num_ex(const char *s, size_t n, double *out_d, boo
     while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) { ++a; }
     while (b > a && (s[b - 1U] == ' ' || s[b - 1U] == '\t' || s[b - 1U] == '\r' || s[b - 1U] == '\n')) { --b; }
     size_t len = b - a;
-    if (len == 0U || len >= 96U) { return false; }
+    if (len == 0U || len >= 128U) { return false; }
     const char *p = s + a;
     size_t i = 0U;
     if (p[i] == '-') { ++i; }
@@ -5982,7 +6580,7 @@ static bool mnai_parse_strict_num_ex(const char *s, size_t n, double *out_d, boo
         while (i < len && p[i] >= '0' && p[i] <= '9') { ++i; }
     }
     if (i != len) { return false; }
-    char buf[100];
+    char buf[128];
     memcpy(buf, p, len); buf[len] = '\0';
     bool got_i384 = false;
     mnai_i384_t iv384 = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
@@ -5997,10 +6595,9 @@ static bool mnai_parse_strict_num_ex(const char *s, size_t n, double *out_d, boo
         } else if (mnai_i384_parse_dec(buf, len, &iv384)) {
             got_i384 = true;
         }
-        if (got_i384) {
-            if (out_has_i384 != NULL) { *out_has_i384 = true; }
-            if (out_i384 != NULL) { *out_i384 = iv384; }
-        }
+        if (!got_i384) { return false; }
+        if (out_has_i384 != NULL) { *out_has_i384 = true; }
+        if (out_i384 != NULL) { *out_i384 = iv384; }
     }
     if (got_i384) {
         if (out_d != NULL) { *out_d = mnai_i384_to_double(iv384); }
@@ -6524,6 +7121,8 @@ typedef struct mnai_qagg_acc_s {
     double min_v;
     double max_v;
     mnai_i384_t sum_i384;
+    mnai_i384_t min_i384;
+    mnai_i384_t max_i384;
     int64_t min_i64;
     int64_t max_i64;
     bool has_num;
@@ -6531,6 +7130,8 @@ typedef struct mnai_qagg_acc_s {
     bool sum_is_int;
     bool min_is_i64;
     bool max_is_i64;
+    bool min_is_i384;
+    bool max_is_i384;
     bool oom;
     mnai_hist_t distinct;
     bool distinct_capped;
@@ -6661,17 +7262,25 @@ static void mnai_qagg_acc_step(mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp, c
     if (!a->has_num) {
         a->has_num = true;
         a->min_v = c->num; a->min_is_i64 = c->has_i64; a->min_i64 = c->has_i64 ? c->i64 : 0;
+        a->min_is_i384 = c->has_i384;
+        if (c->has_i384) { a->min_i384 = c->i384; } else { memset(&a->min_i384, 0, sizeof(a->min_i384)); }
         a->max_v = c->num; a->max_is_i64 = c->has_i64; a->max_i64 = c->has_i64 ? c->i64 : 0;
+        a->max_is_i384 = c->has_i384;
+        if (c->has_i384) { a->max_i384 = c->i384; } else { memset(&a->max_i384, 0, sizeof(a->max_i384)); }
         a->sum = c->num;
         a->sum_overflow = false;
         if (c->has_i384) { a->sum_is_int = true; a->sum_i384 = c->i384; }
         else { a->sum_is_int = false; memset(&a->sum_i384, 0, sizeof(a->sum_i384)); }
     } else {
-        if (mnai_qcmp_num(c->num, c->has_i64, c->i64, a->min_v, a->min_is_i64, a->min_i64) < 0) {
+        if (mnai_qcmp_num_i384(c->num, c->has_i384, c->i384, a->min_v, a->min_is_i384, a->min_i384) < 0) {
             a->min_v = c->num; a->min_is_i64 = c->has_i64; a->min_i64 = c->has_i64 ? c->i64 : 0;
+            a->min_is_i384 = c->has_i384;
+            if (c->has_i384) { a->min_i384 = c->i384; } else { memset(&a->min_i384, 0, sizeof(a->min_i384)); }
         }
-        if (mnai_qcmp_num(c->num, c->has_i64, c->i64, a->max_v, a->max_is_i64, a->max_i64) > 0) {
+        if (mnai_qcmp_num_i384(c->num, c->has_i384, c->i384, a->max_v, a->max_is_i384, a->max_i384) > 0) {
             a->max_v = c->num; a->max_is_i64 = c->has_i64; a->max_i64 = c->has_i64 ? c->i64 : 0;
+            a->max_is_i384 = c->has_i384;
+            if (c->has_i384) { a->max_i384 = c->i384; } else { memset(&a->max_i384, 0, sizeof(a->max_i384)); }
         }
         if (a->sum_is_int) {
             mnai_i384_t ns = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
@@ -6696,8 +7305,11 @@ static void mnai_qagg_acc_step(mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp, c
 }
 static void mnai_qagg_set_i384(mnai_i384_t val,
                                bool *out_valid, bool *out_is_i64, int64_t *out_i64,
-                               bool *out_is_i128, mnai_i128_t *out_i128, double *out_dbl) {
+                               bool *out_is_i128, mnai_i128_t *out_i128,
+                               bool *out_is_i384, mnai_i384_t *out_i384, double *out_dbl) {
     *out_valid = true;
+    if (out_is_i384 != NULL) { *out_is_i384 = true; }
+    if (out_i384 != NULL) { *out_i384 = val; }
     mnai_i128_t s128 = {0ULL, 0ULL};
     if (mnai_i384_fits_i128(val, &s128)) {
         uint64_t sign_hi = ((s128.lo >> 63) != 0ULL) ? UINT64_MAX : 0ULL;
@@ -6714,13 +7326,16 @@ static void mnai_qagg_set_i384(mnai_i384_t val,
     }
     *out_dbl = mnai_i384_to_double(val);
 }
-static void mnai_qagg_eval(const mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp,
-                           bool *out_valid, bool *out_is_u64, uint64_t *out_u64,
-                           bool *out_is_i64, int64_t *out_i64,
-                           bool *out_is_i128, mnai_i128_t *out_i128, double *out_dbl) {
+static void mnai_qagg_eval_ex(const mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp,
+                              bool *out_valid, bool *out_is_u64, uint64_t *out_u64,
+                              bool *out_is_i64, int64_t *out_i64,
+                              bool *out_is_i128, mnai_i128_t *out_i128,
+                              bool *out_is_i384, mnai_i384_t *out_i384, double *out_dbl) {
     *out_valid = false; *out_is_u64 = false; *out_u64 = 0ULL;
     *out_is_i64 = false; *out_i64 = 0;
     *out_is_i128 = false; out_i128->hi = 0ULL; out_i128->lo = 0ULL;
+    if (out_is_i384 != NULL) { *out_is_i384 = false; }
+    if (out_i384 != NULL) { memset(out_i384, 0, sizeof(*out_i384)); }
     *out_dbl = 0.0;
     if (sp->op == MNAI_QAGG_COUNT_ALL || sp->op == MNAI_QAGG_COUNT_NN || sp->op == MNAI_QAGG_COUNT_DISTINCT) {
         *out_valid = true; *out_is_u64 = true; *out_u64 = a->cnt;
@@ -6737,7 +7352,7 @@ static void mnai_qagg_eval(const mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp,
         if (rem == 0ULL) {
             const mnai_qpct_val_t *v = &src->pct_vals[lo];
             if (v->is_int) {
-                mnai_qagg_set_i384(v->i384, out_valid, out_is_i64, out_i64, out_is_i128, out_i128, out_dbl);
+                mnai_qagg_set_i384(v->i384, out_valid, out_is_i64, out_i64, out_is_i128, out_i128, out_is_i384, out_i384, out_dbl);
             } else {
                 *out_valid = true;
                 *out_dbl = (v->d == 0.0) ? 0.0 : v->d;
@@ -6754,18 +7369,36 @@ static void mnai_qagg_eval(const mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp,
         if (v1p->is_int) { i1 = v1p->i384; e1 = true; }
         else { e1 = mnai_double_to_i384_exact(v1p->d, &i1); }
         if (e0 && e1) {
-            mnai_i384_t t0, t1, wnum;
-            if (mnai_i384_mul_u64_checked(i0, 100ULL - rem, &t0) &&
-                mnai_i384_mul_u64_checked(i1, rem, &t1) &&
-                mnai_i384_add_checked(t0, t1, &wnum)) {
-                mnai_i384_t quot;
-                uint64_t mod = 0ULL;
-                mnai_i384_divmod_u64(wnum, 100ULL, &quot, &mod);
-                if (mod == 0ULL) {
-                    mnai_qagg_set_i384(quot, out_valid, out_is_i64, out_i64, out_is_i128, out_i128, out_dbl);
+            if (mnai_i384_cmp(i0, i1) == 0) {
+                mnai_qagg_set_i384(i0, out_valid, out_is_i64, out_i64, out_is_i128, out_i128, out_is_i384, out_i384, out_dbl);
+                return;
+            }
+            mnai_i384_t q0, q1, qt0, qt1, qsum, qfinal;
+            uint64_t m0 = 0ULL, m1 = 0ULL;
+            mnai_i384_divmod_u64(i0, 100ULL, &q0, &m0);
+            mnai_i384_divmod_u64(i1, 100ULL, &q1, &m1);
+            int64_t r0 = mnai_i384_is_neg(i0) ? -(int64_t)m0 : (int64_t)m0;
+            int64_t r1 = mnai_i384_is_neg(i1) ? -(int64_t)m1 : (int64_t)m1;
+            int64_t rnum = (int64_t)(100ULL - rem) * r0 + (int64_t)rem * r1;
+            int64_t rq = rnum / 100;
+            int64_t rm = rnum % 100;
+            if (mnai_i384_mul_u64_checked(q0, 100ULL - rem, &qt0) &&
+                mnai_i384_mul_u64_checked(q1, rem, &qt1) &&
+                mnai_i384_add_checked(qt0, qt1, &qsum) &&
+                mnai_i384_add_checked(qsum, mnai_i384_from_i64(rq), &qfinal)) {
+                if (rm == 0) {
+                    mnai_qagg_set_i384(qfinal, out_valid, out_is_i64, out_i64, out_is_i128, out_i128, out_is_i384, out_i384, out_dbl);
                     return;
                 }
-                double dres = mnai_i384_div_u64_to_double(wnum, 100ULL);
+                double dres = 0.0;
+                mnai_i384_t t0, t1, wnum;
+                if (mnai_i384_mul_u64_checked(i0, 100ULL - rem, &t0) &&
+                    mnai_i384_mul_u64_checked(i1, rem, &t1) &&
+                    mnai_i384_add_checked(t0, t1, &wnum)) {
+                    dres = mnai_i384_div_u64_to_double(wnum, 100ULL);
+                } else {
+                    dres = mnai_i384_to_double(qfinal) + (double)rm / 100.0;
+                }
                 if (!mnai_dbl_finite(dres)) { return; }
                 *out_valid = true;
                 *out_dbl = (dres == 0.0) ? 0.0 : dres;
@@ -6847,21 +7480,24 @@ static void mnai_qagg_eval(const mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp,
     }
     if (!a->has_num) { return; }
     if (sp->op == MNAI_QAGG_MIN) {
-        *out_valid = true; *out_is_i64 = a->min_is_i64; *out_i64 = a->min_i64; *out_dbl = a->min_v;
+        if (a->min_is_i384) {
+            mnai_qagg_set_i384(a->min_i384, out_valid, out_is_i64, out_i64, out_is_i128, out_i128, out_is_i384, out_i384, out_dbl);
+        } else {
+            *out_valid = true; *out_is_i64 = a->min_is_i64; *out_i64 = a->min_i64; *out_dbl = a->min_v;
+        }
         return;
     }
     if (sp->op == MNAI_QAGG_MAX) {
-        *out_valid = true; *out_is_i64 = a->max_is_i64; *out_i64 = a->max_i64; *out_dbl = a->max_v;
+        if (a->max_is_i384) {
+            mnai_qagg_set_i384(a->max_i384, out_valid, out_is_i64, out_i64, out_is_i128, out_i128, out_is_i384, out_i384, out_dbl);
+        } else {
+            *out_valid = true; *out_is_i64 = a->max_is_i64; *out_i64 = a->max_i64; *out_dbl = a->max_v;
+        }
         return;
     }
     if (sp->op == MNAI_QAGG_SUM) {
         if (a->sum_is_int) {
-            mnai_i128_t s128 = {0ULL, 0ULL};
-            if (mnai_i384_fits_i128(a->sum_i384, &s128)) {
-                *out_valid = true; *out_is_i128 = true; *out_i128 = s128; *out_dbl = mnai_i128_to_double(s128);
-                return;
-            }
-            *out_valid = true; *out_dbl = mnai_i384_to_double(a->sum_i384);
+            mnai_qagg_set_i384(a->sum_i384, out_valid, out_is_i64, out_i64, out_is_i128, out_i128, out_is_i384, out_i384, out_dbl);
             return;
         }
         if (a->sum_overflow) { return; }
@@ -6873,12 +7509,45 @@ static void mnai_qagg_eval(const mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp,
     if (!mnai_dbl_finite(avg)) { return; }
     *out_valid = true; *out_dbl = (avg == 0.0) ? 0.0 : avg;
 }
+static void mnai_qagg_eval(const mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp,
+                           bool *out_valid, bool *out_is_u64, uint64_t *out_u64,
+                           bool *out_is_i64, int64_t *out_i64,
+                           bool *out_is_i128, mnai_i128_t *out_i128, double *out_dbl) {
+    mnai_qagg_eval_ex(a, sp, out_valid, out_is_u64, out_u64, out_is_i64, out_i64, out_is_i128, out_i128, NULL, NULL, out_dbl);
+}
 static void mnai_qagg_emit_val(mnai_buf_t *out, const mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp) {
-    bool valid = false, is_u64 = false, is_i64 = false, is_i128 = false;
-    uint64_t u64 = 0ULL; int64_t i64 = 0; mnai_i128_t i128 = {0ULL, 0ULL}; double dv = 0.0;
-    mnai_qagg_eval(a, sp, &valid, &is_u64, &u64, &is_i64, &i64, &is_i128, &i128, &dv);
+    if (a->has_num) {
+        if (sp->op == MNAI_QAGG_SUM && a->sum_is_int) {
+            char dec[128];
+            size_t dn = mnai_i384_to_dec(a->sum_i384, dec);
+            mnai_buf_put(out, dec, dn);
+            return;
+        }
+        if (sp->op == MNAI_QAGG_MIN && a->min_is_i384) {
+            char dec[128];
+            size_t dn = mnai_i384_to_dec(a->min_i384, dec);
+            mnai_buf_put(out, dec, dn);
+            return;
+        }
+        if (sp->op == MNAI_QAGG_MAX && a->max_is_i384) {
+            char dec[128];
+            size_t dn = mnai_i384_to_dec(a->max_i384, dec);
+            mnai_buf_put(out, dec, dn);
+            return;
+        }
+    }
+    bool valid = false, is_u64 = false, is_i64 = false, is_i128 = false, is_i384 = false;
+    uint64_t u64 = 0ULL; int64_t i64 = 0; mnai_i128_t i128 = {0ULL, 0ULL};
+    mnai_i384_t i384 = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}}; double dv = 0.0;
+    mnai_qagg_eval_ex(a, sp, &valid, &is_u64, &u64, &is_i64, &i64, &is_i128, &i128, &is_i384, &i384, &dv);
     if (!valid) { mnai_buf_puts(out, "null"); return; }
     if (is_u64) { mnai_buf_u64(out, u64); return; }
+    if (is_i384) {
+        char dec[128];
+        size_t dn = mnai_i384_to_dec(i384, dec);
+        mnai_buf_put(out, dec, dn);
+        return;
+    }
     if (is_i128) {
         char dec[48];
         size_t dn = mnai_i128_to_dec(i128, dec);
@@ -7749,7 +8418,13 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
     uint64_t limit = req->has_limit ? req->limit : 50ULL;
     if (limit > 200ULL) { limit = 200ULL; }
     uint64_t offset = req->offset;
-    bool emit_rows = !req->count_only && !req->schema_only && req->n_having == 0U;
+    bool emit_rows = !req->count_only && !req->schema_only && req->n_having == 0U &&
+                     (req->include_rows || (req->n_aggs == 0U && req->n_group_by == 0U));
+    size_t row_soft_cap = (req->max_bytes > 0U)
+        ? ((req->max_bytes > MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : req->max_bytes)
+        : MNAI_DEFAULT_SOFT_CAP_BYTES;
+    size_t row_pad = (row_soft_cap > 2048U) ? 320U : 192U;
+    bool rows_soft_capped = false;
     bool order_is_call_syntax = req->order_by.enabled && mnai_qorder_is_call_syntax(req->order_by.field);
     bool order_is_grp_metric = false;
     if (req->order_by.enabled && req->n_group_by > 0U) {
@@ -7995,12 +8670,22 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
                     }
                     mnai_buf_free(&one);
                 } else if (emit_rows && (uint64_t)midx >= offset) {
-                    if ((uint64_t)ret_rows >= limit) { truncated = true; }
-                    else if (rows_buf.n > MNAI_MAX_READ_BYTES) { rows_overflow = true; }
+                    if ((uint64_t)ret_rows >= limit || rows_soft_capped) { truncated = true; }
                     else {
-                        if (ret_rows++) { mnai_buf_putc(&rows_buf, ','); }
-                        mnai_qemit_csv_row(&rows_buf, &columns, cur_row, row_masked, req, &redacted, &sinfo);
-                        if (rows_buf.n > MNAI_MAX_READ_BYTES) { rows_overflow = true; }
+                        mnai_buf_t one; mnai_buf_init(&one);
+                        mnai_qemit_csv_row(&one, &columns, cur_row, row_masked, req, &redacted, &sinfo);
+                        if (one.bad) { mnai_buf_free(&one); mem_err = true; break; }
+                        size_t need = rows_buf.n + (ret_rows > 0U ? 1U : 0U) + one.n + row_pad;
+                        bool fits = (need <= row_soft_cap) ||
+                                    (ret_rows == 0U && req->max_bytes == 0U && one.n + 384U <= MNAI_MAX_READ_BYTES);
+                        if (fits) {
+                            if (ret_rows++) { mnai_buf_putc(&rows_buf, ','); }
+                            mnai_buf_put(&rows_buf, one.d, one.n);
+                        } else {
+                            truncated = true;
+                            rows_soft_capped = true;
+                        }
+                        mnai_buf_free(&one);
                     }
                 }
             }
@@ -8191,12 +8876,22 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
                     }
                     mnai_buf_free(&one);
                 } else if (emit_rows && (uint64_t)midx >= offset) {
-                    if ((uint64_t)ret_rows >= limit) { truncated = true; }
-                    else if (rows_buf.n > MNAI_MAX_READ_BYTES) { rows_overflow = true; }
+                    if ((uint64_t)ret_rows >= limit || rows_soft_capped) { truncated = true; }
                     else {
-                        if (ret_rows++) { mnai_buf_putc(&rows_buf, ','); }
-                        mnai_qemit_jval_row(&rows_buf, rec, req, &redacted, &sinfo);
-                        if (rows_buf.n > MNAI_MAX_READ_BYTES) { rows_overflow = true; }
+                        mnai_buf_t one; mnai_buf_init(&one);
+                        mnai_qemit_jval_row(&one, rec, req, &redacted, &sinfo);
+                        if (one.bad) { mnai_buf_free(&one); mem_err = true; break; }
+                        size_t need = rows_buf.n + (ret_rows > 0U ? 1U : 0U) + one.n + row_pad;
+                        bool fits = (need <= row_soft_cap) ||
+                                    (ret_rows == 0U && req->max_bytes == 0U && one.n + 384U <= MNAI_MAX_READ_BYTES);
+                        if (fits) {
+                            if (ret_rows++) { mnai_buf_putc(&rows_buf, ','); }
+                            mnai_buf_put(&rows_buf, one.d, one.n);
+                        } else {
+                            truncated = true;
+                            rows_soft_capped = true;
+                        }
+                        mnai_buf_free(&one);
                     }
                 }
             }
@@ -8311,12 +9006,22 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
                     }
                     mnai_buf_free(&one);
                 } else if (emit_rows && (uint64_t)midx >= offset) {
-                    if ((uint64_t)ret_rows >= limit) { truncated = true; }
-                    else if (rows_buf.n > MNAI_MAX_READ_BYTES) { rows_overflow = true; }
+                    if ((uint64_t)ret_rows >= limit || rows_soft_capped) { truncated = true; }
                     else {
-                        if (ret_rows++) { mnai_buf_putc(&rows_buf, ','); }
-                        mnai_qemit_jval_row(&rows_buf, rec, req, &redacted, &sinfo);
-                        if (rows_buf.n > MNAI_MAX_READ_BYTES) { rows_overflow = true; }
+                        mnai_buf_t one; mnai_buf_init(&one);
+                        mnai_qemit_jval_row(&one, rec, req, &redacted, &sinfo);
+                        if (one.bad) { mnai_buf_free(&one); mem_err = true; break; }
+                        size_t need = rows_buf.n + (ret_rows > 0U ? 1U : 0U) + one.n + row_pad;
+                        bool fits = (need <= row_soft_cap) ||
+                                    (ret_rows == 0U && req->max_bytes == 0U && one.n + 384U <= MNAI_MAX_READ_BYTES);
+                        if (fits) {
+                            if (ret_rows++) { mnai_buf_putc(&rows_buf, ','); }
+                            mnai_buf_put(&rows_buf, one.d, one.n);
+                        } else {
+                            truncated = true;
+                            rows_soft_capped = true;
+                        }
+                        mnai_buf_free(&one);
                     }
                 }
             }
@@ -8346,7 +9051,10 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
         }
         if ((uint64_t)matched_rows > offset + limit) { truncated = true; }
         for (size_t i = (size_t)offset; i < topk_n && (uint64_t)ret_rows < limit; ++i) {
-            if (rows_buf.n + topk[i].jlen > MNAI_MAX_READ_BYTES) { rows_overflow = true; break; }
+            size_t need = rows_buf.n + (ret_rows > 0U ? 1U : 0U) + topk[i].jlen + row_pad;
+            bool fits = (need <= row_soft_cap) ||
+                        (ret_rows == 0U && req->max_bytes == 0U && topk[i].jlen + 384U <= MNAI_MAX_READ_BYTES);
+            if (!fits) { truncated = true; rows_soft_capped = true; break; }
             if (ret_rows++) { mnai_buf_putc(&rows_buf, ','); }
             mnai_buf_put(&rows_buf, topk[i].json, topk[i].jlen);
         }
@@ -8452,8 +9160,10 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
     mnai_buf_puts(&out, "{\"status\":\"ok\"");
     if (req->id != NULL && req->id[0] != '\0') { mnai_buf_puts(&out, ",\"id\":\""); mnai_buf_json_esc(&out, req->id, strlen(req->id)); mnai_buf_putc(&out, '"'); }
     mnai_buf_puts(&out, ",\"path\":\""); mnai_buf_json_esc(&out, path, strlen(path));
-    mnai_buf_puts(&out, "\",\"format\":\""); mnai_buf_puts(&out, fmt);
-    mnai_buf_puts(&out, "\",\"sha256\":\""); mnai_buf_puts(&out, (redacted || file_red) ? "[REDACTED]" : sha_hex); mnai_buf_putc(&out, '"');
+    mnai_buf_puts(&out, "\",\"format\":\""); mnai_buf_puts(&out, fmt); mnai_buf_putc(&out, '"');
+    if (req->schema_only || req->include_meta) {
+        mnai_buf_puts(&out, ",\"sha256\":\""); mnai_buf_puts(&out, (redacted || file_red) ? "[REDACTED]" : sha_hex); mnai_buf_putc(&out, '"');
+    }
     if (resolved_ap != NULL) {
         mnai_buf_puts(&out, ",\"resolved_array_path\":");
         mnai_qemit_str_redacted(&out, resolved_ap, strlen(resolved_ap), &redacted, &sinfo);
@@ -8468,12 +9178,15 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
     if (root_meta_buf.n > 0U) {
         mnai_buf_puts(&out, ",\"root_metadata\":{"); mnai_buf_put(&out, root_meta_buf.d, root_meta_buf.n); mnai_buf_putc(&out, '}');
     }
-    mnai_buf_puts(&out, ",\"columns\":[");
-    for (size_t i = 0U; i < columns.n; ++i) {
-        if (i > 0U) { mnai_buf_putc(&out, ','); }
-        mnai_qemit_str_redacted(&out, columns.v[i], strlen(columns.v[i]), &redacted, &sinfo);
+    if (req->schema_only || req->include_meta) {
+        mnai_buf_puts(&out, ",\"columns\":[");
+        for (size_t i = 0U; i < columns.n; ++i) {
+            if (i > 0U) { mnai_buf_putc(&out, ','); }
+            mnai_qemit_str_redacted(&out, columns.v[i], strlen(columns.v[i]), &redacted, &sinfo);
+        }
+        mnai_buf_putc(&out, ']');
     }
-    mnai_buf_puts(&out, "],\"total_rows\":"); mnai_buf_u64(&out, (uint64_t)total_rows);
+    mnai_buf_puts(&out, ",\"total_rows\":"); mnai_buf_u64(&out, (uint64_t)total_rows);
     if (req->n_having == 0U) {
         mnai_buf_puts(&out, ",\"matched_rows\":"); mnai_buf_u64(&out, (uint64_t)matched_rows);
         mnai_buf_puts(&out, ",\"returned_rows\":"); mnai_buf_u64(&out, (uint64_t)ret_rows);
@@ -8520,7 +9233,8 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
         mnai_buf_putc(&out, '}');
     }
     if (req->n_group_by > 0U) {
-        if (req->n_having == 0U) {
+        bool emit_gs = (req->n_aggs > 0U || req->order_by.enabled || req->n_having > 0U);
+        if (req->n_having == 0U && (!emit_gs || req->include_meta)) {
             mnai_buf_puts(&out, ",\"histograms\":{");
             for (size_t gi = 0U; gi < req->n_group_by; ++gi) {
                 if (gi > 0U) { mnai_buf_putc(&out, ','); }
@@ -8536,7 +9250,7 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
             }
             mnai_buf_putc(&out, '}');
         }
-        if (req->n_aggs > 0U || req->order_by.enabled || req->n_having > 0U) {
+        if (emit_gs) {
             g_mnai_qgrp_sort_agg = -1;
             g_mnai_qgrp_sort_desc = req->order_by.enabled ? req->order_by.desc : true;
             g_mnai_qgrp_specs = req->aggs;
@@ -8580,6 +9294,9 @@ static int mnai_op_query_content(const char *path, const char *content, size_t c
     }
     if (emit_rows) {
         mnai_buf_puts(&out, ",\"rows\":["); mnai_buf_put(&out, rows_buf.d, rows_buf.n); mnai_buf_putc(&out, ']');
+        if (rows_soft_capped) {
+            mnai_buf_puts(&out, ",\"hint\":\"Rows capped at byte budget; narrow select/filters/limit, pass max_bytes, or use calc/aggregates.\"");
+        }
     }
     mnai_buf_putc(&out, '}');
 
@@ -13368,13 +14085,17 @@ enum {
     MNAI_DIAG_GRP_DEFAULT = 0,
     MNAI_DIAG_GRP_CODE = 1,
     MNAI_DIAG_GRP_FILE = 2,
-    MNAI_DIAG_GRP_LOCATION = 3
+    MNAI_DIAG_GRP_LOCATION = 3,
+    MNAI_DIAG_GRP_FILE_LINE = 4
 };
 
 typedef struct {
     bool summary_only;
     int group_by;
     uint64_t min_count;
+    const char *message_contains;
+    bool include_breakdowns;
+    size_t max_bytes;
 } mnai_diag_opts_t;
 
 static bool mnai_parse_diag_group_by(const char *s, int *out_gb) {
@@ -13382,6 +14103,7 @@ static bool mnai_parse_diag_group_by(const char *s, int *out_gb) {
     if (strcmp(s, "code") == 0) { *out_gb = MNAI_DIAG_GRP_CODE; return true; }
     if (strcmp(s, "file") == 0) { *out_gb = MNAI_DIAG_GRP_FILE; return true; }
     if (strcmp(s, "location") == 0) { *out_gb = MNAI_DIAG_GRP_LOCATION; return true; }
+    if (strcmp(s, "file_line") == 0) { *out_gb = MNAI_DIAG_GRP_FILE_LINE; return true; }
     return false;
 }
 
@@ -13406,6 +14128,7 @@ typedef struct {
 } mnai_cd_file_t;
 typedef struct {
     int sev; /* 2=error, 1=warning, 0=note */
+    bool is_fatal;
     char *code;
     char *msg;
     uint64_t count;
@@ -13419,6 +14142,7 @@ typedef struct {
     uint64_t line;
     uint64_t col;
     int sev; /* highest sev: 2=error, 1=warning, 0=note */
+    bool is_fatal;
     char *code;
     char *msg;
     uint64_t count;
@@ -13444,6 +14168,7 @@ static int mnai_cmp_cd_file(const void *a, const void *b) {
 static int mnai_cmp_cd_grp(const void *a, const void *b) {
     const mnai_cd_grp_t *ga = (const mnai_cd_grp_t *)a, *gb = (const mnai_cd_grp_t *)b;
     if (ga->sev != gb->sev) { return (ga->sev > gb->sev) ? -1 : 1; }
+    if (ga->is_fatal != gb->is_fatal) { return ga->is_fatal ? -1 : 1; }
     if (ga->count != gb->count) { return (ga->count > gb->count) ? -1 : 1; }
     int cc = strcmp(ga->code, gb->code);
     if (cc != 0) { return cc; }
@@ -13453,6 +14178,7 @@ static int mnai_cmp_cd_loc(const void *a, const void *b) {
     const mnai_cd_loc_t *la = (const mnai_cd_loc_t *)a, *lb = (const mnai_cd_loc_t *)b;
     if (la->count != lb->count) { return (la->count > lb->count) ? -1 : 1; }
     if (la->sev != lb->sev) { return (la->sev > lb->sev) ? -1 : 1; }
+    if (la->is_fatal != lb->is_fatal) { return la->is_fatal ? -1 : 1; }
     return strcmp(la->location, lb->location);
 }
 static bool mnai_cd_add_sample(char *samples[4], size_t *io_n, const char *loc) {
@@ -13469,10 +14195,31 @@ static void mnai_strip_ansi(const char *s, size_t n, mnai_buf_t *out) {
     out->n = 0U;
     if (out->d != NULL) { out->d[0] = '\0'; }
     for (size_t i = 0U; i < n;) {
-        if ((unsigned char)s[i] == 0x1BU && i + 1U < n && s[i + 1U] == '[') {
-            i += 2U;
-            while (i < n && !((s[i] >= '@' && s[i] <= '~'))) { ++i; }
-            if (i < n) { ++i; }
+        if ((unsigned char)s[i] == 0x1BU) {
+            ++i;
+            if (i >= n) { break; }
+            unsigned char c1 = (unsigned char)s[i];
+            if (c1 == '[') {
+                ++i;
+                while (i < n && !((unsigned char)s[i] >= 0x40U && (unsigned char)s[i] <= 0x7EU)) { ++i; }
+                if (i < n) { ++i; }
+            } else if (c1 == ']') {
+                ++i;
+                while (i < n) {
+                    if ((unsigned char)s[i] == 0x07U) { ++i; break; }
+                    if ((unsigned char)s[i] == 0x1BU && i + 1U < n && s[i + 1U] == '\\') { i += 2U; break; }
+                    ++i;
+                }
+            } else if (c1 == 'P' || c1 == 'X' || c1 == '^' || c1 == '_') {
+                ++i;
+                while (i < n) {
+                    if ((unsigned char)s[i] == 0x1BU && i + 1U < n && s[i + 1U] == '\\') { i += 2U; break; }
+                    ++i;
+                }
+            } else {
+                while (i < n && (unsigned char)s[i] >= 0x20U && (unsigned char)s[i] <= 0x2FU) { ++i; }
+                if (i < n && (unsigned char)s[i] >= 0x30U && (unsigned char)s[i] <= 0x7EU) { ++i; }
+            }
         } else {
             mnai_buf_putc(out, s[i++]);
         }
@@ -13521,12 +14268,14 @@ static void mnai_diag_norm_path(const char *raw, size_t rlen, char out[256]) {
     }
     memcpy(out, p, pn); out[pn] = '\0';
 }
-static bool mnai_parse_sev_after_loc(const char *s, size_t n, int *out_sev, char out_code[96], const char **out_msg, size_t *out_mlen) {
+static bool mnai_parse_sev_after_loc(const char *s, size_t n, int *out_sev, bool *out_fatal, char out_code[96], const char **out_msg, size_t *out_mlen) {
     while (n > 0U && (*s == ' ' || *s == '\t')) { ++s; --n; }
     out_code[0] = '\0';
+    if (out_fatal != NULL) { *out_fatal = false; }
     int sev = -1;
     size_t adv = 0U;
-    if (n >= 11U && mnai_seg_eq_ci(s, 11U, "fatal error")) { sev = 2; adv = 11U; }
+    bool is_fatal = false;
+    if (n >= 11U && mnai_seg_eq_ci(s, 11U, "fatal error")) { sev = 2; adv = 11U; is_fatal = true; }
     else if (n >= 5U && mnai_seg_eq_ci(s, 5U, "error")) { sev = 2; adv = 5U; }
     else if (n >= 7U && mnai_seg_eq_ci(s, 7U, "warning")) { sev = 1; adv = 7U; }
     else if (n >= 4U && mnai_seg_eq_ci(s, 4U, "note")) { sev = 0; adv = 4U; }
@@ -13561,7 +14310,7 @@ static bool mnai_parse_sev_after_loc(const char *s, size_t n, int *out_sev, char
         if (n == 0U || s[0] != ':') { return false; }
         ++s; --n;
         while (n > 0U && (*s == ' ' || *s == '\t')) { ++s; --n; }
-        *out_sev = sev; *out_msg = s; *out_mlen = n;
+        *out_sev = sev; if (out_fatal != NULL) { *out_fatal = is_fatal; } *out_msg = s; *out_mlen = n;
         return true;
     }
     /* Ruff / flake8 style: "F401 ..." or "E501 ..." or "W291 ..." */
@@ -13581,10 +14330,95 @@ static bool mnai_parse_sev_after_loc(const char *s, size_t n, int *out_sev, char
     }
     return false;
 }
+static bool mnai_diag_is_driver_tool(const char *t, size_t n) {
+    if (t == NULL || n == 0U || n > 256U) { return false; }
+    for (size_t i = 0U; i < n; ++i) {
+        if (t[i] == ' ' || t[i] == '\t') { return false; }
+    }
+    const char *base = t;
+    size_t blen = n;
+    for (size_t i = n; i > 0U; --i) {
+        if (t[i - 1U] == '/' || t[i - 1U] == '\\') {
+            base = t + i;
+            blen = n - i;
+            break;
+        }
+    }
+    if (blen >= 4U && mnai_seg_eq_ci(base + blen - 4U, 4U, ".exe")) { blen -= 4U; }
+    if (blen == 0U) { return false; }
+    static const char *const exact[] = {
+        "link", "collect2", "ld", "ld.lld", "ld.bfd", "ld.gold", "lld", "lld-link",
+        "cc1", "cc1plus", "clang", "clang++", "gcc", "g++"
+    };
+    for (size_t i = 0U; i < sizeof(exact) / sizeof(exact[0]); ++i) {
+        if (mnai_seg_eq_ci(base, blen, exact[i])) { return true; }
+    }
+    static const char *const suffixes[] = {
+        "-ld", "-ld.lld", "-ld.bfd", "-ld.gold", "-gcc", "-g++", "-clang", "-clang++", "-collect2"
+    };
+    for (size_t i = 0U; i < sizeof(suffixes) / sizeof(suffixes[0]); ++i) {
+        size_t sl = strlen(suffixes[i]);
+        if (blen > sl && mnai_seg_eq_ci(base + blen - sl, sl, suffixes[i])) { return true; }
+    }
+    static const char *const ver_prefixes[] = { "gcc-", "g++-", "clang-", "clang++-" };
+    for (size_t i = 0U; i < sizeof(ver_prefixes) / sizeof(ver_prefixes[0]); ++i) {
+        size_t pl = strlen(ver_prefixes[i]);
+        if (blen > pl && mnai_seg_eq_ci(base, pl, ver_prefixes[i])) {
+            bool ver_ok = false;
+            for (size_t k = pl; k < blen; ++k) {
+                char ch = base[k];
+                if (ch >= '0' && ch <= '9') { ver_ok = true; }
+                else if (ch != '.') { ver_ok = false; break; }
+            }
+            if (ver_ok) { return true; }
+        }
+    }
+    return false;
+}
+static bool mnai_diag_seg_contains_ci(const char *s, size_t n, const char *needle) {
+    size_t nl = strlen(needle);
+    if (nl == 0U || nl > n) { return false; }
+    for (size_t i = 0U; i + nl <= n; ++i) {
+        if (mnai_seg_eq_ci(s + i, nl, needle)) { return true; }
+    }
+    return false;
+}
+static bool mnai_diag_is_linker_err_msg(const char *s, size_t n) {
+    if (s == NULL || n < 8U) { return false; }
+    static const char *const benign[] = {
+        "warning:", "note:", "info:", "remark:", "hint:", "help:"
+    };
+    for (size_t i = 0U; i < sizeof(benign) / sizeof(benign[0]); ++i) {
+        size_t bl = strlen(benign[i]);
+        if (n >= bl && mnai_seg_eq_ci(s, bl, benign[i])) { return false; }
+    }
+    static const char *const prefixes[] = {
+        "undefined symbol", "undefined reference", "symbol(s) not found",
+        "cannot find ", "cannot open ", "library not found", "framework not found",
+        "file not found", "duplicate symbol", "multiple definition",
+        "unrecognized option", "unknown option", "final link failed", "ld returned "
+    };
+    for (size_t i = 0U; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+        size_t pl = strlen(prefixes[i]);
+        if (n >= pl && mnai_seg_eq_ci(s, pl, prefixes[i])) { return true; }
+    }
+    if (((n >= 9U && mnai_seg_eq_ci(s, 9U, "library '")) ||
+         (n >= 11U && mnai_seg_eq_ci(s, 11U, "framework '"))) &&
+        mnai_diag_seg_contains_ci(s, n, "not found")) {
+        return true;
+    }
+    if (mnai_diag_seg_contains_ci(s, n, "undefined reference") ||
+        mnai_diag_seg_contains_ci(s, n, "multiple definition") ||
+        mnai_diag_seg_contains_ci(s, n, "symbol(s) not found")) {
+        return true;
+    }
+    return false;
+}
 static bool mnai_parse_compiler_line(const char *s, size_t n, char out_path[256], uint64_t *out_line,
-                                     uint64_t *out_col, int *out_sev, char out_code[96], char out_msg[512],
+                                     uint64_t *out_col, int *out_sev, bool *out_fatal, char out_code[96], char out_msg[512],
                                      bool *out_oom, char out_raw_path[256], bool *out_raw_rel_ok) {
     if (out_oom != NULL) { *out_oom = false; }
+    if (out_fatal != NULL) { *out_fatal = false; }
     if (out_raw_path != NULL) { out_raw_path[0] = '\0'; }
     if (out_raw_rel_ok != NULL) { *out_raw_rel_ok = false; }
     while (n > 0U && (s[0] == ' ' || s[0] == '\t')) { ++s; --n; }
@@ -13610,7 +14444,7 @@ static bool mnai_parse_compiler_line(const char *s, size_t n, char out_path[256]
             while (k < n && s[k] >= '0' && s[k] <= '9' && k - after < 10U) { cv = cv * 10ULL + (uint64_t)(s[k++] - '0'); }
             if (k < n && s[k] == ':') { col = cv; after = k + 1U; }
         }
-        if (after < n && mnai_parse_sev_after_loc(s + after, n - after, out_sev, out_code, &msg_p, &msg_n)) {
+        if (after < n && mnai_parse_sev_after_loc(s + after, n - after, out_sev, out_fatal, out_code, &msg_p, &msg_n)) {
             raw_path = s; raw_plen = i; *out_line = ln; *out_col = col; parsed = true;
         }
     }
@@ -13626,17 +14460,53 @@ static bool mnai_parse_compiler_line(const char *s, size_t n, char out_path[256]
             }
             if (j + 1U < n && s[j] == ')' && s[j + 1U] == ':') {
                 size_t after = j + 2U;
-                if (after < n && mnai_parse_sev_after_loc(s + after, n - after, out_sev, out_code, &msg_p, &msg_n)) {
+                if (after < n && mnai_parse_sev_after_loc(s + after, n - after, out_sev, out_fatal, out_code, &msg_p, &msg_n)) {
                     raw_path = s; raw_plen = i; *out_line = ln; *out_col = col; parsed = true;
                 }
             }
         }
     }
-    /* Style 3: Standalone rustc / linker header: error[E0308]: msg */
+    /* Style 3: Standalone rustc / fatal / linker / compiler driver headers */
     if (!parsed) {
-        if ((n >= 7U && (mnai_seg_eq_ci(s, 6U, "error[") || mnai_seg_eq_ci(s, 8U, "warning["))) &&
-            mnai_parse_sev_after_loc(s, n, out_sev, out_code, &msg_p, &msg_n)) {
+        if (((n >= 6U && mnai_seg_eq_ci(s, 6U, "error[")) ||
+             (n >= 8U && mnai_seg_eq_ci(s, 8U, "warning[")) ||
+             (n >= 12U && mnai_seg_eq_ci(s, 11U, "fatal error"))) &&
+            mnai_parse_sev_after_loc(s, n, out_sev, out_fatal, out_code, &msg_p, &msg_n)) {
             raw_path = "(build)"; raw_plen = 7U; parsed = true; is_synthetic = true;
+        }
+    }
+    if (!parsed) {
+        size_t cpos = scan_start;
+        while (cpos < n && s[cpos] != ':') { ++cpos; }
+        if (cpos > 0U && cpos + 1U < n && s[cpos] == ':') {
+            size_t tlen = cpos;
+            while (tlen > 0U && (s[tlen - 1U] == ' ' || s[tlen - 1U] == '\t')) { --tlen; }
+            if (mnai_diag_is_driver_tool(s, tlen)) {
+                const char *rest = s + cpos + 1U;
+                size_t rlen = n - (cpos + 1U);
+                if (mnai_parse_sev_after_loc(rest, rlen, out_sev, out_fatal, out_code, &msg_p, &msg_n)) {
+                    raw_path = "(build)"; raw_plen = 7U; parsed = true; is_synthetic = true;
+                } else {
+                    while (rlen > 0U && (*rest == ' ' || *rest == '\t')) { ++rest; --rlen; }
+                    if (rlen >= 6U && mnai_seg_eq_ci(rest, 5U, "fatal")) {
+                        const char *fp = rest + 5;
+                        size_t fn = rlen - 5U;
+                        while (fn > 0U && (*fp == ' ' || *fp == '\t')) { ++fp; --fn; }
+                        if (fn > 0U && fp[0] == ':') {
+                            ++fp; --fn;
+                            while (fn > 0U && (*fp == ' ' || *fp == '\t')) { ++fp; --fn; }
+                            *out_sev = 2;
+                            if (out_fatal != NULL) { *out_fatal = true; }
+                            msg_p = fp; msg_n = fn;
+                            raw_path = "(build)"; raw_plen = 7U; parsed = true; is_synthetic = true;
+                        }
+                    } else if (mnai_diag_is_linker_err_msg(rest, rlen)) {
+                        *out_sev = 2;
+                        msg_p = rest; msg_n = rlen;
+                        raw_path = "(build)"; raw_plen = 7U; parsed = true; is_synthetic = true;
+                    }
+                }
+            }
         }
     }
     if (!parsed || raw_plen == 0U) { return false; }
@@ -13688,6 +14558,16 @@ static bool mnai_diag_code_matches(const char *actual, const char *filter) {
     return false;
 }
 
+static bool mnai_diag_msg_contains_ci(const char *msg, const char *needle) {
+    if (needle == NULL || needle[0] == '\0') { return true; }
+    size_t ml = strlen(msg), nl = strlen(needle);
+    if (nl > ml) { return false; }
+    for (size_t i = 0U; i + nl <= ml; ++i) {
+        if (mnai_seg_eq_ci(msg + i, nl, needle)) { return true; }
+    }
+    return false;
+}
+
 static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const char *sev_filter,
                                            const char *code_filter, const char *file_glob,
                                            uint64_t limit_in, const mnai_diag_opts_t *opts,
@@ -13697,11 +14577,21 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
     bool summary_only = (opts != NULL && opts->summary_only);
     int group_by = (opts != NULL) ? opts->group_by : MNAI_DIAG_GRP_DEFAULT;
     uint64_t min_count = (opts != NULL && opts->min_count > 1ULL) ? opts->min_count : 1ULL;
-    if (group_by < MNAI_DIAG_GRP_DEFAULT || group_by > MNAI_DIAG_GRP_LOCATION) { return -2; }
-    int want_sev = -1; /* -1 = all */
+    const char *msg_contains = (opts != NULL) ? opts->message_contains : NULL;
+    bool include_breakdowns = (opts != NULL && opts->include_breakdowns);
+    size_t req_mb = (opts != NULL) ? opts->max_bytes : 0U;
+    if (req_mb > 0U && req_mb < MNAI_MIN_MAX_BYTES) { return -2; }
+    size_t diag_out_cap = (req_mb > 0U)
+        ? ((req_mb > MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : req_mb)
+        : (include_breakdowns ? MNAI_MAX_READ_BYTES : MNAI_DEFAULT_SOFT_CAP_BYTES);
+    size_t diag_pad = (diag_out_cap > 4096U) ? 512U : 220U;
+    if (group_by < MNAI_DIAG_GRP_DEFAULT || group_by > MNAI_DIAG_GRP_FILE_LINE) { return -2; }
+    int want_sev = -1; /* -1=all, 0=note, 1=warning, 2=error (all), 3=fatal_error, 4=non_fatal_error */
     if (sev_filter != NULL && sev_filter[0] != '\0' && !mnai_seg_eq_ci(sev_filter, strlen(sev_filter), "all")) {
         size_t sfl = strlen(sev_filter);
         if (mnai_seg_eq_ci(sev_filter, sfl, "error") || mnai_seg_eq_ci(sev_filter, sfl, "errors")) { want_sev = 2; }
+        else if (mnai_seg_eq_ci(sev_filter, sfl, "fatal_error") || mnai_seg_eq_ci(sev_filter, sfl, "fatal")) { want_sev = 3; }
+        else if (mnai_seg_eq_ci(sev_filter, sfl, "non_fatal_error")) { want_sev = 4; }
         else if (mnai_seg_eq_ci(sev_filter, sfl, "warning") || mnai_seg_eq_ci(sev_filter, sfl, "warnings")) { want_sev = 1; }
         else if (mnai_seg_eq_ci(sev_filter, sfl, "note") || mnai_seg_eq_ci(sev_filter, sfl, "notes")) { want_sev = 0; }
         else { return -2; }
@@ -13736,7 +14626,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
     mnai_buf_init(&rline); mnai_buf_init(&clean_line); mnai_buf_init(&key_buf);
 
     uint64_t total_lines = 0ULL, diag_lines = 0ULL, matched_diags = 0ULL;
-    uint64_t err_cnt = 0ULL, warn_cnt = 0ULL, note_cnt = 0ULL;
+    uint64_t err_cnt = 0ULL, fatal_err_cnt = 0ULL, non_fatal_err_cnt = 0ULL, warn_cnt = 0ULL, note_cnt = 0ULL;
     bool truncated_lines = false, groups_capped = false;
     size_t pos = 0U;
     if (slen >= 3U && (unsigned char)src[0] == 0xEFU && (unsigned char)src[1] == 0xBBU && (unsigned char)src[2] == 0xBFU) { pos = 3U; }
@@ -13755,27 +14645,35 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
         if (rline.bad) { ok = false; break; }
 
         char fpath[256], raw_fpath[256], dcode[96], dmsg[512];
-        uint64_t dln = 0ULL, dcol = 0ULL; int dsev = 0; bool parse_oom = false, raw_rel_ok = false;
-        if (!mnai_parse_compiler_line(rline.d != NULL ? rline.d : "", rline.n, fpath, &dln, &dcol, &dsev, dcode, dmsg, &parse_oom, raw_fpath, &raw_rel_ok)) {
+        uint64_t dln = 0ULL, dcol = 0ULL; int dsev = 0; bool dfatal = false, parse_oom = false, raw_rel_ok = false;
+        if (!mnai_parse_compiler_line(rline.d != NULL ? rline.d : "", rline.n, fpath, &dln, &dcol, &dsev, &dfatal, dcode, dmsg, &parse_oom, raw_fpath, &raw_rel_ok)) {
             if (parse_oom) { ok = false; break; }
             continue;
         }
         ++diag_lines;
-        if (want_sev >= 0 && dsev != want_sev) { continue; }
+        if (want_sev >= 0) {
+            if (want_sev == 3) { if (!(dsev == 2 && dfatal)) { continue; } }
+            else if (want_sev == 4) { if (!(dsev == 2 && !dfatal)) { continue; } }
+            else if (dsev != want_sev) { continue; }
+        }
         if (!mnai_diag_code_matches(dcode, code_filter)) { continue; }
         if (file_glob != NULL && file_glob[0] != '\0' && !mnai_glob_match(file_glob, fpath)) { continue; }
+        if (msg_contains != NULL && msg_contains[0] != '\0' && !mnai_diag_msg_contains_ci(dmsg, msg_contains)) { continue; }
         if (cap != NULL && min_count <= 1ULL && raw_rel_ok && raw_fpath[0] != '\0') {
             if (!mnai_batch_cap_add_str(tmp_cap.diag_files, &tmp_cap.n_diag_files, raw_fpath, &tmp_cap.cap_overflow)) {
                 ok = false; break;
             }
         }
         ++matched_diags;
-        if (dsev == 2) { ++err_cnt; } else if (dsev == 1) { ++warn_cnt; } else { ++note_cnt; }
+        if (dsev == 2) { ++err_cnt; if (dfatal) { ++fatal_err_cnt; } else { ++non_fatal_err_cnt; } }
+        else if (dsev == 1) { ++warn_cnt; } else { ++note_cnt; }
 
-        char loc[320];
+        char loc[320], fl_loc[320];
         if (dln > 0ULL && dcol > 0ULL) { (void)snprintf(loc, sizeof(loc), "%s:%llu:%llu", fpath, (unsigned long long)dln, (unsigned long long)dcol); }
         else if (dln > 0ULL) { (void)snprintf(loc, sizeof(loc), "%s:%llu", fpath, (unsigned long long)dln); }
         else { (void)snprintf(loc, sizeof(loc), "%s", fpath); }
+        if (dln > 0ULL) { (void)snprintf(fl_loc, sizeof(fl_loc), "%s:%llu", fpath, (unsigned long long)dln); }
+        else { (void)snprintf(fl_loc, sizeof(fl_loc), "%s", fpath); }
 
         /* Upsert file entry */
         size_t fidx = SIZE_MAX;
@@ -13855,9 +14753,10 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
 
         size_t active_bidx = SIZE_MAX;
         if (group_by == MNAI_DIAG_GRP_DEFAULT) {
-            /* Upsert deduplicated group by (sev, code, msg) */
+            /* Upsert deduplicated group by (sev, is_fatal, code, msg) */
             key_buf.n = 0U;
             mnai_buf_putc(&key_buf, (char)('0' + dsev)); mnai_buf_putc(&key_buf, '\x1f');
+            mnai_buf_putc(&key_buf, (dsev == 2 && dfatal) ? '1' : '0'); mnai_buf_putc(&key_buf, '\x1f');
             mnai_buf_puts(&key_buf, dcode); mnai_buf_putc(&key_buf, '\x1f');
             mnai_buf_puts(&key_buf, dmsg);
             if (key_buf.bad) { ok = false; break; }
@@ -13884,6 +14783,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                 gidx = grp_n;
                 memset(&grps[gidx], 0, sizeof(grps[gidx]));
                 grps[gidx].sev = dsev;
+                grps[gidx].is_fatal = (dsev == 2 && dfatal);
                 grps[gidx].code = mnai_strdup(dcode);
                 grps[gidx].msg = mnai_strdup(dmsg);
                 if (grps[gidx].code == NULL || grps[gidx].msg == NULL) {
@@ -13917,15 +14817,16 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
             active_bidx = cidx;
         } else if (group_by == MNAI_DIAG_GRP_FILE) {
             active_bidx = fidx;
-        } else if (group_by == MNAI_DIAG_GRP_LOCATION) {
-            size_t loc_len = strlen(loc);
+        } else if (group_by == MNAI_DIAG_GRP_LOCATION || group_by == MNAI_DIAG_GRP_FILE_LINE) {
+            const char *lkey = (group_by == MNAI_DIAG_GRP_FILE_LINE) ? fl_loc : loc;
+            size_t loc_len = strlen(lkey);
             size_t lidx = SIZE_MAX;
             if (loc_idx_map.slot_cap > 0U) {
                 size_t mk = loc_idx_map.slot_cap - 1U;
-                size_t sp = (size_t)(mnai_fnv1a(loc, loc_len) & (uint64_t)mk);
+                size_t sp = (size_t)(mnai_fnv1a(lkey, loc_len) & (uint64_t)mk);
                 while (loc_idx_map.slots[sp] != 0U) {
                     size_t ei = loc_idx_map.slots[sp] - 1U;
-                    if (strcmp(loc_idx_map.entries[ei].key, loc) == 0) {
+                    if (strcmp(loc_idx_map.entries[ei].key, lkey) == 0) {
                         lidx = (size_t)loc_idx_map.entries[ei].count; break;
                     }
                     sp = (sp + 1U) & mk;
@@ -13941,11 +14842,12 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                 }
                 lidx = loc_n;
                 memset(&locs[lidx], 0, sizeof(locs[lidx]));
-                locs[lidx].location = mnai_strdup(loc);
+                locs[lidx].location = mnai_strdup(lkey);
                 locs[lidx].path = mnai_strdup(fpath);
                 locs[lidx].line = dln;
-                locs[lidx].col = dcol;
+                locs[lidx].col = (group_by == MNAI_DIAG_GRP_FILE_LINE) ? 0ULL : dcol;
                 locs[lidx].sev = dsev;
+                locs[lidx].is_fatal = (dsev == 2 && dfatal);
                 locs[lidx].code = mnai_strdup(dcode);
                 locs[lidx].msg = mnai_strdup(dmsg);
                 if (locs[lidx].location == NULL || locs[lidx].path == NULL ||
@@ -13956,11 +14858,13 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                     ok = false; break;
                 }
                 ++loc_n;
-                if (!mnai_hist_inc(&loc_idx_map, loc, loc_len)) { ok = false; break; }
+                if (!mnai_hist_inc(&loc_idx_map, lkey, loc_len)) { ok = false; break; }
                 loc_idx_map.entries[loc_idx_map.n - 1U].count = (uint64_t)lidx;
             }
             if (lidx != SIZE_MAX) {
-                if (dsev > locs[lidx].sev) {
+                bool upgrade = (dsev > locs[lidx].sev) ||
+                               (dsev == locs[lidx].sev && dsev == 2 && dfatal && !locs[lidx].is_fatal);
+                if (upgrade) {
                     char *new_code = mnai_strdup(dcode);
                     char *new_msg = mnai_strdup(dmsg);
                     if (new_code == NULL || new_msg == NULL) {
@@ -13974,6 +14878,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                     locs[lidx].code = new_code;
                     locs[lidx].msg = new_msg;
                     locs[lidx].sev = dsev;
+                    locs[lidx].is_fatal = (dsev == 2 && dfatal);
                 }
                 ++locs[lidx].count;
                 if (dsev == 2) { ++locs[lidx].errors; }
@@ -14038,7 +14943,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                 if (group_by == MNAI_DIAG_GRP_DEFAULT && bi < grp_n) { bcnt = grps[bi].count; }
                 else if (group_by == MNAI_DIAG_GRP_CODE && bi < code_n) { bcnt = codes[bi].total; }
                 else if (group_by == MNAI_DIAG_GRP_FILE && bi < file_n) { bcnt = files[bi].total; }
-                else if (group_by == MNAI_DIAG_GRP_LOCATION && bi < loc_n) { bcnt = locs[bi].count; }
+                else if ((group_by == MNAI_DIAG_GRP_LOCATION || group_by == MNAI_DIAG_GRP_FILE_LINE) && bi < loc_n) { bcnt = locs[bi].count; }
                 if (bcnt >= min_count) { cand_keep[bp_pairs[i].pidx] = true; }
             }
             for (size_t pi = 0U; pi < cand_n; ++pi) {
@@ -14098,17 +15003,21 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
     } else if (group_by == MNAI_DIAG_GRP_FILE) {
         total_groups = file_n;
         for (size_t i = 0U; i < file_n; ++i) { if (files[i].total >= min_count) { ++surviving_groups; } }
-    } else if (group_by == MNAI_DIAG_GRP_LOCATION) {
+    } else if (group_by == MNAI_DIAG_GRP_LOCATION || group_by == MNAI_DIAG_GRP_FILE_LINE) {
         total_groups = loc_n;
         for (size_t i = 0U; i < loc_n; ++i) { if (locs[i].count >= min_count) { ++surviving_groups; } }
     }
 
-    mnai_buf_puts(jb, "{\"status\":\"ALLOW\",\"format\":\"compiler-text-v1\",\"sha256\":\"");
-    mnai_buf_puts(jb, (redacted || file_red) ? "[REDACTED]" : hx);
-    mnai_buf_puts(jb, "\",\"total_lines\":"); mnai_buf_u64(jb, total_lines);
+    mnai_buf_puts(jb, "{\"status\":\"ALLOW\",\"format\":\"compiler-text-v1\"");
+    if (include_breakdowns) {
+        mnai_buf_puts(jb, ",\"sha256\":\""); mnai_buf_puts(jb, (redacted || file_red) ? "[REDACTED]" : hx); mnai_buf_putc(jb, '"');
+    }
+    mnai_buf_puts(jb, ",\"total_lines\":"); mnai_buf_u64(jb, total_lines);
     mnai_buf_puts(jb, ",\"diagnostic_lines\":"); mnai_buf_u64(jb, diag_lines);
     mnai_buf_puts(jb, ",\"matched_diagnostics\":"); mnai_buf_u64(jb, matched_diags);
     mnai_buf_puts(jb, ",\"error_count\":"); mnai_buf_u64(jb, err_cnt);
+    mnai_buf_puts(jb, ",\"fatal_error_count\":"); mnai_buf_u64(jb, fatal_err_cnt);
+    mnai_buf_puts(jb, ",\"non_fatal_error_count\":"); mnai_buf_u64(jb, non_fatal_err_cnt);
     mnai_buf_puts(jb, ",\"warning_count\":"); mnai_buf_u64(jb, warn_cnt);
     mnai_buf_puts(jb, ",\"note_count\":"); mnai_buf_u64(jb, note_cnt);
     mnai_buf_puts(jb, redacted ? ",\"redacted\":true" : ",\"redacted\":false");
@@ -14116,50 +15025,56 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
     mnai_buf_puts(jb, ",\"distinct_files\":"); mnai_buf_u64(jb, (uint64_t)file_n);
     mnai_buf_puts(jb, ",\"files_with_errors\":"); mnai_buf_u64(jb, f_with_err);
     mnai_buf_puts(jb, ",\"files_with_warnings\":"); mnai_buf_u64(jb, f_with_warn);
-    mnai_buf_puts(jb, ",\"distinct_files_by_extension\":{");
-    for (size_t i = 0U; i < ext_files.n; ++i) {
-        if (i > 0U) { mnai_buf_putc(jb, ','); }
-        mnai_buf_putc(jb, '"'); mnai_buf_json_esc(jb, ext_files.entries[i].key, strlen(ext_files.entries[i].key));
-        mnai_buf_puts(jb, "\":"); mnai_buf_u64(jb, ext_files.entries[i].count);
+    if (include_breakdowns) {
+        mnai_buf_puts(jb, ",\"distinct_files_by_extension\":{");
+        for (size_t i = 0U; i < ext_files.n; ++i) {
+            if (i > 0U) { mnai_buf_putc(jb, ','); }
+            mnai_buf_putc(jb, '"'); mnai_buf_json_esc(jb, ext_files.entries[i].key, strlen(ext_files.entries[i].key));
+            mnai_buf_puts(jb, "\":"); mnai_buf_u64(jb, ext_files.entries[i].count);
+        }
+        mnai_buf_putc(jb, '}');
     }
-    mnai_buf_putc(jb, '}');
     if (summary_only) { mnai_buf_puts(jb, ",\"summary_only\":true"); }
     if (group_by != MNAI_DIAG_GRP_DEFAULT) {
         const char *gbs = (group_by == MNAI_DIAG_GRP_CODE) ? "code"
-                        : ((group_by == MNAI_DIAG_GRP_FILE) ? "file" : "location");
+                        : ((group_by == MNAI_DIAG_GRP_FILE) ? "file"
+                           : ((group_by == MNAI_DIAG_GRP_FILE_LINE) ? "file_line" : "location"));
         mnai_buf_puts(jb, ",\"group_by\":\""); mnai_buf_puts(jb, gbs); mnai_buf_putc(jb, '"');
     }
     if (min_count > 1ULL) {
         mnai_buf_puts(jb, ",\"min_count\":"); mnai_buf_u64(jb, min_count);
     }
-    mnai_buf_puts(jb, ",\"by_code\":[");
-    size_t bc_emitted = 0U;
-    for (size_t i = 0U; i < code_n && bc_emitted < 128U; ++i) {
-        if (group_by == MNAI_DIAG_GRP_CODE && codes[i].total < min_count) { break; }
-        if (jb->n > 24576U) { break; }
-        if (bc_emitted++) { mnai_buf_putc(jb, ','); }
-        mnai_buf_puts(jb, "{\"code\":\""); mnai_buf_json_esc(jb, codes[i].code, strlen(codes[i].code));
-        mnai_buf_puts(jb, "\",\"total\":"); mnai_buf_u64(jb, codes[i].total);
-        mnai_buf_puts(jb, ",\"errors\":"); mnai_buf_u64(jb, codes[i].errors);
-        mnai_buf_puts(jb, ",\"warnings\":"); mnai_buf_u64(jb, codes[i].warnings);
-        mnai_buf_puts(jb, ",\"notes\":"); mnai_buf_u64(jb, codes[i].notes);
-        mnai_buf_puts(jb, ",\"files\":"); mnai_buf_u64(jb, codes[i].files);
-        mnai_buf_putc(jb, '}');
+    if (include_breakdowns) {
+        mnai_buf_puts(jb, ",\"by_code\":[");
+        size_t bc_emitted = 0U;
+        for (size_t i = 0U; i < code_n && bc_emitted < 128U; ++i) {
+            if (group_by == MNAI_DIAG_GRP_CODE && codes[i].total < min_count) { break; }
+            if (jb->n > 24576U) { break; }
+            if (bc_emitted++) { mnai_buf_putc(jb, ','); }
+            mnai_buf_puts(jb, "{\"code\":\""); mnai_buf_json_esc(jb, codes[i].code, strlen(codes[i].code));
+            mnai_buf_puts(jb, "\",\"total\":"); mnai_buf_u64(jb, codes[i].total);
+            mnai_buf_puts(jb, ",\"errors\":"); mnai_buf_u64(jb, codes[i].errors);
+            mnai_buf_puts(jb, ",\"warnings\":"); mnai_buf_u64(jb, codes[i].warnings);
+            mnai_buf_puts(jb, ",\"notes\":"); mnai_buf_u64(jb, codes[i].notes);
+            mnai_buf_puts(jb, ",\"files\":"); mnai_buf_u64(jb, codes[i].files);
+            mnai_buf_putc(jb, '}');
+        }
+        mnai_buf_puts(jb, "],\"by_file\":[");
+        size_t bf_emitted = 0U;
+        for (size_t i = 0U; i < file_n && bf_emitted < 128U; ++i) {
+            if (group_by == MNAI_DIAG_GRP_FILE && files[i].total < min_count) { break; }
+            if (jb->n > 40960U) { break; }
+            if (bf_emitted++) { mnai_buf_putc(jb, ','); }
+            mnai_buf_puts(jb, "{\"path\":\""); mnai_buf_json_esc(jb, files[i].path, strlen(files[i].path));
+            mnai_buf_puts(jb, "\",\"total\":"); mnai_buf_u64(jb, files[i].total);
+            mnai_buf_puts(jb, ",\"errors\":"); mnai_buf_u64(jb, files[i].errors);
+            mnai_buf_puts(jb, ",\"warnings\":"); mnai_buf_u64(jb, files[i].warnings);
+            mnai_buf_puts(jb, ",\"notes\":"); mnai_buf_u64(jb, files[i].notes);
+            mnai_buf_putc(jb, '}');
+        }
+        mnai_buf_putc(jb, ']');
     }
-    mnai_buf_puts(jb, "],\"by_file\":[");
-    size_t bf_emitted = 0U;
-    for (size_t i = 0U; i < file_n && bf_emitted < 128U; ++i) {
-        if (group_by == MNAI_DIAG_GRP_FILE && files[i].total < min_count) { break; }
-        if (jb->n > 40960U) { break; }
-        if (bf_emitted++) { mnai_buf_putc(jb, ','); }
-        mnai_buf_puts(jb, "{\"path\":\""); mnai_buf_json_esc(jb, files[i].path, strlen(files[i].path));
-        mnai_buf_puts(jb, "\",\"total\":"); mnai_buf_u64(jb, files[i].total);
-        mnai_buf_puts(jb, ",\"errors\":"); mnai_buf_u64(jb, files[i].errors);
-        mnai_buf_puts(jb, ",\"warnings\":"); mnai_buf_u64(jb, files[i].warnings);
-        mnai_buf_puts(jb, ",\"notes\":"); mnai_buf_u64(jb, files[i].notes);
-        mnai_buf_putc(jb, '}');
-    }
-    mnai_buf_puts(jb, "],\"unique_groups\":"); mnai_buf_u64(jb, (uint64_t)surviving_groups);
+    mnai_buf_puts(jb, ",\"unique_groups\":"); mnai_buf_u64(jb, (uint64_t)surviving_groups);
     if (min_count > 1ULL) {
         mnai_buf_puts(jb, ",\"filtered_out_groups\":"); mnai_buf_u64(jb, (uint64_t)(total_groups - surviving_groups));
     }
@@ -14172,7 +15087,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
             for (size_t i = 0U; i < grp_n && (uint64_t)g_emitted < limit; ++i) {
                 if (grps[i].count < min_count) { continue; }
                 mnai_buf_t one; mnai_buf_init(&one);
-                const char *sname = (grps[i].sev == 2) ? "error" : (grps[i].sev == 1 ? "warning" : "note");
+                const char *sname = (grps[i].sev == 2) ? (grps[i].is_fatal ? "fatal_error" : "error") : (grps[i].sev == 1 ? "warning" : "note");
                 mnai_buf_puts(&one, "{\"severity\":\""); mnai_buf_puts(&one, sname);
                 mnai_buf_puts(&one, "\",\"code\":\""); mnai_buf_json_esc(&one, grps[i].code, strlen(grps[i].code));
                 mnai_buf_puts(&one, "\",\"message\":\""); mnai_buf_json_esc(&one, grps[i].msg, strlen(grps[i].msg));
@@ -14184,7 +15099,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                     mnai_buf_putc(&one, '"'); mnai_buf_json_esc(&one, grps[i].samples[k], strlen(grps[i].samples[k])); mnai_buf_putc(&one, '"');
                 }
                 mnai_buf_puts(&one, "]}");
-                if (!one.bad && jb->n + one.n + 512U <= MNAI_MAX_READ_BYTES) {
+                if (!one.bad && (g_emitted == 0U || jb->n + one.n + diag_pad <= diag_out_cap)) {
                     if (g_emitted++) { mnai_buf_putc(jb, ','); }
                     mnai_buf_put(jb, one.d, one.n);
                     mnai_buf_free(&one);
@@ -14209,7 +15124,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                     mnai_buf_putc(&one, '"'); mnai_buf_json_esc(&one, codes[i].samples[k], strlen(codes[i].samples[k])); mnai_buf_putc(&one, '"');
                 }
                 mnai_buf_puts(&one, "]}");
-                if (!one.bad && jb->n + one.n + 512U <= MNAI_MAX_READ_BYTES) {
+                if (!one.bad && (g_emitted == 0U || jb->n + one.n + diag_pad <= diag_out_cap)) {
                     if (g_emitted++) { mnai_buf_putc(jb, ','); }
                     mnai_buf_put(jb, one.d, one.n);
                     mnai_buf_free(&one);
@@ -14233,7 +15148,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                     mnai_buf_putc(&one, '"'); mnai_buf_json_esc(&one, files[i].samples[k], strlen(files[i].samples[k])); mnai_buf_putc(&one, '"');
                 }
                 mnai_buf_puts(&one, "]}");
-                if (!one.bad && jb->n + one.n + 512U <= MNAI_MAX_READ_BYTES) {
+                if (!one.bad && (g_emitted == 0U || jb->n + one.n + diag_pad <= diag_out_cap)) {
                     if (g_emitted++) { mnai_buf_putc(jb, ','); }
                     mnai_buf_put(jb, one.d, one.n);
                     mnai_buf_free(&one);
@@ -14242,15 +15157,17 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                     mnai_buf_free(&one); break;
                 }
             }
-        } else if (group_by == MNAI_DIAG_GRP_LOCATION) {
+        } else if (group_by == MNAI_DIAG_GRP_LOCATION || group_by == MNAI_DIAG_GRP_FILE_LINE) {
             for (size_t i = 0U; i < loc_n && (uint64_t)g_emitted < limit; ++i) {
                 if (locs[i].count < min_count) { break; }
                 mnai_buf_t one; mnai_buf_init(&one);
-                const char *sname = (locs[i].sev == 2) ? "error" : (locs[i].sev == 1 ? "warning" : "note");
+                const char *sname = (locs[i].sev == 2) ? (locs[i].is_fatal ? "fatal_error" : "error") : (locs[i].sev == 1 ? "warning" : "note");
                 mnai_buf_puts(&one, "{\"location\":\""); mnai_buf_json_esc(&one, locs[i].location, strlen(locs[i].location));
                 mnai_buf_puts(&one, "\",\"path\":\""); mnai_buf_json_esc(&one, locs[i].path, strlen(locs[i].path));
                 mnai_buf_puts(&one, "\",\"line\":"); mnai_buf_u64(&one, locs[i].line);
-                mnai_buf_puts(&one, ",\"column\":"); mnai_buf_u64(&one, locs[i].col);
+                if (group_by == MNAI_DIAG_GRP_LOCATION) {
+                    mnai_buf_puts(&one, ",\"column\":"); mnai_buf_u64(&one, locs[i].col);
+                }
                 mnai_buf_puts(&one, ",\"severity\":\""); mnai_buf_puts(&one, sname);
                 mnai_buf_puts(&one, "\",\"code\":\""); mnai_buf_json_esc(&one, locs[i].code, strlen(locs[i].code));
                 mnai_buf_puts(&one, "\",\"message\":\""); mnai_buf_json_esc(&one, locs[i].msg, strlen(locs[i].msg));
@@ -14259,7 +15176,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
                 mnai_buf_puts(&one, ",\"warnings\":"); mnai_buf_u64(&one, locs[i].warnings);
                 mnai_buf_puts(&one, ",\"notes\":"); mnai_buf_u64(&one, locs[i].notes);
                 mnai_buf_putc(&one, '}');
-                if (!one.bad && jb->n + one.n + 512U <= MNAI_MAX_READ_BYTES) {
+                if (!one.bad && (g_emitted == 0U || jb->n + one.n + diag_pad <= diag_out_cap)) {
                     if (g_emitted++) { mnai_buf_putc(jb, ','); }
                     mnai_buf_put(jb, one.d, one.n);
                     mnai_buf_free(&one);
@@ -14273,6 +15190,9 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
         groups_truncated = (surviving_groups > g_emitted);
     }
     if (groups_truncated) { mnai_buf_puts(jb, ",\"groups_truncated\":true"); }
+    if (grp_byte_capped) {
+        mnai_buf_puts(jb, ",\"hint\":\"Groups capped at byte budget; narrow filters/limit, pass max_bytes, or use calc.\"");
+    }
     if (truncated_lines) { mnai_buf_puts(jb, ",\"truncated_lines\":true"); }
     if (groups_capped) { mnai_buf_puts(jb, ",\"groups_capped\":true"); }
     mnai_buf_puts(jb, (truncated_lines || groups_capped || grp_byte_capped) ? ",\"complete\":false" : ",\"complete\":true");
@@ -14296,7 +15216,7 @@ static int mnai_op_diag_compiler_text_core(const char *src, size_t slen, const c
     free(codes); free(files); free(grps); free(locs); mnai_hist_free(&ext_files);
     if (cap != NULL) {
         mnai_batch_cap_free(cap);
-        if (!groups_truncated && !truncated_lines && !groups_capped && !grp_byte_capped && !jb->bad) {
+        if ((!groups_truncated || grp_byte_capped) && !truncated_lines && !groups_capped && !jb->bad) {
             *cap = tmp_cap;
             cap->ok = true;
             memset(&tmp_cap, 0, sizeof(tmp_cap));
@@ -14322,7 +15242,7 @@ static bool mnai_diag_stream_has_compiler_line(const char *src, size_t slen) {
         if (clean.bad) { break; }
         char fp[256], dc[96], dm[512];
         uint64_t dln = 0ULL, dcol = 0ULL; int dsev = 0; bool poom = false;
-        if (mnai_parse_compiler_line(clean.d != NULL ? clean.d : "", clean.n, fp, &dln, &dcol, &dsev, dc, dm, &poom, NULL, NULL)) {
+        if (mnai_parse_compiler_line(clean.d != NULL ? clean.d : "", clean.n, fp, &dln, &dcol, &dsev, NULL, dc, dm, &poom, NULL, NULL)) {
             found = true;
             break;
         }
@@ -14389,19 +15309,20 @@ static int mnai_op_diag_summarize_core(const char *src, size_t slen, const char 
     bool opt_summary_only = (opts != NULL && opts->summary_only);
     int opt_group_by = (opts != NULL) ? opts->group_by : MNAI_DIAG_GRP_DEFAULT;
     uint64_t opt_min_count = (opts != NULL && opts->min_count > 1ULL) ? opts->min_count : 1ULL;
-    if (opt_group_by < MNAI_DIAG_GRP_DEFAULT || opt_group_by > MNAI_DIAG_GRP_LOCATION) { return -2; }
+    bool opt_msg_flt = (opts != NULL && opts->message_contains != NULL && opts->message_contains[0] != '\0');
+    if (opt_group_by < MNAI_DIAG_GRP_DEFAULT || opt_group_by > MNAI_DIAG_GRP_FILE_LINE) { return -2; }
     bool force_jsonl = (format != NULL && strcmp(format, "jsonl") == 0);
     bool force_text = (format != NULL && strcmp(format, "compiler_text") == 0);
     if (format != NULL && format[0] != '\0' && strcmp(format, "auto") != 0 && !force_jsonl && !force_text) { return -2; }
     bool has_text_filters = (sev_filter != NULL && sev_filter[0] != '\0' && !mnai_seg_eq_ci(sev_filter, strlen(sev_filter), "all")) ||
                             (code_filter != NULL && code_filter[0] != '\0') ||
                             (file_glob != NULL && file_glob[0] != '\0') ||
-                            opt_summary_only ||
+                            opt_summary_only || opt_msg_flt ||
                             (opt_group_by != MNAI_DIAG_GRP_DEFAULT) ||
                             (opt_min_count > 1ULL);
     if (force_jsonl) {
         if (has_text_filters) {
-            mnai_buf_puts(jb, "{\"status\":\"abstain\",\"format\":\"jsonl\",\"reason\":\"severity/code/glob/group_by/min_count/summary_only apply to compiler_text diagnostics; use workspace_query for filtered JSONL or omit filters for lossless jsonl\",\"doNotRetryShell\":true}");
+            mnai_buf_puts(jb, "{\"status\":\"abstain\",\"format\":\"jsonl\",\"reason\":\"severity/code/glob/group_by/min_count/summary_only apply to compiler_text diagnostics; use query op (workspace_batch or workspace_query) for filtered JSONL or omit filters for lossless jsonl\",\"doNotRetryShell\":true}");
             return jb->bad ? -1 : 0;
         }
         return (cap != NULL) ? mnai_op_diag_summarize_jsonl_core(src, slen, cap, jb) : mnai_op_diag_summarize(src, slen, jb);
@@ -14411,7 +15332,7 @@ static int mnai_op_diag_summarize_core(const char *src, size_t slen, const char 
     }
     if (mnai_diag_auto_is_jsonl(src, slen)) {
         if (has_text_filters) {
-            mnai_buf_puts(jb, "{\"status\":\"abstain\",\"format\":\"jsonl\",\"reason\":\"severity/code/glob/group_by/min_count/summary_only apply to compiler_text diagnostics; use workspace_query for filtered JSONL or omit filters for lossless jsonl\",\"doNotRetryShell\":true}");
+            mnai_buf_puts(jb, "{\"status\":\"abstain\",\"format\":\"jsonl\",\"reason\":\"severity/code/glob/group_by/min_count/summary_only apply to compiler_text diagnostics; use query op (workspace_batch or workspace_query) for filtered JSONL or omit filters for lossless jsonl\",\"doNotRetryShell\":true}");
             return jb->bad ? -1 : 0;
         }
         return (cap != NULL) ? mnai_op_diag_summarize_jsonl_core(src, slen, cap, jb) : mnai_op_diag_summarize(src, slen, jb);
@@ -20342,7 +21263,7 @@ static const char *mnai_hook_reroute_target(const char *tname, bool is_agy, bool
     }
     if (strcmp(tname, "Bash") == 0 || strcmp(tname, "run_command") == 0 ||
         strcmp(tname, "run_shell_command") == 0) {
-        return compact_mcp ? "workspace_batch" : "workspace_read/workspace_search/workspace_query/workspace_diagnostics";
+        return compact_mcp ? "workspace_batch" : "workspace_read/workspace_search/workspace_query/workspace_calc/workspace_diagnostics";
     }
     return NULL;
 }
@@ -20685,6 +21606,9 @@ static void mnai_op_hook_eval(const char *payload, size_t plen, bool is_agy, boo
 /* =========================================================================
  * Self-Test Suite
  * ========================================================================= */
+static int mnai_op_calc_jval(const mnai_jval_t *args, const char *const *ref_paths, size_t n_ref_paths,
+                             size_t max_out_bytes, mnai_buf_t *jb, char err_msg[256]);
+
 int mnai_selftest(void) {
     char hx[65];
     char ep[5] = {'.', 'e', 'n', 'v', '\0'}, ep2[9] = {'p', 'r', 'o', 'd', '.', 'e', 'n', 'v', '\0'};
@@ -20831,7 +21755,8 @@ int mnai_selftest(void) {
         if (mnai_eval_tool_gate((m & 1U) != 0U, (m & 2U) != 0U, (m & 4U) != 0U, (m & 8U) != 0U, (m & 16U) != 0U, (m & 32U) != 0U) != (m == 63U)) { return 1; }
     }
     if (!mnai_is_allowed_mcp_tool("workspace_read") || !mnai_is_allowed_mcp_tool("workspace_list") ||
-        !mnai_is_allowed_mcp_tool("workspace_query") || !mnai_is_allowed_mcp_tool("workspace_diff") ||
+        !mnai_is_allowed_mcp_tool("workspace_query") || !mnai_is_allowed_mcp_tool("workspace_calc") ||
+        !mnai_is_allowed_mcp_tool("workspace_diff") ||
         !mnai_is_allowed_mcp_tool("workspace_diagnostics") || !mnai_is_allowed_mcp_tool("workspace_sanitizer") ||
         !mnai_is_allowed_mcp_tool("workspace_batch") ||
         !mnai_is_allowed_mcp_tool("workspace_checkpoint") || !mnai_is_allowed_mcp_tool("workspace_guard_scan") ||
@@ -20840,6 +21765,7 @@ int mnai_selftest(void) {
         mnai_is_allowed_compact_mcp_tool("workspace_stage_edit", true) ||
         !mnai_is_allowed_compact_mcp_tool("workspace_stage_edit", false) ||
         mnai_is_allowed_compact_mcp_tool("workspace_read", false) ||
+        mnai_is_allowed_compact_mcp_tool("workspace_calc", false) ||
         mnai_is_allowed_compact_mcp_tool("session_checkpoint", false)) { return 1; }
     if (mnai_is_path_denied("src/main.c") || mnai_is_path_denied("v1..v2/x.c") || mnai_is_path_denied("valid_dsa.txt") ||
         !mnai_is_path_denied(ep) || !mnai_is_path_denied(ep2) || !mnai_is_path_denied("../x") ||
@@ -21035,6 +21961,23 @@ int mnai_selftest(void) {
                      mp == 0U && ml == 2U;
         free(unfa);
         if (!rx_ok) { return 1; }
+    }
+    {
+        /* PikeVM named captures & non-backtracking bound self-check */
+        mnai_nfa_t *cnfa = (mnai_nfa_t *)calloc(1U, sizeof(mnai_nfa_t));
+        mnai_pike_ctx_t *pvm = (mnai_pike_ctx_t *)calloc(1U, sizeof(mnai_pike_ctx_t));
+        if (cnfa == NULL || pvm == NULL) { free(cnfa); free(pvm); return 1; }
+        const char *cpat = "\\[(?P<flag>-W[a-zA-Z0-9_-]+)\\]";
+        const char *csmp = "a.c:1:1: warning: unused [-Wunused-var]";
+        mnai_cap_span_t caps[MNAI_MAX_REGEX_CAPTURES + 1U];
+        uint64_t cst = MNAI_MAX_REGEX_STEPS; bool cex = false;
+        bool cap_ok = mnai_nfa_compile_ex(cpat, strlen(cpat), false, false, true, cnfa) &&
+                      cnfa->n_caps == 1U && strcmp(cnfa->cap_names[0], "flag") == 0 &&
+                      mnai_nfa_find_captures(cnfa, pvm, csmp, strlen(csmp), 0U, caps, &cst, &cex) &&
+                      caps[1].matched && (caps[1].end - caps[1].start) == 12U &&
+                      memcmp(csmp + caps[1].start, "-Wunused-var", 12U) == 0;
+        free(cnfa); free(pvm);
+        if (!cap_ok) { return 1; }
     }
     {
         mnai_topk_row_t r_num, r_txt;
@@ -21318,7 +22261,7 @@ int mnai_selftest(void) {
     if (!fail && (mnai_op_read_range("note.txt", 2ULL, 2ULL, &ob) != 0 || strstr(ob.d, "beta") == NULL || strstr(ob.d, "alpha") != NULL || strstr(ob.d, "\"total_lines\":2") == NULL)) { fail = 1; }
     mnai_buf_free(&ob); mnai_buf_init(&ob);
     const char *p_alpha = "alpha";
-    if (!fail && (mnai_search_ex(&p_alpha, 1U, "", NULL, false, false, false, 0U, &ob) != 0 || strstr(ob.d, "note.txt") == NULL || strstr(ob.d, "\"scan_complete\":true") == NULL)) { fail = 1; }
+    if (!fail && (mnai_search_ex(&p_alpha, 1U, "", NULL, false, false, false, 0U, &ob) != 0 || strstr(ob.d, "note.txt") == NULL || strstr(ob.d, "\"complete\":true") == NULL || strstr(ob.d, "\"snapshot_sha256\"") != NULL)) { fail = 1; }
     mnai_buf_free(&ob); mnai_buf_init(&ob);
     if (!fail && (mnai_search_ex(&p_alpha, 1U, "", NULL, true, false, true, 0U, &ob) != 0 || strstr(ob.d, "\"compact\":true") == NULL || strstr(ob.d, "\"file_counts\":[") == NULL || strstr(ob.d, "note.txt") == NULL)) { fail = 1; }
     mnai_buf_free(&ob); mnai_buf_init(&ob);
@@ -21328,10 +22271,34 @@ int mnai_selftest(void) {
         if (big.bad || big.n <= MNAI_MAX_READ_BYTES || mnai_raw_write_nofollow("big.txt", (const uint8_t *)big.d, big.n) != 0) { fail = 1; }
         mnai_buf_free(&big);
         const char *p_anchor = "MNAI_STREAM_ANCHOR_72K";
-        if (!fail && (mnai_search_ex(&p_anchor, 1U, "big.txt", NULL, true, false, false, 0U, &ob) != 0 || strstr(ob.d, "big.txt") == NULL || strstr(ob.d, "\"skipped_files\":0") == NULL || strstr(ob.d, "\"complete\":true") == NULL)) { fail = 1; }
+        if (!fail && (mnai_search_ex(&p_anchor, 1U, "big.txt", NULL, true, false, false, 0U, &ob) != 0 || strstr(ob.d, "big.txt") == NULL || strstr(ob.d, "\"skipped_files\"") != NULL || strstr(ob.d, "\"complete\":true") == NULL)) { fail = 1; }
         mnai_buf_free(&ob); mnai_buf_init(&ob);
         if (!fail && (mnai_op_list("", NULL, &ob) != 0 || strstr(ob.d, "big.txt") == NULL || strstr(ob.d, "note.txt") == NULL || strstr(ob.d, "\"lines\":1050") == NULL)) { fail = 1; }
         mnai_buf_free(&ob); mnai_buf_init(&ob);
+        /* calc post-redaction & pipeline self-check */
+        if (!fail) {
+            const char *c_ok_json = "{\"lines\":\"note.txt\",\"steps\":[{\"grep\":\"beta\"},{\"count\":true}]}";
+            const char *c_sec_json = "{\"lines\":\"sec.txt\",\"steps\":[{\"map\":{\"line\":\"line\",\"n\":\"len(line)\"}}]}";
+            const char *c_bad_json = "{\"lines\":\"note.txt\",\"steps\":[{\"where\":\"__import__('os')\"}]}";
+            const char *c_den_json = "{\"lines\":\"../etc/passwd\",\"steps\":[{\"count\":true}]}";
+            mnai_jval_t *j1 = mnai_json_parse_ex(c_ok_json, strlen(c_ok_json), true, true, 32U);
+            mnai_jval_t *j2 = mnai_json_parse_ex(c_sec_json, strlen(c_sec_json), true, true, 32U);
+            mnai_jval_t *j3 = mnai_json_parse_ex(c_bad_json, strlen(c_bad_json), true, true, 32U);
+            mnai_jval_t *j4 = mnai_json_parse_ex(c_den_json, strlen(c_den_json), true, true, 32U);
+            char cerr[256];
+            mnai_buf_t cb1, cb2, cb3, cb4;
+            mnai_buf_init(&cb1); mnai_buf_init(&cb2); mnai_buf_init(&cb3); mnai_buf_init(&cb4);
+            if (j1 == NULL || j2 == NULL || j3 == NULL || j4 == NULL ||
+                mnai_op_calc_jval(j1, NULL, 0U, 0U, &cb1, cerr) != 0 || strstr(cb1.d, "\"value\":1") == NULL ||
+                mnai_op_calc_jval(j2, NULL, 0U, 0U, &cb2, cerr) != 0 || strstr(cb2.d, "[REDACTED]") == NULL ||
+                strstr(cb2.d, "\"n\":14") == NULL || mnai_has_secret_prefix(cb2.d, cb2.n) ||
+                mnai_op_calc_jval(j3, NULL, 0U, 0U, &cb3, cerr) != -32602 ||
+                mnai_op_calc_jval(j4, NULL, 0U, 0U, &cb4, cerr) != -32001) {
+                fail = 1;
+            }
+            mnai_buf_free(&cb1); mnai_buf_free(&cb2); mnai_buf_free(&cb3); mnai_buf_free(&cb4);
+            mnai_jval_free(j1); mnai_jval_free(j2); mnai_jval_free(j3); mnai_jval_free(j4);
+        }
         (void)unlink("big.txt");
     }
     int g1 = -1, g2 = -1, g3 = -1, gb_ex = -1;
@@ -21567,7 +22534,16 @@ int mnai_selftest(void) {
  * MCP 2025-11-25 Stdio Server
  * ========================================================================= */
 static void mnai_mcp_err(const char *id_s, int code, const char *msg) {
-    printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":%d,\"message\":\"%s\"}}\n", id_s, code, msg);
+    const char *m = (msg != NULL) ? msg : "ERROR";
+    mnai_buf_t b; mnai_buf_init(&b);
+    mnai_buf_puts(&b, "{\"jsonrpc\":\"2.0\",\"id\":"); mnai_buf_puts(&b, id_s);
+    char cbuf[32]; (void)snprintf(cbuf, sizeof(cbuf), "%d", code);
+    mnai_buf_puts(&b, ",\"error\":{\"code\":"); mnai_buf_puts(&b, cbuf);
+    mnai_buf_puts(&b, ",\"message\":\""); mnai_buf_json_esc(&b, m, strlen(m));
+    mnai_buf_puts(&b, "\"}}\n");
+    if (!b.bad && b.d != NULL) { (void)fwrite(b.d, 1U, b.n, stdout); }
+    else { printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":%d,\"message\":\"ERROR\"}}\n", id_s, code); }
+    mnai_buf_free(&b);
 }
 static bool mnai_obj_keys_allowed(const mnai_jval_t *obj, const char *const *allowed, size_t n_allowed) {
     if (obj == NULL || obj->type != MNAI_JOBJ) { return false; }
@@ -21624,7 +22600,8 @@ static bool mnai_parse_qreq_from_jval(const mnai_jval_t *obj, mnai_qreq_t *out, 
     static const char *const k_all[] = {
         "id", "path", "format", "delimiter", "has_header", "headers", "array_path",
         "filters", "group_by", "select", "aggregates", "having", "order_by", "sort_by", "sort",
-        "limit", "max_results", "head_limit", "max_count", "offset", "count_only", "schema_only"
+        "limit", "max_results", "head_limit", "max_count", "offset", "count_only", "schema_only",
+        "include_rows", "include_meta", "max_bytes"
     };
     if (!mnai_obj_keys_allowed(obj, k_all, sizeof(k_all) / sizeof(k_all[0]))) { return false; }
     memset(out, 0, sizeof(*out));
@@ -21829,6 +22806,19 @@ static bool mnai_parse_qreq_from_jval(const mnai_jval_t *obj, mnai_qreq_t *out, 
         if (v->type != MNAI_JBOOL) { return false; }
         out->schema_only = v->b;
     }
+    if ((v = mnai_jobj_get(obj, "include_rows")) != NULL) {
+        if (v->type != MNAI_JBOOL) { return false; }
+        out->include_rows = v->b;
+    }
+    if ((v = mnai_jobj_get(obj, "include_meta")) != NULL) {
+        if (v->type != MNAI_JBOOL) { return false; }
+        out->include_meta = v->b;
+    }
+    if ((v = mnai_jobj_get(obj, "max_bytes")) != NULL) {
+        uint64_t mbv = 0ULL;
+        if (!mnai_jval_to_u64(v, &mbv) || mbv < (uint64_t)MNAI_MIN_MAX_BYTES) { return false; }
+        out->max_bytes = (mbv > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)mbv;
+    }
     if (out->n_having > 0U && !mnai_qvalidate_having(out, NULL)) { return false; }
     return true;
 }
@@ -21884,7 +22874,7 @@ static bool mnai_parse_search_req_jval(const mnai_jval_t *obj, mnai_search_req_t
         "glob", "include_glob", "exclude_glob", "extensions",
         "ignore_case", "case_insensitive", "case_sensitive",
         "whole_word", "word", "regex", "fixed_strings", "literal",
-        "group_by", "group_matches"
+        "group_by", "group_matches", "max_bytes", "verbose"
     };
     if (!mnai_obj_keys_allowed(obj, sk, sizeof(sk) / sizeof(sk[0]))) { return false; }
     memset(out, 0, sizeof(*out));
@@ -21952,6 +22942,15 @@ static bool mnai_parse_search_req_jval(const mnai_jval_t *obj, mnai_search_req_t
         }
         out->exts = exts_buf; out->n_exts = v->n;
     }
+    if ((v = mnai_jobj_get(obj, "max_bytes")) != NULL) {
+        uint64_t mbv = 0ULL;
+        if (!mnai_jval_to_u64(v, &mbv) || mbv < (uint64_t)MNAI_MIN_MAX_BYTES) { return false; }
+        out->max_bytes = (mbv > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)mbv;
+    }
+    if ((v = mnai_jobj_get(obj, "verbose")) != NULL) {
+        if (v->type != MNAI_JBOOL) { return false; }
+        out->verbose = v->b;
+    }
     return true;
 }
 
@@ -21990,11 +22989,12 @@ static bool mnai_parse_diag_args(const mnai_jval_t *args, mnai_diag_args_t *out,
     static const char *const dg[] = {
         "path", "source", "action", "expected_sha256", "format", "severity",
         "code", "glob", "file_glob", "limit", "max_results", "head_limit", "max_count",
-        "summary_only", "group_by", "min_count"
+        "summary_only", "group_by", "min_count",
+        "message_contains", "include_breakdowns", "max_bytes"
     };
     static const char *const dg_adv[] = {
-        "path", "source", "format", "severity", "code", "glob", "limit",
-        "summary_only", "group_by", "min_count", "action", "expected_sha256"
+        "path", "source", "format", "severity", "code", "message_contains", "glob", "limit",
+        "summary_only", "group_by", "min_count", "include_breakdowns", "max_bytes", "action", "expected_sha256"
     };
     memset(out, 0, sizeof(*out));
     out->opts.min_count = 1ULL;
@@ -22032,15 +23032,21 @@ static bool mnai_parse_diag_args(const mnai_jval_t *args, mnai_diag_args_t *out,
     const mnai_jval_t *vso = mnai_jobj_get(args, "summary_only");
     const mnai_jval_t *vgb = mnai_jobj_get(args, "group_by");
     const mnai_jval_t *vmc = mnai_jobj_get(args, "min_count");
+    const mnai_jval_t *vmsg = mnai_jobj_get(args, "message_contains");
+    const mnai_jval_t *vib = mnai_jobj_get(args, "include_breakdowns");
+    const mnai_jval_t *vmb = mnai_jobj_get(args, "max_bytes");
 
     uint64_t dlim = 0ULL;
     uint64_t dmc = 1ULL;
+    uint64_t dmb = 0ULL;
     int dgb = MNAI_DIAG_GRP_DEFAULT;
     bool sev_ok = true;
     if (vsev != NULL) {
         sev_ok = (vsev->type == MNAI_JSTR) &&
                  (mnai_seg_eq_ci(vsev->s, vsev->n, "all") ||
                   mnai_seg_eq_ci(vsev->s, vsev->n, "error") || mnai_seg_eq_ci(vsev->s, vsev->n, "errors") ||
+                  mnai_seg_eq_ci(vsev->s, vsev->n, "fatal_error") || mnai_seg_eq_ci(vsev->s, vsev->n, "fatal") ||
+                  mnai_seg_eq_ci(vsev->s, vsev->n, "non_fatal_error") ||
                   mnai_seg_eq_ci(vsev->s, vsev->n, "warning") || mnai_seg_eq_ci(vsev->s, vsev->n, "warnings") ||
                   mnai_seg_eq_ci(vsev->s, vsev->n, "note") || mnai_seg_eq_ci(vsev->s, vsev->n, "notes"));
     }
@@ -22058,15 +23064,18 @@ static bool mnai_parse_diag_args(const mnai_jval_t *args, mnai_diag_args_t *out,
         (vlim != NULL && (!mnai_jval_to_u64(vlim, &dlim) || dlim == 0ULL || dlim > 200ULL)) ||
         (vso != NULL && vso->type != MNAI_JBOOL) ||
         (vgb != NULL && (vgb->type != MNAI_JSTR || !mnai_parse_diag_group_by(vgb->s, &dgb))) ||
-        (vmc != NULL && (!mnai_jval_to_u64(vmc, &dmc) || dmc == 0ULL))) {
+        (vmc != NULL && (!mnai_jval_to_u64(vmc, &dmc) || dmc == 0ULL)) ||
+        (vmsg != NULL && (vmsg->type != MNAI_JSTR || vmsg->n > 256U)) ||
+        (vib != NULL && vib->type != MNAI_JBOOL) ||
+        (vmb != NULL && (!mnai_jval_to_u64(vmb, &dmb) || dmb < (uint64_t)MNAI_MIN_MAX_BYTES))) {
         if (out_err_msg != NULL) { *out_err_msg = "INVALID_ARGUMENTS: invalid diagnostics arguments"; }
         return false;
     }
     bool is_expand = (va != NULL && strcmp(va->s, "expand") == 0);
     if (is_expand) {
-        if (vso != NULL || vgb != NULL || vmc != NULL ||
+        if (vso != NULL || vgb != NULL || vmc != NULL || vmsg != NULL || vib != NULL || vmb != NULL ||
             vfmt != NULL || vsev != NULL || vcd != NULL || vfg != NULL || vlim != NULL) {
-            if (out_err_msg != NULL) { *out_err_msg = "INVALID_ARGUMENTS: summary_only/group_by/min_count/format/severity/code/glob/limit require action=summarize"; }
+            if (out_err_msg != NULL) { *out_err_msg = "INVALID_ARGUMENTS: summary_only/group_by/min_count/message_contains/include_breakdowns/max_bytes/format/severity/code/glob/limit require action=summarize"; }
             return false;
         }
         if (vh == NULL || vh->n == 0U) {
@@ -22093,7 +23102,5219 @@ static bool mnai_parse_diag_args(const mnai_jval_t *args, mnai_diag_args_t *out,
     out->opts.summary_only = (vso != NULL && vso->b);
     out->opts.group_by = dgb;
     out->opts.min_count = dmc;
+    if (vmsg != NULL && vmsg->n > 0U) { out->opts.message_contains = vmsg->s; }
+    out->opts.include_breakdowns = (vib != NULL && vib->b);
+    if (vmb != NULL) { out->opts.max_bytes = (dmb > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)dmb; }
     return true;
+}
+
+/* =========================================================================
+ * Native In-Process Bounded Calculation Pipeline Engine (calc)
+ * Post-redaction, zero-subprocess, bounded O(N) PikeVM + expression AST
+ * ========================================================================= */
+typedef enum {
+    MNAI_CV_NULL = 0,
+    MNAI_CV_BOOL = 1,
+    MNAI_CV_INT = 2,
+    MNAI_CV_BIGINT = 3,
+    MNAI_CV_NUM = 4,
+    MNAI_CV_STR = 5
+} mnai_cv_kind_t;
+
+typedef struct {
+    mnai_cv_kind_t kind;
+    bool b;
+    int64_t i;
+    mnai_i384_t bi;
+    double d;
+    char *s;
+    size_t slen;
+} mnai_cval_t;
+
+typedef struct {
+    char *name;
+    mnai_cval_t val;
+} mnai_cfield_t;
+
+typedef struct {
+    mnai_cfield_t *f;
+    size_t n;
+    size_t cap;
+} mnai_crec_t;
+
+typedef struct {
+    mnai_crec_t *recs;
+    size_t n;
+    size_t cap;
+    bool is_scalar;
+} mnai_ctab_t;
+
+static bool mnai_i384_neg_checked(mnai_i384_t a, mnai_i384_t *out) {
+    if (a.w[5] == (1ULL << 63) && (a.w[0] | a.w[1] | a.w[2] | a.w[3] | a.w[4]) == 0ULL) { return false; }
+    uint64_t carry = 1ULL;
+    for (int k = 0; k < 6; ++k) {
+        uint64_t v = ~a.w[k] + carry;
+        carry = (v < carry) ? 1ULL : 0ULL;
+        out->w[k] = v;
+    }
+    return true;
+}
+
+static void mnai_cval_set_i384(mnai_cval_t *dst, mnai_i384_t val) {
+    memset(dst, 0, sizeof(*dst));
+    mnai_i128_t s128 = {0ULL, 0ULL};
+    if (mnai_i384_fits_i128(val, &s128)) {
+        uint64_t sign_hi = ((s128.lo >> 63) != 0ULL) ? UINT64_MAX : 0ULL;
+        if (s128.hi == sign_hi) {
+            dst->kind = MNAI_CV_INT;
+            dst->i = (int64_t)s128.lo;
+            return;
+        }
+    }
+    dst->kind = MNAI_CV_BIGINT;
+    dst->bi = val;
+}
+
+static void mnai_cval_free(mnai_cval_t *v) {
+    if (v != NULL && v->kind == MNAI_CV_STR) {
+        free(v->s);
+        v->s = NULL;
+        v->slen = 0U;
+    }
+    if (v != NULL) {
+        v->kind = MNAI_CV_NULL;
+        v->b = false;
+        v->i = 0;
+        memset(&v->bi, 0, sizeof(v->bi));
+        v->d = 0.0;
+    }
+}
+
+/* Returns: 0 on ok, -3 if n > 65536U (fail-closed cap), -1 on OOM. */
+static int mnai_cval_set_str_ex(mnai_cval_t *dst, const char *s, size_t n) {
+    memset(dst, 0, sizeof(*dst));
+    if (n > 65536U) { return -3; }
+    char *cp = (char *)malloc(n + 1U);
+    if (cp == NULL) { return -1; }
+    if (n > 0U && s != NULL) { memcpy(cp, s, n); }
+    cp[n] = '\0';
+    dst->kind = MNAI_CV_STR;
+    dst->s = cp;
+    dst->slen = n;
+    return 0;
+}
+
+static bool mnai_cval_set_str(mnai_cval_t *dst, const char *s, size_t n) {
+    return mnai_cval_set_str_ex(dst, s, n) == 0;
+}
+
+static size_t mnai_utf8_next_cp(const char *s, size_t len, size_t pos) {
+    if (pos >= len) { return len; }
+    unsigned char b = (unsigned char)s[pos];
+    size_t step = 1U;
+    if ((b & 0x80U) == 0U) { step = 1U; }
+    else if ((b & 0xE0U) == 0xC0U) { step = 2U; }
+    else if ((b & 0xF0U) == 0xE0U) { step = 3U; }
+    else if ((b & 0xF8U) == 0xF0U) { step = 4U; }
+    size_t next = (step <= len - pos) ? (pos + step) : len;
+    for (size_t k = pos + 1U; k < next; ++k) {
+        if ((((unsigned char)s[k]) & 0xC0U) != 0x80U) { return k; }
+    }
+    return next;
+}
+
+static size_t mnai_utf8_cp_offset(const char *s, size_t len, size_t cp_idx) {
+    size_t pos = 0U;
+    size_t cur = 0U;
+    while (pos < len && cur < cp_idx) {
+        pos = mnai_utf8_next_cp(s, len, pos);
+        ++cur;
+    }
+    return pos;
+}
+
+static bool mnai_cval_clone(mnai_cval_t *dst, const mnai_cval_t *src) {
+    memset(dst, 0, sizeof(*dst));
+    if (src == NULL) { return true; }
+    if (src->kind == MNAI_CV_STR) {
+        return mnai_cval_set_str(dst, src->s != NULL ? src->s : "", src->slen);
+    }
+    *dst = *src;
+    dst->s = NULL;
+    dst->slen = 0U;
+    return true;
+}
+
+static bool mnai_cval_truthy(const mnai_cval_t *v) {
+    if (v == NULL) { return false; }
+    switch (v->kind) {
+        case MNAI_CV_NULL: return false;
+        case MNAI_CV_BOOL: return v->b;
+        case MNAI_CV_INT: return v->i != 0;
+        case MNAI_CV_BIGINT: return !mnai_i384_is_zero(v->bi);
+        case MNAI_CV_NUM: return mnai_dbl_finite(v->d) && v->d != 0.0;
+        case MNAI_CV_STR: return v->slen > 0U;
+        default: return false;
+    }
+}
+
+static bool mnai_cval_as_num_i384(const mnai_cval_t *v, double *out_d, bool *out_is_int, int64_t *out_i,
+                                  bool *out_is_i384, mnai_i384_t *out_i384) {
+    *out_d = 0.0;
+    *out_is_int = false;
+    *out_i = 0;
+    if (out_is_i384 != NULL) { *out_is_i384 = false; }
+    if (out_i384 != NULL) { memset(out_i384, 0, sizeof(*out_i384)); }
+    if (v == NULL) { return false; }
+    if (v->kind == MNAI_CV_INT) {
+        *out_is_int = true;
+        *out_i = v->i;
+        *out_d = (double)v->i;
+        if (out_is_i384 != NULL) { *out_is_i384 = true; }
+        if (out_i384 != NULL) { *out_i384 = mnai_i384_from_i64(v->i); }
+        return true;
+    }
+    if (v->kind == MNAI_CV_BIGINT) {
+        double dv = mnai_i384_to_double(v->bi);
+        if (!mnai_dbl_finite(dv)) { return false; }
+        *out_d = dv;
+        mnai_i128_t s128 = {0ULL, 0ULL};
+        if (mnai_i384_fits_i128(v->bi, &s128)) {
+            uint64_t sign_hi = ((s128.lo >> 63) != 0ULL) ? UINT64_MAX : 0ULL;
+            if (s128.hi == sign_hi) {
+                *out_is_int = true;
+                *out_i = (int64_t)s128.lo;
+            }
+        }
+        if (out_is_i384 != NULL) { *out_is_i384 = true; }
+        if (out_i384 != NULL) { *out_i384 = v->bi; }
+        return true;
+    }
+    if (v->kind == MNAI_CV_NUM) {
+        if (!mnai_dbl_finite(v->d)) { return false; }
+        *out_d = v->d;
+        return true;
+    }
+    if (v->kind == MNAI_CV_BOOL) {
+        *out_is_int = true;
+        *out_i = v->b ? 1 : 0;
+        *out_d = v->b ? 1.0 : 0.0;
+        if (out_is_i384 != NULL) { *out_is_i384 = true; }
+        if (out_i384 != NULL) { *out_i384 = mnai_i384_from_i64(*out_i); }
+        return true;
+    }
+    if (v->kind == MNAI_CV_STR && v->s != NULL && v->slen > 0U) {
+        bool has_i64 = false, has_i384 = false;
+        int64_t iv = 0;
+        mnai_i384_t i384 = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+        double dv = 0.0;
+        if (mnai_parse_strict_num_ex(v->s, v->slen, &dv, &has_i64, &iv, &has_i384, &i384) && mnai_dbl_finite(dv)) {
+            *out_d = dv;
+            if (has_i64) { *out_is_int = true; *out_i = iv; }
+            if (has_i384) {
+                if (out_is_i384 != NULL) { *out_is_i384 = true; }
+                if (out_i384 != NULL) { *out_i384 = i384; }
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool mnai_cval_as_num(const mnai_cval_t *v, double *out_d, bool *out_is_int, int64_t *out_i) {
+    return mnai_cval_as_num_i384(v, out_d, out_is_int, out_i, NULL, NULL);
+}
+
+static void mnai_cval_append_str(const mnai_cval_t *v, mnai_buf_t *b) {
+    if (v == NULL || v->kind == MNAI_CV_NULL) { return; }
+    if (v->kind == MNAI_CV_STR) {
+        if (v->s != NULL && v->slen > 0U) { mnai_buf_put(b, v->s, v->slen); }
+        return;
+    }
+    if (v->kind == MNAI_CV_BOOL) {
+        mnai_buf_puts(b, v->b ? "true" : "false");
+        return;
+    }
+    if (v->kind == MNAI_CV_INT) {
+        char ib[32];
+        int n = snprintf(ib, sizeof(ib), "%lld", (long long)v->i);
+        if (n > 0) { mnai_buf_put(b, ib, (size_t)n); }
+        return;
+    }
+    if (v->kind == MNAI_CV_BIGINT) {
+        char dec[128];
+        size_t dn = mnai_i384_to_dec(v->bi, dec);
+        mnai_buf_put(b, dec, dn);
+        return;
+    }
+    if (v->kind == MNAI_CV_NUM) {
+        mnai_buf_dbl(b, v->d);
+    }
+}
+
+static void mnai_cval_write_json(const mnai_cval_t *v, mnai_buf_t *b) {
+    if (v == NULL || v->kind == MNAI_CV_NULL) { mnai_buf_puts(b, "null"); return; }
+    if (v->kind == MNAI_CV_BOOL) { mnai_buf_puts(b, v->b ? "true" : "false"); return; }
+    if (v->kind == MNAI_CV_INT) {
+        char ib[32];
+        int n = snprintf(ib, sizeof(ib), "%lld", (long long)v->i);
+        if (n > 0) { mnai_buf_put(b, ib, (size_t)n); }
+        return;
+    }
+    if (v->kind == MNAI_CV_BIGINT) {
+        char dec[128];
+        size_t dn = mnai_i384_to_dec(v->bi, dec);
+        mnai_buf_put(b, dec, dn);
+        return;
+    }
+    if (v->kind == MNAI_CV_NUM) {
+        if (!mnai_dbl_finite(v->d)) { mnai_buf_puts(b, "null"); return; }
+        mnai_buf_dbl(b, v->d);
+        return;
+    }
+    mnai_buf_putc(b, '"');
+    mnai_buf_json_esc(b, v->s != NULL ? v->s : "", v->slen);
+    mnai_buf_putc(b, '"');
+}
+
+static int mnai_cval_rank(mnai_cv_kind_t k) {
+    switch (k) {
+        case MNAI_CV_NULL: return 0;
+        case MNAI_CV_BOOL: return 1;
+        case MNAI_CV_INT:
+        case MNAI_CV_BIGINT:
+        case MNAI_CV_NUM: return 2;
+        case MNAI_CV_STR: return 3;
+        default: return 4;
+    }
+}
+
+static int mnai_cval_cmp_dbl_dbl(double a, double b) {
+    bool an = (a != a), bn = (b != b);
+    if (an && bn) { return 0; }
+    if (an) { return 1; }
+    if (bn) { return -1; }
+    return (a < b) ? -1 : ((a > b) ? 1 : 0);
+}
+
+static int mnai_cval_cmp(const mnai_cval_t *a, const mnai_cval_t *b) {
+    int ra = mnai_cval_rank(a->kind);
+    int rb = mnai_cval_rank(b->kind);
+    if (ra != rb) { return (ra < rb) ? -1 : 1; }
+    if (ra == 0) { return 0; }
+    if (ra == 1) { return (a->b == b->b) ? 0 : (a->b ? 1 : -1); }
+    if (ra == 2) {
+        bool a_int = (a->kind == MNAI_CV_INT || a->kind == MNAI_CV_BIGINT);
+        bool b_int = (b->kind == MNAI_CV_INT || b->kind == MNAI_CV_BIGINT);
+        if (a_int && b_int) {
+            mnai_i384_t ai = (a->kind == MNAI_CV_INT) ? mnai_i384_from_i64(a->i) : a->bi;
+            mnai_i384_t bi = (b->kind == MNAI_CV_INT) ? mnai_i384_from_i64(b->i) : b->bi;
+            return mnai_i384_cmp(ai, bi);
+        }
+        if (a_int) {
+            if (b->d != b->d) { return -1; }
+            mnai_i384_t ai = (a->kind == MNAI_CV_INT) ? mnai_i384_from_i64(a->i) : a->bi;
+            return mnai_i384_cmp_double(ai, b->d);
+        }
+        if (b_int) {
+            if (a->d != a->d) { return 1; }
+            mnai_i384_t bi = (b->kind == MNAI_CV_INT) ? mnai_i384_from_i64(b->i) : b->bi;
+            return -mnai_i384_cmp_double(bi, a->d);
+        }
+        return mnai_cval_cmp_dbl_dbl(a->d, b->d);
+    }
+    size_t ml = (a->slen < b->slen) ? a->slen : b->slen;
+    int c = (ml > 0U && a->s != NULL && b->s != NULL) ? memcmp(a->s, b->s, ml) : 0;
+    if (c != 0) { return c; }
+    return (a->slen < b->slen) ? -1 : ((a->slen > b->slen) ? 1 : 0);
+}
+
+static bool mnai_cval_eq(const mnai_cval_t *a, const mnai_cval_t *b) {
+    if (a->kind == MNAI_CV_NUM && !mnai_dbl_finite(a->d)) { return false; }
+    if (b->kind == MNAI_CV_NUM && !mnai_dbl_finite(b->d)) { return false; }
+    return mnai_cval_cmp(a, b) == 0;
+}
+
+static void mnai_cval_to_qcell(const mnai_cval_t *v, mnai_qcell_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (v == NULL || v->kind == MNAI_CV_NULL) { out->kind = MNAI_QV_NULL; return; }
+    if (v->kind == MNAI_CV_BOOL) {
+        out->kind = MNAI_QV_BOOL;
+        out->bval = v->b;
+        return;
+    }
+    if (v->kind == MNAI_CV_INT) {
+        out->kind = MNAI_QV_NUM;
+        out->num = (double)v->i;
+        out->has_num = true;
+        out->has_i64 = true;
+        out->i64 = v->i;
+        out->has_i384 = true;
+        out->i384 = mnai_i384_from_i64(v->i);
+        return;
+    }
+    if (v->kind == MNAI_CV_BIGINT) {
+        out->kind = MNAI_QV_NUM;
+        out->num = mnai_i384_to_double(v->bi);
+        out->has_num = mnai_dbl_finite(out->num);
+        out->has_i64 = false;
+        out->has_i384 = true;
+        out->i384 = v->bi;
+        return;
+    }
+    if (v->kind == MNAI_CV_NUM) {
+        out->kind = MNAI_QV_NUM;
+        out->num = v->d;
+        out->has_num = mnai_dbl_finite(v->d);
+        return;
+    }
+    out->kind = MNAI_QV_STR;
+    out->s = (v->s != NULL) ? v->s : "";
+    out->sn = v->slen;
+    out->elem_len = mnai_utf8_codepoints(out->s, out->sn);
+    if (out->sn > 0U) {
+        if (mnai_parse_strict_num_ex(out->s, out->sn, &out->num, &out->has_i64, &out->i64, &out->has_i384, &out->i384) &&
+            mnai_dbl_finite(out->num)) {
+            out->has_num = true;
+        }
+    }
+}
+
+static bool mnai_crec_has_key(const mnai_crec_t *r, const char *name, size_t nlen) {
+    for (size_t i = 0U; i < r->n; ++i) {
+        if (strlen(r->f[i].name) == nlen && memcmp(r->f[i].name, name, nlen) == 0) { return true; }
+    }
+    return false;
+}
+
+static void mnai_crec_free(mnai_crec_t *r) {
+    if (r == NULL) { return; }
+    for (size_t i = 0U; i < r->n; ++i) {
+        free(r->f[i].name);
+        mnai_cval_free(&r->f[i].val);
+    }
+    free(r->f);
+    memset(r, 0, sizeof(*r));
+}
+
+/* Returns: 0 on ok, -3 on cap exceeded (key length >= 160 bytes, or > 64 fields), -1 on OOM. */
+static int mnai_crec_set_take_ex(mnai_crec_t *r, const char *name, size_t nlen, mnai_cval_t *val) {
+    if (name == NULL || nlen >= 160U) { mnai_cval_free(val); return -3; }
+    for (size_t i = 0U; i < r->n; ++i) {
+        if (strlen(r->f[i].name) == nlen && memcmp(r->f[i].name, name, nlen) == 0) {
+            mnai_cval_free(&r->f[i].val);
+            r->f[i].val = *val;
+            memset(val, 0, sizeof(*val));
+            return 0;
+        }
+    }
+    if (r->n >= 64U) { mnai_cval_free(val); return -3; }
+    if (r->n == r->cap) {
+        size_t nc = (r->cap == 0U) ? 4U : (r->cap * 2U);
+        if (nc > 64U) { nc = 64U; }
+        mnai_cfield_t *nf = (mnai_cfield_t *)realloc(r->f, nc * sizeof(mnai_cfield_t));
+        if (nf == NULL) { mnai_cval_free(val); return -1; }
+        r->f = nf; r->cap = nc;
+    }
+    char *k = mnai_strndup(name, nlen);
+    if (k == NULL) { mnai_cval_free(val); return -1; }
+    r->f[r->n].name = k;
+    r->f[r->n].val = *val;
+    memset(val, 0, sizeof(*val));
+    ++r->n;
+    return 0;
+}
+
+static bool mnai_crec_set_take(mnai_crec_t *r, const char *name, size_t nlen, mnai_cval_t *val) {
+    return mnai_crec_set_take_ex(r, name, nlen, val) == 0;
+}
+
+static const mnai_cval_t *mnai_crec_get(const mnai_crec_t *r, const char *name, bool is_scalar) {
+    if (r == NULL || name == NULL) { return NULL; }
+    for (size_t i = 0U; i < r->n; ++i) {
+        if (strcmp(r->f[i].name, name) == 0) { return &r->f[i].val; }
+    }
+    if (is_scalar && r->n > 0U &&
+        (strcmp(name, "value") == 0 || strcmp(name, "_") == 0 || strcmp(name, "x") == 0 || strcmp(name, "item") == 0)) {
+        return &r->f[0].val;
+    }
+    return NULL;
+}
+
+static bool mnai_crec_clone(mnai_crec_t *dst, const mnai_crec_t *src) {
+    memset(dst, 0, sizeof(*dst));
+    if (src->n == 0U) { return true; }
+    dst->f = (mnai_cfield_t *)calloc(src->n, sizeof(mnai_cfield_t));
+    if (dst->f == NULL) { return false; }
+    dst->cap = src->n;
+    for (size_t i = 0U; i < src->n; ++i) {
+        dst->f[i].name = mnai_strdup(src->f[i].name);
+        if (dst->f[i].name == NULL || !mnai_cval_clone(&dst->f[i].val, &src->f[i].val)) {
+            dst->n = i + 1U;
+            mnai_crec_free(dst);
+            return false;
+        }
+        dst->n = i + 1U;
+    }
+    return true;
+}
+
+static void mnai_ctab_free(mnai_ctab_t *t) {
+    if (t == NULL) { return; }
+    for (size_t i = 0U; i < t->n; ++i) { mnai_crec_free(&t->recs[i]); }
+    free(t->recs);
+    t->recs = NULL; t->n = 0U; t->cap = 0U; t->is_scalar = false;
+}
+
+static bool mnai_ctab_push_take(mnai_ctab_t *t, mnai_crec_t *r, bool *out_capped) {
+    if (t->n >= MNAI_CALC_MAX_RECORDS) {
+        mnai_crec_free(r);
+        if (out_capped != NULL) { *out_capped = true; }
+        return false;
+    }
+    if (t->n == t->cap) {
+        size_t nc = (t->cap == 0U) ? 64U : (t->cap * 2U);
+        if (nc > MNAI_CALC_MAX_RECORDS) { nc = MNAI_CALC_MAX_RECORDS; }
+        mnai_crec_t *nr = (mnai_crec_t *)realloc(t->recs, nc * sizeof(mnai_crec_t));
+        if (nr == NULL) { mnai_crec_free(r); return false; }
+        t->recs = nr; t->cap = nc;
+    }
+    t->recs[t->n++] = *r;
+    memset(r, 0, sizeof(*r));
+    return true;
+}
+
+/* Safe Expression AST (fixed allowlist of pure functions, depth <= 24, nodes <= 192) */
+typedef enum {
+    CE_NULL = 0, CE_BOOL, CE_INT, CE_BIGINT, CE_NUM, CE_STR, CE_IDENT,
+    CE_NEG, CE_NOT,
+    CE_ADD, CE_MINUS, CE_MUL, CE_DIV, CE_FDIV, CE_MOD,
+    CE_EQ, CE_NE, CE_LT, CE_LE, CE_GT, CE_GE,
+    CE_IN, CE_NOT_IN, CE_CONTAINS, CE_ICONTAINS, CE_STARTSWITH, CE_ENDSWITH, CE_MATCHES,
+    CE_AND, CE_OR, CE_TERN, CE_LIST, CE_CALL, CE_INDEX
+} mnai_ce_op_t;
+
+typedef enum {
+    CFN_NONE = 0,
+    CFN_LEN, CFN_LOWER, CFN_UPPER, CFN_STRIP, CFN_LSTRIP, CFN_RSTRIP,
+    CFN_INT, CFN_FLOAT, CFN_STR, CFN_BOOL, CFN_ABS, CFN_ROUND, CFN_FLOOR, CFN_CEIL,
+    CFN_MIN, CFN_MAX, CFN_SUBSTR, CFN_SLICE, CFN_SPLIT, CFN_REPLACE,
+    CFN_STARTSWITH, CFN_ENDSWITH, CFN_CONTAINS, CFN_ICONTAINS,
+    CFN_REGEX, CFN_EXTRACT, CFN_COALESCE
+} mnai_cfn_id_t;
+
+#define MNAI_CE_MAX_NODES 192U
+#define MNAI_CE_MAX_ARGS 8U
+
+typedef struct {
+    mnai_ce_op_t op;
+    mnai_cfn_id_t fn_id;
+    bool b;
+    int64_t i;
+    mnai_i384_t bi;
+    double d;
+    char *s;
+    size_t slen;
+    int16_t a;
+    int16_t b_idx;
+    int16_t c_idx;
+    int16_t args[MNAI_CE_MAX_ARGS];
+    uint8_t n_args;
+    int16_t nfa_idx;
+} mnai_cenode_t;
+
+typedef struct {
+    mnai_cenode_t nodes[MNAI_CE_MAX_NODES];
+    int16_t n_nodes;
+    int16_t root;
+    mnai_nfa_t *nfas;
+    size_t n_nfas;
+    size_t cap_nfas;
+} mnai_cexpr_t;
+
+static void mnai_cexpr_free(mnai_cexpr_t *ex) {
+    if (ex == NULL) { return; }
+    for (int16_t i = 0; i < ex->n_nodes; ++i) { free(ex->nodes[i].s); }
+    free(ex->nfas);
+    free(ex);
+}
+
+typedef struct {
+    const char *src;
+    size_t len;
+    size_t pos;
+    int depth;
+    bool err;
+    mnai_cexpr_t *ex;
+} mnai_ceparse_t;
+
+static void mnai_ce_skip_ws(mnai_ceparse_t *p) {
+    while (p->pos < p->len && (p->src[p->pos] == ' ' || p->src[p->pos] == '\t' || p->src[p->pos] == '\r' || p->src[p->pos] == '\n')) {
+        ++p->pos;
+    }
+}
+
+static int16_t mnai_ce_add(mnai_ceparse_t *p, mnai_ce_op_t op) {
+    if (p->err || p->ex->n_nodes >= (int16_t)MNAI_CE_MAX_NODES) { p->err = true; return -1; }
+    int16_t id = p->ex->n_nodes++;
+    memset(&p->ex->nodes[id], 0, sizeof(mnai_cenode_t));
+    p->ex->nodes[id].op = op;
+    p->ex->nodes[id].a = -1;
+    p->ex->nodes[id].b_idx = -1;
+    p->ex->nodes[id].c_idx = -1;
+    p->ex->nodes[id].nfa_idx = -1;
+    return id;
+}
+
+static int16_t mnai_ce_add_nfa(mnai_ceparse_t *p, const char *pat, size_t plen, bool capture_mode) {
+    if (p->ex->n_nfas >= 16U) { p->err = true; return -1; }
+    if (p->ex->n_nfas == p->ex->cap_nfas) {
+        size_t nc = (p->ex->cap_nfas == 0U) ? 4U : (p->ex->cap_nfas * 2U);
+        mnai_nfa_t *nn = (mnai_nfa_t *)realloc(p->ex->nfas, nc * sizeof(mnai_nfa_t));
+        if (nn == NULL) { p->err = true; return -1; }
+        p->ex->nfas = nn; p->ex->cap_nfas = nc;
+    }
+    if (!mnai_nfa_compile_ex(pat, plen, false, false, capture_mode, &p->ex->nfas[p->ex->n_nfas])) {
+        p->err = true;
+        return -1;
+    }
+    return (int16_t)(p->ex->n_nfas++);
+}
+
+static bool mnai_ce_match_kw(mnai_ceparse_t *p, const char *kw) {
+    mnai_ce_skip_ws(p);
+    size_t kl = strlen(kw);
+    if (p->pos + kl > p->len) { return false; }
+    if (memcmp(p->src + p->pos, kw, kl) != 0) { return false; }
+    if (p->pos + kl < p->len && mnai_is_word_ch(p->src[p->pos + kl])) { return false; }
+    p->pos += kl;
+    return true;
+}
+
+static mnai_cfn_id_t mnai_ce_lookup_fn(const char *name, size_t nlen) {
+    if (nlen == 3U && memcmp(name, "len", 3U) == 0) { return CFN_LEN; }
+    if (nlen == 5U && memcmp(name, "lower", 5U) == 0) { return CFN_LOWER; }
+    if (nlen == 5U && memcmp(name, "upper", 5U) == 0) { return CFN_UPPER; }
+    if ((nlen == 5U && memcmp(name, "strip", 5U) == 0) || (nlen == 4U && memcmp(name, "trim", 4U) == 0)) { return CFN_STRIP; }
+    if (nlen == 6U && memcmp(name, "lstrip", 6U) == 0) { return CFN_LSTRIP; }
+    if (nlen == 6U && memcmp(name, "rstrip", 6U) == 0) { return CFN_RSTRIP; }
+    if (nlen == 3U && memcmp(name, "int", 3U) == 0) { return CFN_INT; }
+    if ((nlen == 5U && memcmp(name, "float", 5U) == 0) || (nlen == 3U && memcmp(name, "num", 3U) == 0)) { return CFN_FLOAT; }
+    if (nlen == 3U && memcmp(name, "str", 3U) == 0) { return CFN_STR; }
+    if (nlen == 4U && memcmp(name, "bool", 4U) == 0) { return CFN_BOOL; }
+    if (nlen == 3U && memcmp(name, "abs", 3U) == 0) { return CFN_ABS; }
+    if (nlen == 5U && memcmp(name, "round", 5U) == 0) { return CFN_ROUND; }
+    if (nlen == 5U && memcmp(name, "floor", 5U) == 0) { return CFN_FLOOR; }
+    if (nlen == 4U && memcmp(name, "ceil", 4U) == 0) { return CFN_CEIL; }
+    if (nlen == 3U && memcmp(name, "min", 3U) == 0) { return CFN_MIN; }
+    if (nlen == 3U && memcmp(name, "max", 3U) == 0) { return CFN_MAX; }
+    if (nlen == 6U && memcmp(name, "substr", 6U) == 0) { return CFN_SUBSTR; }
+    if (nlen == 5U && memcmp(name, "slice", 5U) == 0) { return CFN_SLICE; }
+    if (nlen == 5U && memcmp(name, "split", 5U) == 0) { return CFN_SPLIT; }
+    if (nlen == 7U && memcmp(name, "replace", 7U) == 0) { return CFN_REPLACE; }
+    if (nlen == 10U && memcmp(name, "startswith", 10U) == 0) { return CFN_STARTSWITH; }
+    if (nlen == 8U && memcmp(name, "endswith", 8U) == 0) { return CFN_ENDSWITH; }
+    if (nlen == 8U && memcmp(name, "contains", 8U) == 0) { return CFN_CONTAINS; }
+    if (nlen == 9U && memcmp(name, "icontains", 9U) == 0) { return CFN_ICONTAINS; }
+    if ((nlen == 5U && memcmp(name, "regex", 5U) == 0) || (nlen == 5U && memcmp(name, "match", 5U) == 0)) { return CFN_REGEX; }
+    if (nlen == 7U && memcmp(name, "extract", 7U) == 0) { return CFN_EXTRACT; }
+    if (nlen == 8U && memcmp(name, "coalesce", 8U) == 0) { return CFN_COALESCE; }
+    return CFN_NONE;
+}
+
+static bool mnai_ce_has_dunder(const char *s, size_t n) {
+    for (size_t i = 0U; i + 1U < n; ++i) {
+        if (s[i] == '_' && s[i + 1U] == '_') { return true; }
+    }
+    return false;
+}
+
+static int16_t mnai_ce_parse_expr(mnai_ceparse_t *p);
+
+static bool mnai_ce_read_str_lit(mnai_ceparse_t *p, char quote, mnai_buf_t *out) {
+    ++p->pos; /* skip opening quote */
+    while (p->pos < p->len && p->src[p->pos] != quote) {
+        if (p->src[p->pos] == '\\') {
+            if (p->pos + 1U >= p->len) { p->err = true; return false; }
+            char e = p->src[p->pos + 1U];
+            p->pos += 2U;
+            if (e == 'n') { mnai_buf_putc(out, '\n'); }
+            else if (e == 'r') { mnai_buf_putc(out, '\r'); }
+            else if (e == 't') { mnai_buf_putc(out, '\t'); }
+            else if (e == '\\' || e == '\'' || e == '"') { mnai_buf_putc(out, e); }
+            else { mnai_buf_putc(out, '\\'); mnai_buf_putc(out, e); }
+        } else {
+            mnai_buf_putc(out, p->src[p->pos++]);
+        }
+        if (out->n > 4096U || out->bad) { p->err = true; return false; }
+    }
+    if (p->pos >= p->len || p->src[p->pos] != quote) { p->err = true; return false; }
+    ++p->pos;
+    return true;
+}
+
+static int16_t mnai_ce_parse_primary(mnai_ceparse_t *p) {
+    if (p->err || p->depth >= 24) { p->err = true; return -1; }
+    mnai_ce_skip_ws(p);
+    if (p->pos >= p->len) { p->err = true; return -1; }
+    char c = p->src[p->pos];
+    int16_t node = -1;
+
+    if (c == '(') {
+        ++p->pos; ++p->depth;
+        node = mnai_ce_parse_expr(p);
+        --p->depth;
+        mnai_ce_skip_ws(p);
+        if (p->err || p->pos >= p->len || p->src[p->pos] != ')') { p->err = true; return -1; }
+        ++p->pos;
+    } else if (c == '[') {
+        ++p->pos; ++p->depth;
+        node = mnai_ce_add(p, CE_LIST);
+        if (node < 0) { --p->depth; return -1; }
+        mnai_ce_skip_ws(p);
+        if (p->pos < p->len && p->src[p->pos] != ']') {
+            for (;;) {
+                if (p->ex->nodes[node].n_args >= MNAI_CE_MAX_ARGS) { p->err = true; --p->depth; return -1; }
+                int16_t el = mnai_ce_parse_expr(p);
+                if (p->err) { --p->depth; return -1; }
+                p->ex->nodes[node].args[p->ex->nodes[node].n_args++] = el;
+                mnai_ce_skip_ws(p);
+                if (p->pos < p->len && p->src[p->pos] == ',') { ++p->pos; continue; }
+                break;
+            }
+        }
+        --p->depth;
+        if (p->pos >= p->len || p->src[p->pos] != ']') { p->err = true; return -1; }
+        ++p->pos;
+    } else if (c == '\'' || c == '"') {
+        mnai_buf_t sb; mnai_buf_init(&sb);
+        if (!mnai_ce_read_str_lit(p, c, &sb)) { mnai_buf_free(&sb); return -1; }
+        node = mnai_ce_add(p, CE_STR);
+        if (node < 0) { mnai_buf_free(&sb); return -1; }
+        p->ex->nodes[node].s = mnai_strndup(sb.d != NULL ? sb.d : "", sb.n);
+        p->ex->nodes[node].slen = sb.n;
+        mnai_buf_free(&sb);
+        if (p->ex->nodes[node].s == NULL) { p->err = true; return -1; }
+    } else if (c == '`') {
+        ++p->pos;
+        size_t ns = p->pos;
+        while (p->pos < p->len && p->src[p->pos] != '`') { ++p->pos; }
+        size_t nl = p->pos - ns;
+        if (p->pos >= p->len || nl == 0U || nl > 128U || mnai_ce_has_dunder(p->src + ns, nl)) { p->err = true; return -1; }
+        ++p->pos;
+        node = mnai_ce_add(p, CE_IDENT);
+        if (node < 0) { return -1; }
+        p->ex->nodes[node].s = mnai_strndup(p->src + ns, nl);
+        p->ex->nodes[node].slen = nl;
+        if (p->ex->nodes[node].s == NULL) { p->err = true; return -1; }
+    } else if (c >= '0' && c <= '9') {
+        size_t ns = p->pos;
+        while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') { ++p->pos; }
+        if (p->pos < p->len && p->src[p->pos] == '.') {
+            ++p->pos;
+            while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') { ++p->pos; }
+        }
+        if (p->pos < p->len && (p->src[p->pos] == 'e' || p->src[p->pos] == 'E')) {
+            ++p->pos;
+            if (p->pos < p->len && (p->src[p->pos] == '+' || p->src[p->pos] == '-')) { ++p->pos; }
+            while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') { ++p->pos; }
+        }
+        double dv = 0.0; bool has_i64 = false, has_i384 = false; int64_t iv = 0; mnai_i384_t i384;
+        if (!mnai_parse_strict_num_ex(p->src + ns, p->pos - ns, &dv, &has_i64, &iv, &has_i384, &i384) || !mnai_dbl_finite(dv)) {
+            p->err = true; return -1;
+        }
+        if (has_i64) {
+            node = mnai_ce_add(p, CE_INT);
+            if (node < 0) { return -1; }
+            p->ex->nodes[node].i = iv;
+        } else if (has_i384) {
+            node = mnai_ce_add(p, CE_BIGINT);
+            if (node < 0) { return -1; }
+            p->ex->nodes[node].bi = i384;
+        } else {
+            node = mnai_ce_add(p, CE_NUM);
+            if (node < 0) { return -1; }
+            p->ex->nodes[node].d = dv;
+        }
+    } else if (mnai_is_alpha_ch(c) || c == '_') {
+        size_t ns = p->pos;
+        while (p->pos < p->len && mnai_is_word_ch(p->src[p->pos])) { ++p->pos; }
+        size_t nl = p->pos - ns;
+        if (nl == 0U || nl > 128U || mnai_ce_has_dunder(p->src + ns, nl)) { p->err = true; return -1; }
+        mnai_ce_skip_ws(p);
+        if (p->pos < p->len && p->src[p->pos] == '(') {
+            mnai_cfn_id_t fid = mnai_ce_lookup_fn(p->src + ns, nl);
+            if (fid == CFN_NONE) { p->err = true; return -1; }
+            ++p->pos; ++p->depth;
+            node = mnai_ce_add(p, CE_CALL);
+            if (node < 0) { --p->depth; return -1; }
+            p->ex->nodes[node].fn_id = fid;
+            mnai_ce_skip_ws(p);
+            if (p->pos < p->len && p->src[p->pos] != ')') {
+                for (;;) {
+                    if (p->ex->nodes[node].n_args >= MNAI_CE_MAX_ARGS) { p->err = true; --p->depth; return -1; }
+                    int16_t a = mnai_ce_parse_expr(p);
+                    if (p->err) { --p->depth; return -1; }
+                    p->ex->nodes[node].args[p->ex->nodes[node].n_args++] = a;
+                    mnai_ce_skip_ws(p);
+                    if (p->pos < p->len && p->src[p->pos] == ',') { ++p->pos; continue; }
+                    break;
+                }
+            }
+            --p->depth;
+            if (p->pos >= p->len || p->src[p->pos] != ')') { p->err = true; return -1; }
+            ++p->pos;
+            /* Pre-compile constant regex argument for regex()/extract() */
+            if ((fid == CFN_REGEX || fid == CFN_EXTRACT) && p->ex->nodes[node].n_args >= 2U) {
+                int16_t pat_node = p->ex->nodes[node].args[1];
+                if (pat_node >= 0 && p->ex->nodes[pat_node].op == CE_STR) {
+                    int16_t nidx = mnai_ce_add_nfa(p, p->ex->nodes[pat_node].s, p->ex->nodes[pat_node].slen, fid == CFN_EXTRACT);
+                    if (p->err) { return -1; }
+                    p->ex->nodes[node].nfa_idx = nidx;
+                }
+            }
+        } else if ((nl == 4U && (memcmp(p->src + ns, "true", 4U) == 0 || memcmp(p->src + ns, "True", 4U) == 0))) {
+            node = mnai_ce_add(p, CE_BOOL);
+            if (node >= 0) { p->ex->nodes[node].b = true; }
+        } else if ((nl == 5U && (memcmp(p->src + ns, "false", 5U) == 0 || memcmp(p->src + ns, "False", 5U) == 0))) {
+            node = mnai_ce_add(p, CE_BOOL);
+            if (node >= 0) { p->ex->nodes[node].b = false; }
+        } else if ((nl == 4U && (memcmp(p->src + ns, "null", 4U) == 0 || memcmp(p->src + ns, "None", 4U) == 0))) {
+            node = mnai_ce_add(p, CE_NULL);
+        } else {
+            /* Reject Python keywords that shouldn't be bare identifiers */
+            if ((nl == 6U && memcmp(p->src + ns, "import", 6U) == 0) ||
+                (nl == 6U && memcmp(p->src + ns, "lambda", 6U) == 0)) {
+                p->err = true; return -1;
+            }
+            node = mnai_ce_add(p, CE_IDENT);
+            if (node < 0) { return -1; }
+            p->ex->nodes[node].s = mnai_strndup(p->src + ns, nl);
+            p->ex->nodes[node].slen = nl;
+            if (p->ex->nodes[node].s == NULL) { p->err = true; return -1; }
+        }
+    } else {
+        p->err = true;
+        return -1;
+    }
+
+    /* Postfix: .method(...) safe sugar, .dotted_field on CE_IDENT, or [index] */
+    for (;;) {
+        mnai_ce_skip_ws(p);
+        if (p->pos < p->len && p->src[p->pos] == '.') {
+            ++p->pos;
+            mnai_ce_skip_ws(p);
+            size_t ms = p->pos;
+            while (p->pos < p->len && mnai_is_word_ch(p->src[p->pos])) { ++p->pos; }
+            size_t ml = p->pos - ms;
+            if (ml == 0U || ml > 64U || mnai_ce_has_dunder(p->src + ms, ml)) { p->err = true; return -1; }
+            mnai_ce_skip_ws(p);
+            if (p->pos < p->len && p->src[p->pos] == '(') {
+                mnai_cfn_id_t fid = mnai_ce_lookup_fn(p->src + ms, ml);
+                bool ok_m = (fid == CFN_LOWER || fid == CFN_UPPER || fid == CFN_STRIP ||
+                             fid == CFN_LSTRIP || fid == CFN_RSTRIP || fid == CFN_STARTSWITH ||
+                             fid == CFN_ENDSWITH || fid == CFN_REPLACE || fid == CFN_SPLIT);
+                if (!ok_m) { p->err = true; return -1; }
+                ++p->pos; ++p->depth;
+                int16_t call = mnai_ce_add(p, CE_CALL);
+                if (call < 0) { --p->depth; return -1; }
+                p->ex->nodes[call].fn_id = fid;
+                p->ex->nodes[call].args[p->ex->nodes[call].n_args++] = node;
+                mnai_ce_skip_ws(p);
+                if (p->pos < p->len && p->src[p->pos] != ')') {
+                    for (;;) {
+                        if (p->ex->nodes[call].n_args >= MNAI_CE_MAX_ARGS) { p->err = true; --p->depth; return -1; }
+                        int16_t a = mnai_ce_parse_expr(p);
+                        if (p->err) { --p->depth; return -1; }
+                        p->ex->nodes[call].args[p->ex->nodes[call].n_args++] = a;
+                        mnai_ce_skip_ws(p);
+                        if (p->pos < p->len && p->src[p->pos] == ',') { ++p->pos; continue; }
+                        break;
+                    }
+                }
+                --p->depth;
+                if (p->pos >= p->len || p->src[p->pos] != ')') { p->err = true; return -1; }
+                ++p->pos;
+                node = call;
+            } else if (p->ex->nodes[node].op == CE_IDENT) {
+                /* Extend dotted identifier path e.g. meta.tag */
+                size_t old_n = p->ex->nodes[node].slen;
+                if (old_n + 1U + ml > 128U) { p->err = true; return -1; }
+                char *ns = (char *)malloc(old_n + 1U + ml + 1U);
+                if (ns == NULL) { p->err = true; return -1; }
+                memcpy(ns, p->ex->nodes[node].s, old_n);
+                ns[old_n] = '.';
+                memcpy(ns + old_n + 1U, p->src + ms, ml);
+                ns[old_n + 1U + ml] = '\0';
+                free(p->ex->nodes[node].s);
+                p->ex->nodes[node].s = ns;
+                p->ex->nodes[node].slen = old_n + 1U + ml;
+            } else {
+                p->err = true; return -1;
+            }
+        } else if (p->pos < p->len && p->src[p->pos] == '[') {
+            ++p->pos; ++p->depth;
+            int16_t idx = mnai_ce_parse_expr(p);
+            --p->depth;
+            mnai_ce_skip_ws(p);
+            if (p->err || p->pos >= p->len || p->src[p->pos] != ']') { p->err = true; return -1; }
+            ++p->pos;
+            /* Desugar split(s, sep)[idx] directly into split(s, sep, idx) */
+            if (p->ex->nodes[node].op == CE_CALL && p->ex->nodes[node].fn_id == CFN_SPLIT && p->ex->nodes[node].n_args == 2U) {
+                p->ex->nodes[node].args[p->ex->nodes[node].n_args++] = idx;
+            } else if (p->ex->nodes[node].op == CE_IDENT && p->ex->nodes[idx].op == CE_STR &&
+                       strcmp(p->ex->nodes[node].s, "row") == 0) {
+                /* Sugar: row['col name'] -> CE_IDENT("col name") */
+                if (mnai_ce_has_dunder(p->ex->nodes[idx].s, p->ex->nodes[idx].slen)) { p->err = true; return -1; }
+                free(p->ex->nodes[node].s);
+                p->ex->nodes[node].s = mnai_strndup(p->ex->nodes[idx].s, p->ex->nodes[idx].slen);
+                p->ex->nodes[node].slen = p->ex->nodes[idx].slen;
+                if (p->ex->nodes[node].s == NULL) { p->err = true; return -1; }
+            } else {
+                int16_t ix = mnai_ce_add(p, CE_INDEX);
+                if (ix < 0) { return -1; }
+                p->ex->nodes[ix].a = node;
+                p->ex->nodes[ix].b_idx = idx;
+                node = ix;
+            }
+        } else {
+            break;
+        }
+    }
+    return node;
+}
+
+static int16_t mnai_ce_parse_unary(mnai_ceparse_t *p) {
+    mnai_ce_skip_ws(p);
+    if (p->pos < p->len && p->src[p->pos] == '-') {
+        ++p->pos; ++p->depth;
+        int16_t sub = mnai_ce_parse_unary(p);
+        --p->depth;
+        if (p->err) { return -1; }
+        int16_t n = mnai_ce_add(p, CE_NEG);
+        if (n >= 0) { p->ex->nodes[n].a = sub; }
+        return n;
+    }
+    if (p->pos < p->len && p->src[p->pos] == '+') {
+        ++p->pos; ++p->depth;
+        int16_t sub = mnai_ce_parse_unary(p);
+        --p->depth;
+        return sub;
+    }
+    return mnai_ce_parse_primary(p);
+}
+
+static int16_t mnai_ce_parse_mul(mnai_ceparse_t *p) {
+    int16_t left = mnai_ce_parse_unary(p);
+    while (!p->err) {
+        mnai_ce_skip_ws(p);
+        if (p->pos >= p->len) { break; }
+        mnai_ce_op_t op = CE_NULL;
+        if (p->src[p->pos] == '*') { op = CE_MUL; ++p->pos; }
+        else if (p->src[p->pos] == '/' && p->pos + 1U < p->len && p->src[p->pos + 1U] == '/') { op = CE_FDIV; p->pos += 2U; }
+        else if (p->src[p->pos] == '/') { op = CE_DIV; ++p->pos; }
+        else if (p->src[p->pos] == '%') { op = CE_MOD; ++p->pos; }
+        else { break; }
+        int16_t right = mnai_ce_parse_unary(p);
+        if (p->err) { return -1; }
+        int16_t n = mnai_ce_add(p, op);
+        if (n < 0) { return -1; }
+        p->ex->nodes[n].a = left;
+        p->ex->nodes[n].b_idx = right;
+        left = n;
+    }
+    return left;
+}
+
+static int16_t mnai_ce_parse_add(mnai_ceparse_t *p) {
+    int16_t left = mnai_ce_parse_mul(p);
+    while (!p->err) {
+        mnai_ce_skip_ws(p);
+        if (p->pos >= p->len) { break; }
+        mnai_ce_op_t op = CE_NULL;
+        if (p->src[p->pos] == '+') { op = CE_ADD; ++p->pos; }
+        else if (p->src[p->pos] == '-') { op = CE_MINUS; ++p->pos; }
+        else { break; }
+        int16_t right = mnai_ce_parse_mul(p);
+        if (p->err) { return -1; }
+        int16_t n = mnai_ce_add(p, op);
+        if (n < 0) { return -1; }
+        p->ex->nodes[n].a = left;
+        p->ex->nodes[n].b_idx = right;
+        left = n;
+    }
+    return left;
+}
+
+static int16_t mnai_ce_parse_cmp(mnai_ceparse_t *p) {
+    int16_t left = mnai_ce_parse_add(p);
+    if (p->err) { return -1; }
+    mnai_ce_skip_ws(p);
+    if (p->pos >= p->len) { return left; }
+    mnai_ce_op_t op = CE_NULL;
+    if (p->pos + 1U < p->len && p->src[p->pos] == '=' && p->src[p->pos + 1U] == '=') { op = CE_EQ; p->pos += 2U; }
+    else if (p->pos + 1U < p->len && p->src[p->pos] == '!' && p->src[p->pos + 1U] == '=') { op = CE_NE; p->pos += 2U; }
+    else if (p->pos + 1U < p->len && p->src[p->pos] == '<' && p->src[p->pos + 1U] == '=') { op = CE_LE; p->pos += 2U; }
+    else if (p->pos + 1U < p->len && p->src[p->pos] == '>' && p->src[p->pos + 1U] == '=') { op = CE_GE; p->pos += 2U; }
+    else if (p->src[p->pos] == '<') { op = CE_LT; ++p->pos; }
+    else if (p->src[p->pos] == '>') { op = CE_GT; ++p->pos; }
+    else if (mnai_ce_match_kw(p, "in")) { op = CE_IN; }
+    else if (mnai_ce_match_kw(p, "contains")) { op = CE_CONTAINS; }
+    else if (mnai_ce_match_kw(p, "icontains")) { op = CE_ICONTAINS; }
+    else if (mnai_ce_match_kw(p, "startswith")) { op = CE_STARTSWITH; }
+    else if (mnai_ce_match_kw(p, "endswith")) { op = CE_ENDSWITH; }
+    else if (mnai_ce_match_kw(p, "matches")) { op = CE_MATCHES; }
+    else {
+        size_t save = p->pos;
+        if (mnai_ce_match_kw(p, "not") && mnai_ce_match_kw(p, "in")) { op = CE_NOT_IN; }
+        else { p->pos = save; }
+    }
+    if (op == CE_NULL) { return left; }
+    int16_t right = mnai_ce_parse_add(p);
+    if (p->err) { return -1; }
+    int16_t n = mnai_ce_add(p, op);
+    if (n < 0) { return -1; }
+    p->ex->nodes[n].a = left;
+    p->ex->nodes[n].b_idx = right;
+    if (op == CE_MATCHES && p->ex->nodes[right].op == CE_STR) {
+        int16_t nidx = mnai_ce_add_nfa(p, p->ex->nodes[right].s, p->ex->nodes[right].slen, false);
+        if (p->err) { return -1; }
+        p->ex->nodes[n].nfa_idx = nidx;
+    }
+    return n;
+}
+
+static int16_t mnai_ce_parse_not(mnai_ceparse_t *p) {
+    mnai_ce_skip_ws(p);
+    if (mnai_ce_match_kw(p, "not")) {
+        ++p->depth;
+        int16_t sub = mnai_ce_parse_not(p);
+        --p->depth;
+        if (p->err) { return -1; }
+        int16_t n = mnai_ce_add(p, CE_NOT);
+        if (n >= 0) { p->ex->nodes[n].a = sub; }
+        return n;
+    }
+    if (p->pos < p->len && p->src[p->pos] == '!' && !(p->pos + 1U < p->len && p->src[p->pos + 1U] == '=')) {
+        ++p->pos; ++p->depth;
+        int16_t sub = mnai_ce_parse_not(p);
+        --p->depth;
+        if (p->err) { return -1; }
+        int16_t n = mnai_ce_add(p, CE_NOT);
+        if (n >= 0) { p->ex->nodes[n].a = sub; }
+        return n;
+    }
+    return mnai_ce_parse_cmp(p);
+}
+
+static int16_t mnai_ce_parse_and(mnai_ceparse_t *p) {
+    int16_t left = mnai_ce_parse_not(p);
+    while (!p->err) {
+        mnai_ce_skip_ws(p);
+        if (mnai_ce_match_kw(p, "and")) {
+            /* matched */
+        } else if (p->pos + 1U < p->len && p->src[p->pos] == '&' && p->src[p->pos + 1U] == '&') {
+            p->pos += 2U;
+        } else {
+            break;
+        }
+        int16_t right = mnai_ce_parse_not(p);
+        if (p->err) { return -1; }
+        int16_t n = mnai_ce_add(p, CE_AND);
+        if (n < 0) { return -1; }
+        p->ex->nodes[n].a = left;
+        p->ex->nodes[n].b_idx = right;
+        left = n;
+    }
+    return left;
+}
+
+static int16_t mnai_ce_parse_or(mnai_ceparse_t *p) {
+    int16_t left = mnai_ce_parse_and(p);
+    while (!p->err) {
+        mnai_ce_skip_ws(p);
+        if (mnai_ce_match_kw(p, "or")) {
+            /* matched */
+        } else if (p->pos + 1U < p->len && p->src[p->pos] == '|' && p->src[p->pos + 1U] == '|') {
+            p->pos += 2U;
+        } else {
+            break;
+        }
+        int16_t right = mnai_ce_parse_and(p);
+        if (p->err) { return -1; }
+        int16_t n = mnai_ce_add(p, CE_OR);
+        if (n < 0) { return -1; }
+        p->ex->nodes[n].a = left;
+        p->ex->nodes[n].b_idx = right;
+        left = n;
+    }
+    return left;
+}
+
+static int16_t mnai_ce_parse_expr(mnai_ceparse_t *p) {
+    int16_t base = mnai_ce_parse_or(p);
+    if (p->err) { return -1; }
+    mnai_ce_skip_ws(p);
+    if (p->pos < p->len && p->src[p->pos] == '?') {
+        ++p->pos; ++p->depth;
+        int16_t tv = mnai_ce_parse_expr(p);
+        mnai_ce_skip_ws(p);
+        if (p->err || p->pos >= p->len || p->src[p->pos] != ':') { p->err = true; --p->depth; return -1; }
+        ++p->pos;
+        int16_t fv = mnai_ce_parse_expr(p);
+        --p->depth;
+        if (p->err) { return -1; }
+        int16_t n = mnai_ce_add(p, CE_TERN);
+        if (n < 0) { return -1; }
+        p->ex->nodes[n].a = base;
+        p->ex->nodes[n].b_idx = tv;
+        p->ex->nodes[n].c_idx = fv;
+        return n;
+    }
+    if (mnai_ce_match_kw(p, "if")) {
+        ++p->depth;
+        int16_t cond = mnai_ce_parse_or(p);
+        if (p->err || !mnai_ce_match_kw(p, "else")) { p->err = true; --p->depth; return -1; }
+        int16_t fv = mnai_ce_parse_expr(p);
+        --p->depth;
+        if (p->err) { return -1; }
+        int16_t n = mnai_ce_add(p, CE_TERN);
+        if (n < 0) { return -1; }
+        p->ex->nodes[n].a = cond;
+        p->ex->nodes[n].b_idx = base;
+        p->ex->nodes[n].c_idx = fv;
+        return n;
+    }
+    return base;
+}
+
+static mnai_cexpr_t *mnai_cexpr_compile(const char *src, size_t len) {
+    if (src == NULL || len == 0U || len > 1024U) { return NULL; }
+    mnai_cexpr_t *ex = (mnai_cexpr_t *)calloc(1U, sizeof(mnai_cexpr_t));
+    if (ex == NULL) { return NULL; }
+    mnai_ceparse_t p = {src, len, 0U, 0, false, ex};
+    ex->root = mnai_ce_parse_expr(&p);
+    mnai_ce_skip_ws(&p);
+    if (p.err || p.pos != len || ex->root < 0) {
+        mnai_cexpr_free(ex);
+        return NULL;
+    }
+    return ex;
+}
+
+static double mnai_calc_floor_d(double d) {
+    if (!mnai_dbl_finite(d)) { return d; }
+    if (d >= 9007199254740992.0 || d <= -9007199254740992.0) { return d; }
+    int64_t t = (int64_t)d;
+    return (d < (double)t) ? (double)(t - 1) : (double)t;
+}
+
+static double mnai_calc_ceil_d(double d) {
+    if (!mnai_dbl_finite(d)) { return d; }
+    if (d >= 9007199254740992.0 || d <= -9007199254740992.0) { return d; }
+    int64_t t = (int64_t)d;
+    return (d > (double)t) ? (double)(t + 1) : (double)t;
+}
+
+static bool mnai_cval_as_strict_i64(const mnai_cval_t *v, int64_t *out_i) {
+    if (out_i != NULL) { *out_i = 0; }
+    if (v == NULL) { return false; }
+    if (v->kind == MNAI_CV_INT) {
+        if (out_i != NULL) { *out_i = v->i; }
+        return true;
+    }
+    if (v->kind == MNAI_CV_NUM) {
+        if (!mnai_dbl_finite(v->d)) { return false; }
+        if (mnai_calc_floor_d(v->d) != v->d) { return false; }
+        if (v->d < -9223372036854775808.0 || v->d >= 9223372036854775808.0) { return false; }
+        if (out_i != NULL) { *out_i = (int64_t)v->d; }
+        return true;
+    }
+    return false;
+}
+
+static void mnai_cval_append_canon_key(const mnai_cval_t *v, mnai_buf_t *kb) {
+    if (v == NULL || v->kind == MNAI_CV_NULL) {
+        mnai_buf_puts(kb, "Z:");
+        return;
+    }
+    if (v->kind == MNAI_CV_BOOL) {
+        mnai_buf_puts(kb, v->b ? "B:1" : "B:0");
+        return;
+    }
+    if (v->kind == MNAI_CV_STR) {
+        mnai_buf_puts(kb, "S:");
+        mnai_buf_u64(kb, (uint64_t)v->slen);
+        mnai_buf_putc(kb, ':');
+        if (v->s != NULL && v->slen > 0U) { mnai_buf_put(kb, v->s, v->slen); }
+        return;
+    }
+    if (v->kind == MNAI_CV_INT) {
+        char ib[32];
+        int n = snprintf(ib, sizeof(ib), "%lld", (long long)v->i);
+        mnai_buf_puts(kb, "N:");
+        if (n > 0) { mnai_buf_put(kb, ib, (size_t)n); }
+        return;
+    }
+    if (v->kind == MNAI_CV_BIGINT) {
+        char dec[128];
+        size_t dn = mnai_i384_to_dec(v->bi, dec);
+        mnai_buf_puts(kb, "N:");
+        mnai_buf_put(kb, dec, dn);
+        return;
+    }
+    double d = (v->d == 0.0) ? 0.0 : v->d;
+    if (!mnai_dbl_finite(d)) {
+        mnai_buf_puts(kb, "F:nan");
+        return;
+    }
+    if (d > -9007199254740992.0 && d < 9007199254740992.0) {
+        if (mnai_calc_floor_d(d) == d) {
+            char ib[32];
+            int n = snprintf(ib, sizeof(ib), "%lld", (long long)(int64_t)d);
+            mnai_buf_puts(kb, "N:");
+            if (n > 0) { mnai_buf_put(kb, ib, (size_t)n); }
+            return;
+        }
+    } else {
+        uint64_t bits = 0ULL;
+        memcpy(&bits, &d, sizeof(bits));
+        bool neg = ((bits >> 63) != 0ULL);
+        int exp_raw = (int)((bits >> 52) & 0x7FFULL);
+        int e = exp_raw - 1023 - 52;
+        uint64_t mant = (1ULL << 52) | (bits & ((1ULL << 52) - 1ULL));
+        if (e >= 0 && (e <= 330 || (neg && e == 331 && mant == (1ULL << 52)))) {
+            mnai_i384_t bi = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+            if (neg && e == 331 && mant == (1ULL << 52)) {
+                bi.w[5] = (1ULL << 63);
+            } else {
+                int wi = e / 64;
+                int sh = e % 64;
+                bi.w[wi] = mant << sh;
+                if (sh > 0 && wi + 1 < 6) {
+                    bi.w[wi + 1] = mant >> (64 - sh);
+                }
+                if (neg) {
+                    mnai_i384_t nb = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                    if (mnai_i384_neg_checked(bi, &nb)) { bi = nb; }
+                }
+            }
+            char dec[128];
+            size_t dn = mnai_i384_to_dec(bi, dec);
+            mnai_buf_puts(kb, "N:");
+            mnai_buf_put(kb, dec, dn);
+            return;
+        }
+    }
+    char fb[64];
+    int fn = snprintf(fb, sizeof(fb), "%.17g", d);
+    mnai_buf_puts(kb, "D:");
+    if (fn > 0) { mnai_buf_put(kb, fb, (size_t)fn); }
+}
+
+static bool mnai_ce_set_str(mnai_cval_t *dst, const char *s, size_t n, bool *out_cap_hit) {
+    int rc = mnai_cval_set_str_ex(dst, s, n);
+    if (rc == -3 && out_cap_hit != NULL) { *out_cap_hit = true; }
+    return rc == 0;
+}
+
+static bool mnai_ce_eval_node(const mnai_cexpr_t *ex, int16_t nid, const mnai_crec_t *rec,
+                              bool is_scalar, mnai_pike_ctx_t **io_vm,
+                              uint64_t *ops_left, uint64_t *regex_steps_left,
+                              bool *out_budget_hit, bool *out_cap_hit, mnai_cval_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (nid < 0 || nid >= ex->n_nodes) { return false; }
+    if (ops_left != NULL) {
+        if (*ops_left == 0ULL) { if (out_budget_hit != NULL) { *out_budget_hit = true; } return false; }
+        --(*ops_left);
+    }
+    const mnai_cenode_t *nd = &ex->nodes[nid];
+    switch (nd->op) {
+        case CE_NULL:
+            return true;
+        case CE_BOOL:
+            out->kind = MNAI_CV_BOOL; out->b = nd->b; return true;
+        case CE_INT:
+            out->kind = MNAI_CV_INT; out->i = nd->i; return true;
+        case CE_BIGINT:
+            mnai_cval_set_i384(out, nd->bi); return true;
+        case CE_NUM:
+            out->kind = MNAI_CV_NUM; out->d = nd->d; return true;
+        case CE_STR:
+            return mnai_ce_set_str(out, nd->s != NULL ? nd->s : "", nd->slen, out_cap_hit);
+        case CE_IDENT: {
+            const mnai_cval_t *fv = mnai_crec_get(rec, nd->s, is_scalar);
+            return (fv != NULL) ? mnai_cval_clone(out, fv) : true;
+        }
+        case CE_NEG: {
+            mnai_cval_t v;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &v)) { return false; }
+            double d = 0.0; bool is_i = false, is_i3 = false; int64_t iv = 0;
+            mnai_i384_t bi = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}}, nb = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+            if (mnai_cval_as_num_i384(&v, &d, &is_i, &iv, &is_i3, &bi)) {
+                if (is_i && iv != INT64_MIN) { out->kind = MNAI_CV_INT; out->i = -iv; }
+                else if (is_i3 && mnai_i384_neg_checked(bi, &nb)) { mnai_cval_set_i384(out, nb); }
+                else { out->kind = MNAI_CV_NUM; out->d = -d; }
+            }
+            mnai_cval_free(&v);
+            return true;
+        }
+        case CE_NOT: {
+            mnai_cval_t v;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &v)) { return false; }
+            out->kind = MNAI_CV_BOOL;
+            out->b = !mnai_cval_truthy(&v);
+            mnai_cval_free(&v);
+            return true;
+        }
+        case CE_AND: {
+            mnai_cval_t lv;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &lv)) { return false; }
+            if (!mnai_cval_truthy(&lv)) { out->kind = MNAI_CV_BOOL; out->b = false; mnai_cval_free(&lv); return true; }
+            mnai_cval_free(&lv);
+            mnai_cval_t rv;
+            if (!mnai_ce_eval_node(ex, nd->b_idx, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &rv)) { return false; }
+            out->kind = MNAI_CV_BOOL; out->b = mnai_cval_truthy(&rv);
+            mnai_cval_free(&rv);
+            return true;
+        }
+        case CE_OR: {
+            mnai_cval_t lv;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &lv)) { return false; }
+            if (mnai_cval_truthy(&lv)) { out->kind = MNAI_CV_BOOL; out->b = true; mnai_cval_free(&lv); return true; }
+            mnai_cval_free(&lv);
+            mnai_cval_t rv;
+            if (!mnai_ce_eval_node(ex, nd->b_idx, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &rv)) { return false; }
+            out->kind = MNAI_CV_BOOL; out->b = mnai_cval_truthy(&rv);
+            mnai_cval_free(&rv);
+            return true;
+        }
+        case CE_TERN: {
+            mnai_cval_t cv;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &cv)) { return false; }
+            bool t = mnai_cval_truthy(&cv);
+            mnai_cval_free(&cv);
+            return mnai_ce_eval_node(ex, t ? nd->b_idx : nd->c_idx, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, out);
+        }
+        case CE_ADD: {
+            mnai_cval_t lv, rv;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &lv)) { return false; }
+            if (!mnai_ce_eval_node(ex, nd->b_idx, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &rv)) { mnai_cval_free(&lv); return false; }
+            bool lv_num = (lv.kind == MNAI_CV_INT || lv.kind == MNAI_CV_BIGINT || lv.kind == MNAI_CV_NUM);
+            bool rv_num = (rv.kind == MNAI_CV_INT || rv.kind == MNAI_CV_BIGINT || rv.kind == MNAI_CV_NUM);
+            if (lv_num && rv_num) {
+                bool lv_int = (lv.kind == MNAI_CV_INT || lv.kind == MNAI_CV_BIGINT);
+                bool rv_int = (rv.kind == MNAI_CV_INT || rv.kind == MNAI_CV_BIGINT);
+                if (lv.kind == MNAI_CV_INT && rv.kind == MNAI_CV_INT &&
+                    !((rv.i > 0 && lv.i > INT64_MAX - rv.i) || (rv.i < 0 && lv.i < INT64_MIN - rv.i))) {
+                    out->kind = MNAI_CV_INT; out->i = lv.i + rv.i;
+                } else if (lv_int && rv_int) {
+                    mnai_i384_t la = (lv.kind == MNAI_CV_INT) ? mnai_i384_from_i64(lv.i) : lv.bi;
+                    mnai_i384_t rb = (rv.kind == MNAI_CV_INT) ? mnai_i384_from_i64(rv.i) : rv.bi;
+                    mnai_i384_t sm = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                    if (mnai_i384_add_checked(la, rb, &sm)) {
+                        mnai_cval_set_i384(out, sm);
+                    } else {
+                        double s = mnai_i384_to_double(la) + mnai_i384_to_double(rb);
+                        if (mnai_dbl_finite(s)) { out->kind = MNAI_CV_NUM; out->d = s; }
+                    }
+                } else {
+                    double ld = (lv.kind == MNAI_CV_INT) ? (double)lv.i : ((lv.kind == MNAI_CV_BIGINT) ? mnai_i384_to_double(lv.bi) : lv.d);
+                    double rd = (rv.kind == MNAI_CV_INT) ? (double)rv.i : ((rv.kind == MNAI_CV_BIGINT) ? mnai_i384_to_double(rv.bi) : rv.d);
+                    double s = ld + rd;
+                    if (mnai_dbl_finite(s)) { out->kind = MNAI_CV_NUM; out->d = s; }
+                }
+            } else if (lv.kind == MNAI_CV_STR || rv.kind == MNAI_CV_STR) {
+                mnai_buf_t sb; mnai_buf_init(&sb);
+                mnai_cval_append_str(&lv, &sb);
+                mnai_cval_append_str(&rv, &sb);
+                bool ok = !sb.bad && mnai_ce_set_str(out, sb.d != NULL ? sb.d : "", sb.n, out_cap_hit);
+                mnai_buf_free(&sb);
+                mnai_cval_free(&lv); mnai_cval_free(&rv);
+                return ok;
+            }
+            mnai_cval_free(&lv); mnai_cval_free(&rv);
+            return true;
+        }
+        case CE_MINUS: case CE_MUL: case CE_DIV: case CE_FDIV: case CE_MOD: {
+            mnai_cval_t lv, rv;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &lv)) { return false; }
+            if (!mnai_ce_eval_node(ex, nd->b_idx, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &rv)) { mnai_cval_free(&lv); return false; }
+            double da = 0.0, db = 0.0; bool ia = false, ib = false, ia3 = false, ib3 = false; int64_t va = 0, vb = 0;
+            mnai_i384_t bia = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+            mnai_i384_t bib = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+            if (mnai_cval_as_num_i384(&lv, &da, &ia, &va, &ia3, &bia) && mnai_cval_as_num_i384(&rv, &db, &ib, &vb, &ib3, &bib)) {
+                if (nd->op == CE_MINUS) {
+                    mnai_i384_t neg_b = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}}, df = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                    if (ia && ib && !((vb < 0 && va > INT64_MAX + vb) || (vb > 0 && va < INT64_MIN + vb))) {
+                        out->kind = MNAI_CV_INT; out->i = va - vb;
+                    } else if (ia3 && ib3 && mnai_i384_neg_checked(bib, &neg_b) && mnai_i384_add_checked(bia, neg_b, &df)) {
+                        mnai_cval_set_i384(out, df);
+                    } else if (mnai_dbl_finite(da - db)) { out->kind = MNAI_CV_NUM; out->d = da - db; }
+                } else if (nd->op == CE_MUL) {
+                    if (ia3 && ib3) {
+                        mnai_i384_t prod = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                        if (mnai_i384_mul_checked(bia, bib, &prod)) {
+                            mnai_cval_set_i384(out, prod);
+                        }
+                    } else if (mnai_dbl_finite(da * db)) {
+                        out->kind = MNAI_CV_NUM; out->d = da * db;
+                    }
+                } else if (nd->op == CE_DIV) {
+                    if (db != 0.0 && mnai_dbl_finite(da / db)) { out->kind = MNAI_CV_NUM; out->d = da / db; }
+                } else if (nd->op == CE_FDIV) {
+                    if (ia3 && ib3) {
+                        mnai_i384_t q = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                        if (mnai_i384_floordivmod(bia, bib, &q, NULL)) {
+                            mnai_cval_set_i384(out, q);
+                        }
+                    } else if (db != 0.0) {
+                        double q = mnai_calc_floor_d(da / db);
+                        if (mnai_dbl_finite(q)) { out->kind = MNAI_CV_NUM; out->d = q; }
+                    }
+                } else if (nd->op == CE_MOD) {
+                    if (ia3 && ib3) {
+                        mnai_i384_t r = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                        if (mnai_i384_floordivmod(bia, bib, NULL, &r)) {
+                            mnai_cval_set_i384(out, r);
+                        }
+                    } else if (db != 0.0) {
+                        double ratio = da / db;
+                        if (mnai_dbl_finite(ratio) && ratio > -9007199254740992.0 && ratio < 9007199254740992.0) {
+                            double q = mnai_calc_floor_d(ratio);
+                            double r = da - q * db;
+                            if (mnai_dbl_finite(r)) { out->kind = MNAI_CV_NUM; out->d = r; }
+                        }
+                    }
+                }
+            }
+            mnai_cval_free(&lv); mnai_cval_free(&rv);
+            return true;
+        }
+        case CE_EQ: case CE_NE: case CE_LT: case CE_LE: case CE_GT: case CE_GE: {
+            mnai_cval_t lv, rv;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &lv)) { return false; }
+            if (!mnai_ce_eval_node(ex, nd->b_idx, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &rv)) { mnai_cval_free(&lv); return false; }
+            out->kind = MNAI_CV_BOOL;
+            if ((lv.kind == MNAI_CV_NUM && !mnai_dbl_finite(lv.d)) ||
+                (rv.kind == MNAI_CV_NUM && !mnai_dbl_finite(rv.d))) {
+                out->b = (nd->op == CE_NE);
+            } else {
+                int c = mnai_cval_cmp(&lv, &rv);
+                if (nd->op == CE_EQ) { out->b = (c == 0); }
+                else if (nd->op == CE_NE) { out->b = (c != 0); }
+                else if (nd->op == CE_LT) { out->b = (c < 0); }
+                else if (nd->op == CE_LE) { out->b = (c <= 0); }
+                else if (nd->op == CE_GT) { out->b = (c > 0); }
+                else { out->b = (c >= 0); }
+            }
+            mnai_cval_free(&lv); mnai_cval_free(&rv);
+            return true;
+        }
+        case CE_IN: case CE_NOT_IN: {
+            mnai_cval_t lv;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &lv)) { return false; }
+            bool found = false;
+            const mnai_cenode_t *rn = &ex->nodes[nd->b_idx];
+            if (rn->op == CE_LIST) {
+                for (uint8_t k = 0U; k < rn->n_args; ++k) {
+                    mnai_cval_t el;
+                    if (!mnai_ce_eval_node(ex, rn->args[k], rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &el)) {
+                        mnai_cval_free(&lv); return false;
+                    }
+                    bool eq = mnai_cval_eq(&lv, &el);
+                    mnai_cval_free(&el);
+                    if (eq) { found = true; break; }
+                }
+            } else {
+                mnai_cval_t rv;
+                if (!mnai_ce_eval_node(ex, nd->b_idx, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &rv)) {
+                    mnai_cval_free(&lv); return false;
+                }
+                if (lv.kind != MNAI_CV_NULL && rv.kind != MNAI_CV_NULL) {
+                    mnai_buf_t sa, sb; mnai_buf_init(&sa); mnai_buf_init(&sb);
+                    mnai_cval_append_str(&lv, &sa);
+                    mnai_cval_append_str(&rv, &sb);
+                    if (sa.bad || sb.bad) {
+                        mnai_buf_free(&sa); mnai_buf_free(&sb); mnai_cval_free(&rv); mnai_cval_free(&lv);
+                        return false;
+                    }
+                    found = (mnai_memmem(sb.d != NULL ? sb.d : "", sb.n, sa.d != NULL ? sa.d : "", sa.n) != NULL);
+                    mnai_buf_free(&sa); mnai_buf_free(&sb);
+                }
+                mnai_cval_free(&rv);
+            }
+            mnai_cval_free(&lv);
+            out->kind = MNAI_CV_BOOL;
+            out->b = (nd->op == CE_IN) ? found : !found;
+            return true;
+        }
+        case CE_CONTAINS: case CE_ICONTAINS: case CE_STARTSWITH: case CE_ENDSWITH: case CE_MATCHES: {
+            mnai_cval_t lv, rv;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &lv)) { return false; }
+            if (!mnai_ce_eval_node(ex, nd->b_idx, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &rv)) { mnai_cval_free(&lv); return false; }
+            out->kind = MNAI_CV_BOOL;
+            if (lv.kind != MNAI_CV_NULL && rv.kind != MNAI_CV_NULL) {
+                mnai_buf_t sa, sb; mnai_buf_init(&sa); mnai_buf_init(&sb);
+                mnai_cval_append_str(&lv, &sa);
+                mnai_cval_append_str(&rv, &sb);
+                if (sa.bad || sb.bad) {
+                    mnai_buf_free(&sa); mnai_buf_free(&sb); mnai_cval_free(&lv); mnai_cval_free(&rv);
+                    return false;
+                }
+                const char *hs = sa.d != NULL ? sa.d : "";
+                const char *ns = sb.d != NULL ? sb.d : "";
+                if (nd->op == CE_CONTAINS) { out->b = (mnai_memmem(hs, sa.n, ns, sb.n) != NULL); }
+                else if (nd->op == CE_ICONTAINS) { out->b = mnai_contains_ci(hs, sa.n, ns, sb.n); }
+                else if (nd->op == CE_STARTSWITH) { out->b = (sa.n >= sb.n && (sb.n == 0U || memcmp(hs, ns, sb.n) == 0)); }
+                else if (nd->op == CE_ENDSWITH) { out->b = (sa.n >= sb.n && (sb.n == 0U || memcmp(hs + (sa.n - sb.n), ns, sb.n) == 0)); }
+                else {
+                    bool exh = false;
+                    size_t mp = 0U, ml = 0U;
+                    if (nd->nfa_idx >= 0 && (size_t)nd->nfa_idx < ex->n_nfas) {
+                        out->b = mnai_nfa_find_first(&ex->nfas[nd->nfa_idx], hs, sa.n, 0U, &mp, &ml, regex_steps_left, &exh);
+                    } else {
+                        mnai_nfa_t *tmp = (mnai_nfa_t *)calloc(1U, sizeof(mnai_nfa_t));
+                        if (tmp != NULL && mnai_nfa_compile_ex(ns, sb.n, false, false, false, tmp)) {
+                            out->b = mnai_nfa_find_first(tmp, hs, sa.n, 0U, &mp, &ml, regex_steps_left, &exh);
+                        }
+                        free(tmp);
+                    }
+                    if (exh) {
+                        if (out_budget_hit != NULL) { *out_budget_hit = true; }
+                        mnai_buf_free(&sa); mnai_buf_free(&sb); mnai_cval_free(&lv); mnai_cval_free(&rv);
+                        return false;
+                    }
+                }
+                mnai_buf_free(&sa); mnai_buf_free(&sb);
+            }
+            mnai_cval_free(&lv); mnai_cval_free(&rv);
+            return true;
+        }
+        case CE_INDEX: {
+            mnai_cval_t lv, rv;
+            if (!mnai_ce_eval_node(ex, nd->a, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &lv)) { return false; }
+            if (!mnai_ce_eval_node(ex, nd->b_idx, rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &rv)) { mnai_cval_free(&lv); return false; }
+            double d = 0.0; bool is_i = false; int64_t idx = 0;
+            bool ok = true;
+            if (lv.kind == MNAI_CV_STR && lv.s != NULL && mnai_cval_as_num(&rv, &d, &is_i, &idx) && is_i) {
+                int64_t ncp = (int64_t)mnai_utf8_codepoints(lv.s, lv.slen);
+                if (idx < 0) {
+                    if (idx < -ncp) { idx = -1; }
+                    else { idx += ncp; }
+                }
+                if (idx >= 0 && idx < ncp) {
+                    size_t b0 = mnai_utf8_cp_offset(lv.s, lv.slen, (size_t)idx);
+                    size_t b1 = mnai_utf8_next_cp(lv.s, lv.slen, b0);
+                    if (b1 > b0) { ok = mnai_ce_set_str(out, lv.s + b0, b1 - b0, out_cap_hit); }
+                }
+            }
+            mnai_cval_free(&lv); mnai_cval_free(&rv);
+            return ok;
+        }
+        case CE_CALL: {
+            mnai_cval_t av[MNAI_CE_MAX_ARGS];
+            memset(av, 0, sizeof(av));
+            uint8_t na = nd->n_args;
+            for (uint8_t k = 0U; k < na; ++k) {
+                if (!mnai_ce_eval_node(ex, nd->args[k], rec, is_scalar, io_vm, ops_left, regex_steps_left, out_budget_hit, out_cap_hit, &av[k])) {
+                    for (uint8_t j = 0U; j < k; ++j) { mnai_cval_free(&av[j]); }
+                    return false;
+                }
+            }
+            bool ok = true;
+            switch (nd->fn_id) {
+                case CFN_LEN:
+                    out->kind = MNAI_CV_INT;
+                    if (na >= 1U && av[0].kind == MNAI_CV_STR) {
+                        out->i = (int64_t)mnai_utf8_codepoints(av[0].s != NULL ? av[0].s : "", av[0].slen);
+                    } else if (na >= 1U && av[0].kind != MNAI_CV_NULL) {
+                        mnai_buf_t sb; mnai_buf_init(&sb); mnai_cval_append_str(&av[0], &sb);
+                        if (sb.bad) { ok = false; }
+                        else { out->i = (int64_t)mnai_utf8_codepoints(sb.d != NULL ? sb.d : "", sb.n); }
+                        mnai_buf_free(&sb);
+                    } else { out->i = 0; }
+                    break;
+                case CFN_LOWER: case CFN_UPPER: case CFN_STRIP: case CFN_LSTRIP: case CFN_RSTRIP:
+                    if (na >= 1U && av[0].kind != MNAI_CV_NULL) {
+                        mnai_buf_t sb; mnai_buf_init(&sb); mnai_cval_append_str(&av[0], &sb);
+                        const char *s = sb.d != NULL ? sb.d : "";
+                        size_t a = 0U, b = sb.n;
+                        if (nd->fn_id == CFN_STRIP || nd->fn_id == CFN_LSTRIP) {
+                            while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) { ++a; }
+                        }
+                        if (nd->fn_id == CFN_STRIP || nd->fn_id == CFN_RSTRIP) {
+                            while (b > a && (s[b - 1U] == ' ' || s[b - 1U] == '\t' || s[b - 1U] == '\r' || s[b - 1U] == '\n')) { --b; }
+                        }
+                        ok = !sb.bad && mnai_ce_set_str(out, s + a, b - a, out_cap_hit);
+                        if (ok && (nd->fn_id == CFN_LOWER || nd->fn_id == CFN_UPPER)) {
+                            for (size_t k = 0U; k < out->slen; ++k) {
+                                unsigned char ch = (unsigned char)out->s[k];
+                                if (nd->fn_id == CFN_LOWER && ch >= 'A' && ch <= 'Z') { out->s[k] = (char)(ch + 32U); }
+                                else if (nd->fn_id == CFN_UPPER && ch >= 'a' && ch <= 'z') { out->s[k] = (char)(ch - 32U); }
+                            }
+                        }
+                        mnai_buf_free(&sb);
+                    }
+                    break;
+                case CFN_INT:
+                    if (na >= 1U) {
+                        double d = 0.0; bool is_i = false, is_i3 = false; int64_t iv = 0;
+                        mnai_i384_t bi = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                        if (mnai_cval_as_num_i384(&av[0], &d, &is_i, &iv, &is_i3, &bi)) {
+                            if (is_i) { out->kind = MNAI_CV_INT; out->i = iv; }
+                            else if (is_i3) { mnai_cval_set_i384(out, bi); }
+                            else if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) { out->kind = MNAI_CV_INT; out->i = (int64_t)d; }
+                        }
+                    }
+                    break;
+                case CFN_FLOAT:
+                    if (na >= 1U) {
+                        double d = 0.0; bool is_i = false; int64_t iv = 0;
+                        if (mnai_cval_as_num(&av[0], &d, &is_i, &iv)) { out->kind = MNAI_CV_NUM; out->d = d; }
+                    }
+                    break;
+                case CFN_STR:
+                    if (na >= 1U) {
+                        mnai_buf_t sb; mnai_buf_init(&sb); mnai_cval_append_str(&av[0], &sb);
+                        ok = !sb.bad && mnai_ce_set_str(out, sb.d != NULL ? sb.d : "", sb.n, out_cap_hit);
+                        mnai_buf_free(&sb);
+                    }
+                    break;
+                case CFN_BOOL:
+                    out->kind = MNAI_CV_BOOL; out->b = (na >= 1U) ? mnai_cval_truthy(&av[0]) : false;
+                    break;
+                case CFN_ABS:
+                    if (na >= 1U) {
+                        double d = 0.0; bool is_i = false, is_i3 = false; int64_t iv = 0;
+                        mnai_i384_t bi = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}}, nb = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                        if (mnai_cval_as_num_i384(&av[0], &d, &is_i, &iv, &is_i3, &bi)) {
+                            if (is_i && iv != INT64_MIN) { out->kind = MNAI_CV_INT; out->i = (iv < 0) ? -iv : iv; }
+                            else if (is_i3) {
+                                if (!mnai_i384_is_neg(bi)) { mnai_cval_set_i384(out, bi); }
+                                else if (mnai_i384_neg_checked(bi, &nb)) { mnai_cval_set_i384(out, nb); }
+                                else { out->kind = MNAI_CV_NUM; out->d = (d < 0.0) ? -d : d; }
+                            } else { out->kind = MNAI_CV_NUM; out->d = (d < 0.0) ? -d : d; }
+                        }
+                    }
+                    break;
+                case CFN_FLOOR: case CFN_CEIL:
+                    if (na >= 1U) {
+                        double d = 0.0; bool is_i = false, is_i3 = false; int64_t iv = 0;
+                        mnai_i384_t bi = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                        if (mnai_cval_as_num_i384(&av[0], &d, &is_i, &iv, &is_i3, &bi)) {
+                            if (is_i) { out->kind = MNAI_CV_INT; out->i = iv; }
+                            else if (is_i3) { mnai_cval_set_i384(out, bi); }
+                            else {
+                                double r = (nd->fn_id == CFN_FLOOR) ? mnai_calc_floor_d(d) : mnai_calc_ceil_d(d);
+                                if (r >= -9007199254740992.0 && r <= 9007199254740992.0) { out->kind = MNAI_CV_INT; out->i = (int64_t)r; }
+                                else { out->kind = MNAI_CV_NUM; out->d = r; }
+                            }
+                        }
+                    }
+                    break;
+                case CFN_ROUND:
+                    if (na >= 1U) {
+                        double d = 0.0; bool is_i = false, is_i3 = false; int64_t iv = 0;
+                        mnai_i384_t bi = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+                        int64_t ndig = 0;
+                        bool ndig_ok = true;
+                        if (na >= 2U) {
+                            double d2 = 0.0; bool i2 = false; int64_t iv2 = 0;
+                            if (!mnai_cval_as_num(&av[1], &d2, &i2, &iv2)) {
+                                ndig_ok = false;
+                            } else if (i2) {
+                                if (iv2 < -15 || iv2 > 15) { ndig_ok = false; }
+                                else { ndig = iv2; }
+                            } else {
+                                if (!mnai_dbl_finite(d2) || mnai_calc_floor_d(d2) != d2 || d2 < -15.0 || d2 > 15.0) {
+                                    ndig_ok = false;
+                                } else {
+                                    ndig = (int64_t)d2;
+                                }
+                            }
+                        }
+                        if (ndig_ok && mnai_cval_as_num_i384(&av[0], &d, &is_i, &iv, &is_i3, &bi)) {
+                            if (is_i && ndig >= 0) { out->kind = MNAI_CV_INT; out->i = iv; }
+                            else if (is_i3 && ndig >= 0) { mnai_cval_set_i384(out, bi); }
+                            else {
+                                double sc = 1.0;
+                                int64_t k = (ndig < 0) ? -ndig : ndig;
+                                for (int64_t j = 0; j < k; ++j) { sc *= 10.0; }
+                                double v = (ndig >= 0) ? (d * sc) : (d / sc);
+                                double r = (v >= 0.0) ? mnai_calc_floor_d(v + 0.5) : mnai_calc_ceil_d(v - 0.5);
+                                double fin = (ndig >= 0) ? (r / sc) : (r * sc);
+                                if (ndig == 0 && fin >= -9007199254740992.0 && fin <= 9007199254740992.0) {
+                                    out->kind = MNAI_CV_INT; out->i = (int64_t)fin;
+                                } else if (mnai_dbl_finite(fin)) {
+                                    out->kind = MNAI_CV_NUM; out->d = (fin == 0.0) ? 0.0 : fin;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                case CFN_MIN: case CFN_MAX:
+                    if (na >= 1U) {
+                        int best = -1;
+                        for (uint8_t k = 0U; k < na; ++k) {
+                            if (av[k].kind == MNAI_CV_NULL) { continue; }
+                            if (best < 0) { best = (int)k; }
+                            else {
+                                int c = mnai_cval_cmp(&av[k], &av[best]);
+                                if ((nd->fn_id == CFN_MIN && c < 0) || (nd->fn_id == CFN_MAX && c > 0)) { best = (int)k; }
+                            }
+                        }
+                        if (best >= 0) { ok = mnai_cval_clone(out, &av[best]); }
+                    }
+                    break;
+                case CFN_SUBSTR: case CFN_SLICE:
+                    if (na >= 2U && av[0].kind != MNAI_CV_NULL) {
+                        mnai_buf_t sb; mnai_buf_init(&sb); mnai_cval_append_str(&av[0], &sb);
+                        int64_t p1 = 0, p2 = 0;
+                        bool idx_ok = mnai_cval_as_strict_i64(&av[1], &p1);
+                        bool has_p2 = false;
+                        if (idx_ok && na >= 3U) {
+                            if (!mnai_cval_as_strict_i64(&av[2], &p2)) { idx_ok = false; }
+                            else { has_p2 = true; }
+                        }
+                        if (sb.bad) {
+                            ok = false;
+                        } else if (idx_ok) {
+                            const char *s = (sb.d != NULL) ? sb.d : "";
+                            int64_t sl = (int64_t)mnai_utf8_codepoints(s, sb.n);
+                            if (p1 < 0) { p1 = (p1 < -sl) ? 0 : (p1 + sl); }
+                            if (p1 > sl) { p1 = sl; }
+                            int64_t end = sl;
+                            if (has_p2) {
+                                if (nd->fn_id == CFN_SUBSTR) {
+                                    if (p2 <= 0) { end = p1; }
+                                    else { end = (p2 > sl - p1) ? sl : (p1 + p2); }
+                                } else {
+                                    if (p2 < 0) { end = (p2 < -sl) ? 0 : (sl + p2); }
+                                    else { end = (p2 > sl) ? sl : p2; }
+                                }
+                                if (end < p1) { end = p1; }
+                                if (end > sl) { end = sl; }
+                            }
+                            size_t b0 = mnai_utf8_cp_offset(s, sb.n, (size_t)p1);
+                            size_t b1 = b0;
+                            for (int64_t c = p1; c < end && b1 < sb.n; ++c) {
+                                b1 = mnai_utf8_next_cp(s, sb.n, b1);
+                            }
+                            ok = mnai_ce_set_str(out, s + b0, b1 - b0, out_cap_hit);
+                        }
+                        mnai_buf_free(&sb);
+                    }
+                    break;
+                case CFN_SPLIT:
+                    if (na >= 3U && av[0].kind != MNAI_CV_NULL && av[1].kind != MNAI_CV_NULL) {
+                        mnai_buf_t sa, sb; mnai_buf_init(&sa); mnai_buf_init(&sb);
+                        mnai_cval_append_str(&av[0], &sa); mnai_cval_append_str(&av[1], &sb);
+                        double di = 0.0; bool ii = false; int64_t idx = 0;
+                        if (sa.bad || sb.bad) {
+                            ok = false;
+                        } else if (sb.n > 0U && mnai_cval_as_num(&av[2], &di, &ii, &idx) && ii) {
+                            const char *s = sa.d != NULL ? sa.d : "";
+                            const char *sep = sb.d != NULL ? sb.d : "";
+                            /* Count parts first if idx < 0 */
+                            size_t n_parts = 1U;
+                            size_t pos = 0U;
+                            while (pos + sb.n <= sa.n) {
+                                const char *hit = mnai_memmem(s + pos, sa.n - pos, sep, sb.n);
+                                if (hit == NULL) { break; }
+                                ++n_parts;
+                                pos = (size_t)(hit - s) + sb.n;
+                            }
+                            if (idx < 0) { idx += (int64_t)n_parts; }
+                            if (idx >= 0 && (size_t)idx < n_parts) {
+                                size_t cur = 0U; pos = 0U;
+                                while (cur < (size_t)idx) {
+                                    const char *hit = mnai_memmem(s + pos, sa.n - pos, sep, sb.n);
+                                    if (hit == NULL) { break; }
+                                    pos = (size_t)(hit - s) + sb.n;
+                                    ++cur;
+                                }
+                                const char *nxt = mnai_memmem(s + pos, sa.n - pos, sep, sb.n);
+                                size_t plen = (nxt != NULL) ? (size_t)(nxt - (s + pos)) : (sa.n - pos);
+                                ok = mnai_ce_set_str(out, s + pos, plen, out_cap_hit);
+                            }
+                        }
+                        mnai_buf_free(&sa); mnai_buf_free(&sb);
+                    }
+                    break;
+                case CFN_REPLACE:
+                    if (na >= 3U && av[0].kind != MNAI_CV_NULL && av[1].kind != MNAI_CV_NULL && av[2].kind != MNAI_CV_NULL) {
+                        mnai_buf_t sa, sb, sc, res;
+                        mnai_buf_init(&sa); mnai_buf_init(&sb); mnai_buf_init(&sc); mnai_buf_init(&res);
+                        mnai_cval_append_str(&av[0], &sa); mnai_cval_append_str(&av[1], &sb); mnai_cval_append_str(&av[2], &sc);
+                        if (!sa.bad && !sb.bad && !sc.bad) {
+                            if (sb.n == 0U) {
+                                ok = mnai_ce_set_str(out, sa.d != NULL ? sa.d : "", sa.n, out_cap_hit);
+                            } else {
+                                const char *s = sa.d != NULL ? sa.d : "";
+                                size_t pos = 0U;
+                                bool rep_cap = false;
+                                while (pos <= sa.n) {
+                                    const char *hit = (pos < sa.n) ? mnai_memmem(s + pos, sa.n - pos, sb.d, sb.n) : NULL;
+                                    if (hit == NULL) {
+                                        size_t rem = sa.n - pos;
+                                        if (rem > 65536U || res.n > 65536U - rem) { rep_cap = true; break; }
+                                        mnai_buf_put(&res, s + pos, rem);
+                                        break;
+                                    }
+                                    size_t pre = (size_t)(hit - (s + pos));
+                                    if (pre > 65536U || res.n > 65536U - pre) { rep_cap = true; break; }
+                                    mnai_buf_put(&res, s + pos, pre);
+                                    if (sc.n > 65536U || res.n > 65536U - sc.n) { rep_cap = true; break; }
+                                    mnai_buf_put(&res, sc.d != NULL ? sc.d : "", sc.n);
+                                    pos = (size_t)(hit - s) + sb.n;
+                                }
+                                if (rep_cap) {
+                                    if (out_cap_hit != NULL) { *out_cap_hit = true; }
+                                    ok = false;
+                                } else {
+                                    ok = !res.bad && mnai_ce_set_str(out, res.d != NULL ? res.d : "", res.n, out_cap_hit);
+                                }
+                            }
+                        }
+                        mnai_buf_free(&sa); mnai_buf_free(&sb); mnai_buf_free(&sc); mnai_buf_free(&res);
+                    }
+                    break;
+                case CFN_STARTSWITH: case CFN_ENDSWITH: case CFN_CONTAINS: case CFN_ICONTAINS:
+                    out->kind = MNAI_CV_BOOL;
+                    if (na >= 2U && av[0].kind != MNAI_CV_NULL && av[1].kind != MNAI_CV_NULL) {
+                        mnai_buf_t sa, sb; mnai_buf_init(&sa); mnai_buf_init(&sb);
+                        mnai_cval_append_str(&av[0], &sa); mnai_cval_append_str(&av[1], &sb);
+                        const char *hs = sa.d != NULL ? sa.d : "";
+                        const char *ns = sb.d != NULL ? sb.d : "";
+                        if (!sa.bad && !sb.bad) {
+                            if (nd->fn_id == CFN_STARTSWITH) { out->b = (sa.n >= sb.n && (sb.n == 0U || memcmp(hs, ns, sb.n) == 0)); }
+                            else if (nd->fn_id == CFN_ENDSWITH) { out->b = (sa.n >= sb.n && (sb.n == 0U || memcmp(hs + (sa.n - sb.n), ns, sb.n) == 0)); }
+                            else if (nd->fn_id == CFN_CONTAINS) { out->b = (mnai_memmem(hs, sa.n, ns, sb.n) != NULL); }
+                            else { out->b = mnai_contains_ci(hs, sa.n, ns, sb.n); }
+                        }
+                        mnai_buf_free(&sa); mnai_buf_free(&sb);
+                    }
+                    break;
+                case CFN_REGEX: case CFN_EXTRACT:
+                    if (nd->fn_id == CFN_REGEX) { out->kind = MNAI_CV_BOOL; out->b = false; }
+                    if (na >= 2U && av[0].kind != MNAI_CV_NULL && av[1].kind != MNAI_CV_NULL) {
+                        mnai_buf_t sa, sb; mnai_buf_init(&sa); mnai_buf_init(&sb);
+                        mnai_cval_append_str(&av[0], &sa); mnai_cval_append_str(&av[1], &sb);
+                        const char *hs = sa.d != NULL ? sa.d : "";
+                        const char *ps = sb.d != NULL ? sb.d : "";
+                        const mnai_nfa_t *nfa = (nd->nfa_idx >= 0 && (size_t)nd->nfa_idx < ex->n_nfas) ? &ex->nfas[nd->nfa_idx] : NULL;
+                        mnai_nfa_t *dyn_nfa = NULL;
+                        if (nfa == NULL && !sb.bad) {
+                            dyn_nfa = (mnai_nfa_t *)calloc(1U, sizeof(mnai_nfa_t));
+                            if (dyn_nfa != NULL && mnai_nfa_compile_ex(ps, sb.n, false, false, nd->fn_id == CFN_EXTRACT, dyn_nfa)) {
+                                nfa = dyn_nfa;
+                            }
+                        }
+                        bool exh = false;
+                        if (nfa != NULL && !sa.bad) {
+                            if (nd->fn_id == CFN_REGEX) {
+                                size_t mp = 0U, ml = 0U;
+                                out->b = mnai_nfa_find_first(nfa, hs, sa.n, 0U, &mp, &ml, regex_steps_left, &exh);
+                            } else {
+                                if (*io_vm == NULL) { *io_vm = (mnai_pike_ctx_t *)calloc(1U, sizeof(mnai_pike_ctx_t)); }
+                                if (*io_vm != NULL) {
+                                    mnai_cap_span_t caps[MNAI_MAX_REGEX_CAPTURES + 1U];
+                                    if (mnai_nfa_find_captures(nfa, *io_vm, hs, sa.n, 0U, caps, regex_steps_left, &exh)) {
+                                        bool gvalid = true;
+                                        size_t gidx = (nfa->n_caps > 0U) ? 1U : 0U;
+                                        if (na >= 3U) {
+                                            gvalid = false;
+                                            if (av[2].kind == MNAI_CV_STR && av[2].s != NULL && av[2].slen > 0U) {
+                                                for (uint8_t ci = 1U; ci <= nfa->n_caps; ++ci) {
+                                                    if (nfa->cap_names[ci - 1U][0] != '\0' &&
+                                                        strlen(nfa->cap_names[ci - 1U]) == av[2].slen &&
+                                                        memcmp(nfa->cap_names[ci - 1U], av[2].s, av[2].slen) == 0) {
+                                                        gidx = (size_t)ci;
+                                                        gvalid = true;
+                                                        break;
+                                                    }
+                                                }
+                                            } else if (av[2].kind == MNAI_CV_INT) {
+                                                if (av[2].i >= 0 && (uint64_t)av[2].i <= (uint64_t)nfa->n_caps) {
+                                                    gidx = (size_t)av[2].i;
+                                                    gvalid = true;
+                                                }
+                                            } else if (av[2].kind == MNAI_CV_NUM) {
+                                                if (mnai_dbl_finite(av[2].d) && mnai_calc_floor_d(av[2].d) == av[2].d &&
+                                                    av[2].d >= 0.0 && av[2].d <= (double)nfa->n_caps) {
+                                                    gidx = (size_t)(int64_t)av[2].d;
+                                                    gvalid = true;
+                                                }
+                                            }
+                                        }
+                                        if (gvalid && caps[gidx].matched) {
+                                            ok = mnai_ce_set_str(out, hs + caps[gidx].start, caps[gidx].end - caps[gidx].start, out_cap_hit);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        free(dyn_nfa);
+                        mnai_buf_free(&sa); mnai_buf_free(&sb);
+                        if (exh) {
+                            if (out_budget_hit != NULL) { *out_budget_hit = true; }
+                            ok = false;
+                        }
+                    }
+                    break;
+                case CFN_COALESCE:
+                    for (uint8_t k = 0U; k < na; ++k) {
+                        if (av[k].kind != MNAI_CV_NULL) { ok = mnai_cval_clone(out, &av[k]); break; }
+                    }
+                    break;
+                default:
+                    ok = false;
+                    break;
+            }
+            for (uint8_t k = 0U; k < na; ++k) { mnai_cval_free(&av[k]); }
+            return ok;
+        }
+        default:
+            return false;
+    }
+}
+
+/* Load post-redacted line records from one file into mnai_ctab_t */
+static int mnai_calc_load_lines_file(const char *path, bool attach_file, mnai_ctab_t *tab,
+                                     bool *io_redacted, bool *out_capped, char err_msg[256]) {
+    if (mnai_is_path_denied(path) || mnai_is_internal_rel(path) ||
+        mnai_path_has_secret_prefix(path, strlen(path)) || mnai_has_symlink(path)) {
+        return -2;
+    }
+    bool pd = false;
+    size_t raw_n = 0U;
+    uint8_t *raw = mnai_raw_read_nofollow_ex(path, MNAI_MAX_DIAG_BYTES, &raw_n, &pd);
+    if (raw == NULL) {
+        if (pd) { return -2; }
+        if (errno == EFBIG) { (void)snprintf(err_msg, 256U, "input file exceeds 4 MiB calc limit"); return -3; }
+        return -1;
+    }
+    if (memchr(raw, 0, raw_n) != NULL || !mnai_utf8_ok(raw, raw_n)) {
+        free(raw);
+        (void)snprintf(err_msg, 256U, "binary, NUL, or invalid UTF-8 content is not supported");
+        return -3;
+    }
+    size_t pos = 0U;
+    if (raw_n >= 3U && raw[0] == 0xEFU && raw[1] == 0xBBU && raw[2] == 0xBFU) { pos = 3U; }
+    bool in_pem = false;
+    mnai_sec_info_t sinfo; memset(&sinfo, 0, sizeof(sinfo));
+    mnai_buf_t clean, rline;
+    mnai_buf_init(&clean); mnai_buf_init(&rline);
+    uint64_t line_no = 0ULL;
+    size_t path_len = strlen(path);
+    int rc = 0;
+
+    while (pos < raw_n) {
+        size_t e = pos;
+        while (e < raw_n && raw[e] != '\n') { ++e; }
+        size_t le = (e > pos && raw[e - 1U] == '\r') ? (e - 1U) : e;
+        size_t ll = le - pos;
+        const char *lp = (const char *)(raw + pos);
+        pos = (e < raw_n) ? (e + 1U) : e;
+        ++line_no;
+
+        if (ll > 65536U) {
+            *out_capped = true;
+            (void)snprintf(err_msg, 256U, "input_line_too_long");
+            rc = -3;
+            break;
+        }
+        const char *src_l = lp;
+        size_t src_n = ll;
+        if (ll > 0U && memchr(lp, 0x1B, ll) != NULL) {
+            mnai_strip_ansi(lp, ll, &clean);
+            if (clean.bad) { rc = -1; break; }
+            src_l = clean.d != NULL ? clean.d : "";
+            src_n = clean.n;
+        }
+        rline.n = 0U;
+        if (rline.d != NULL) { rline.d[0] = '\0'; }
+        mnai_redact_line_ex(src_l, src_n, line_no, &in_pem, io_redacted, &sinfo, &rline);
+        if (rline.bad) { rc = -1; break; }
+        if (rline.n > 65536U) {
+            *out_capped = true;
+            (void)snprintf(err_msg, 256U, "input_line_too_long");
+            rc = -3;
+            break;
+        }
+
+        mnai_crec_t rec; memset(&rec, 0, sizeof(rec));
+        mnai_cval_t vl;
+        if (!mnai_cval_set_str(&vl, rline.d != NULL ? rline.d : "", rline.n) ||
+            !mnai_crec_set_take(&rec, "line", 4U, &vl)) {
+            mnai_crec_free(&rec); rc = -1; break;
+        }
+        mnai_cval_t vn; memset(&vn, 0, sizeof(vn));
+        vn.kind = MNAI_CV_INT; vn.i = (int64_t)line_no;
+        if (!mnai_crec_set_take(&rec, "line_no", 7U, &vn)) {
+            mnai_crec_free(&rec); rc = -1; break;
+        }
+        if (attach_file) {
+            mnai_cval_t vf;
+            if (!mnai_cval_set_str(&vf, path, path_len) ||
+                !mnai_crec_set_take(&rec, "_file", 5U, &vf)) {
+                mnai_crec_free(&rec); rc = -1; break;
+            }
+        }
+        if (!mnai_ctab_push_take(tab, &rec, out_capped)) {
+            if (*out_capped) {
+                (void)snprintf(err_msg, 256U, "calc record cap (%u) exceeded", (unsigned int)MNAI_CALC_MAX_RECORDS);
+                rc = -3;
+            } else { rc = -1; }
+            break;
+        }
+    }
+    mnai_buf_free(&clean);
+    mnai_buf_free(&rline);
+    free(raw);
+    return rc;
+}
+
+static void mnai_calc_redact_multiline(const char *s, size_t n, uint64_t line_no,
+                                       bool *in_pem, bool *io_redacted,
+                                       mnai_sec_info_t *sinfo, mnai_buf_t *out) {
+    out->n = 0U;
+    if (out->d != NULL) { out->d[0] = '\0'; }
+    if (n == 0U) { return; }
+    size_t pos = 0U;
+    uint64_t ln = line_no;
+    while (pos < n) {
+        size_t e = pos;
+        while (e < n && s[e] != '\n') { ++e; }
+        size_t le = (e > pos && s[e - 1U] == '\r') ? (e - 1U) : e;
+        mnai_redact_line_ex(s + pos, le - pos, ln, in_pem, io_redacted, sinfo, out);
+        if (out->bad) { return; }
+        if (e < n) {
+            if (le < e) { mnai_buf_putc(out, '\r'); }
+            mnai_buf_putc(out, '\n');
+            pos = e + 1U;
+            ++ln;
+        } else {
+            pos = e;
+        }
+    }
+}
+
+/* Recursively ANSI-strip and redact decoded JSON tree (keys + all descendant strings)
+ * before PEM/secret checks or serialization. Returns false on OOM. */
+static bool mnai_calc_sanitize_jval(mnai_jval_t *v, bool *io_pem, bool *io_redacted,
+                                    mnai_sec_info_t *sinfo) {
+    if (v == NULL || v == &g_mnai_masked_jval || io_pem == NULL) { return true; }
+    if (v->type == MNAI_JSTR) {
+        const char *src = (v->s != NULL) ? v->s : "";
+        size_t src_n = v->n;
+        bool ansi_stripped = false;
+        mnai_buf_t clean, rb;
+        mnai_buf_init(&clean); mnai_buf_init(&rb);
+        if (src_n > 0U && memchr(src, 0x1B, src_n) != NULL) {
+            mnai_strip_ansi(src, src_n, &clean);
+            if (clean.bad) { mnai_buf_free(&clean); mnai_buf_free(&rb); return false; }
+            src = (clean.d != NULL) ? clean.d : "";
+            src_n = clean.n;
+            ansi_stripped = true;
+        }
+        bool was_pem = *io_pem;
+        bool has_hdr = (src_n > 0U) &&
+            (mnai_has_pair(src, src_n, "-----BE", "GIN ") || mnai_has_pair(src, src_n, "PRIV", "ATE KEY"));
+        bool local_red = false;
+        mnai_calc_redact_multiline(src, src_n, 0ULL, io_pem, &local_red, sinfo, &rb);
+        if (rb.bad) { mnai_buf_free(&clean); mnai_buf_free(&rb); return false; }
+        if (was_pem || has_hdr) {
+            v->pem_masked = true;
+            local_red = true;
+        }
+        if (rb.n > 0U && rb.d != NULL) {
+            unsigned int sk = mnai_secret_kinds_in_ex(rb.d, rb.n, false, true, true);
+            if (sk != 0U) {
+                local_red = true;
+                mnai_sec_note_line(sinfo, sk, 0ULL);
+                rb.n = 0U;
+                mnai_buf_puts(&rb, "[REDACTED]");
+                if (rb.bad) { mnai_buf_free(&clean); mnai_buf_free(&rb); return false; }
+            }
+        }
+        if (local_red) { *io_redacted = true; }
+        if (local_red || ansi_stripped) {
+            const char *ns_src = (rb.d != NULL) ? rb.d : "";
+            size_t ns_len = rb.n;
+            char *ns = mnai_strndup(ns_src, ns_len);
+            if (ns == NULL) { mnai_buf_free(&clean); mnai_buf_free(&rb); return false; }
+            free(v->s);
+            v->s = ns;
+            v->n = ns_len;
+        }
+        mnai_buf_free(&clean);
+        mnai_buf_free(&rb);
+        return true;
+    }
+    if (v->type == MNAI_JNULL || v->type == MNAI_JBOOL || v->type == MNAI_JNUM) {
+        if (*io_pem) {
+            v->pem_masked = true;
+            *io_redacted = true;
+        }
+        return true;
+    }
+    if (v->type == MNAI_JARR) {
+        bool was_entry = *io_pem;
+        bool all_masked = was_entry;
+        for (size_t i = 0U; i < v->n; ++i) {
+            if (!mnai_calc_sanitize_jval(v->items[i], io_pem, io_redacted, sinfo)) { return false; }
+            if (v->items[i] == NULL || !v->items[i]->pem_masked) { all_masked = false; }
+        }
+        if (all_masked) { v->pem_masked = true; }
+        return true;
+    }
+    if (v->type == MNAI_JOBJ) {
+        bool was_entry = *io_pem;
+        bool all_masked = was_entry;
+        for (size_t i = 0U; i < v->n; ++i) {
+            const char *ksrc = (v->keys[i] != NULL) ? v->keys[i] : "";
+            size_t klen = strlen(ksrc);
+            bool k_ansi = false;
+            mnai_buf_t kclean, krb;
+            mnai_buf_init(&kclean); mnai_buf_init(&krb);
+            if (klen > 0U && memchr(ksrc, 0x1B, klen) != NULL) {
+                mnai_strip_ansi(ksrc, klen, &kclean);
+                if (kclean.bad) { mnai_buf_free(&kclean); mnai_buf_free(&krb); return false; }
+                ksrc = (kclean.d != NULL) ? kclean.d : "";
+                klen = kclean.n;
+                k_ansi = true;
+            }
+            bool kwas = *io_pem;
+            bool khdr = (klen > 0U) &&
+                (mnai_has_pair(ksrc, klen, "-----BE", "GIN ") || mnai_has_pair(ksrc, klen, "PRIV", "ATE KEY"));
+            bool kred = false;
+            mnai_calc_redact_multiline(ksrc, klen, 0ULL, io_pem, &kred, sinfo, &krb);
+            if (krb.bad) { mnai_buf_free(&kclean); mnai_buf_free(&krb); return false; }
+            unsigned int ksk = (klen > 0U) ? mnai_secret_kinds_in_ex(ksrc, klen, false, true, true) : 0U;
+            if (ksk != 0U && !kred) { mnai_sec_note_line(sinfo, ksk, 0ULL); }
+            bool km = (kwas || khdr || kred || ksk != 0U);
+            if (km) {
+                *io_redacted = true;
+                if (v->key_pem_masked != NULL) { v->key_pem_masked[i] = true; }
+                char *nk = mnai_strndup("[REDACTED]", 10U);
+                mnai_buf_free(&kclean); mnai_buf_free(&krb);
+                if (nk == NULL) { return false; }
+                free(v->keys[i]);
+                v->keys[i] = nk;
+            } else {
+                if (k_ansi) {
+                    char *nk = mnai_strndup(ksrc, klen);
+                    mnai_buf_free(&kclean); mnai_buf_free(&krb);
+                    if (nk == NULL) { return false; }
+                    free(v->keys[i]);
+                    v->keys[i] = nk;
+                } else {
+                    mnai_buf_free(&kclean); mnai_buf_free(&krb);
+                }
+                all_masked = false;
+            }
+            if (!mnai_calc_sanitize_jval(v->items[i], io_pem, io_redacted, sinfo)) { return false; }
+            if (v->items[i] == NULL || !v->items[i]->pem_masked) { all_masked = false; }
+        }
+        if (all_masked) { v->pem_masked = true; }
+    }
+    return true;
+}
+
+/* Convert a JSON scalar or non-object value to mnai_cval_t with ANSI-strip before redaction.
+ * Returns: 0 on success, -1 on OOM, -3 on cap exceeded. */
+static int mnai_calc_jval_to_cval(const mnai_jval_t *it, mnai_cval_t *cv,
+                                  bool *io_redacted, mnai_sec_info_t *sinfo) {
+    memset(cv, 0, sizeof(*cv));
+    if (it != NULL && it->pem_masked) {
+        *io_redacted = true;
+        return mnai_cval_set_str(cv, "[REDACTED]", 10U) ? 0 : -1;
+    }
+    if (it == NULL || it->type == MNAI_JNULL) {
+        cv->kind = MNAI_CV_NULL;
+        return 0;
+    }
+    if (it->type == MNAI_JBOOL) {
+        cv->kind = MNAI_CV_BOOL;
+        cv->b = it->b;
+        return 0;
+    }
+    if (it->type == MNAI_JNUM && it->s != NULL) {
+        double dv = 0.0; bool hi = false, hi3 = false; int64_t iv = 0;
+        mnai_i384_t i3 = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+        if (mnai_parse_strict_num_ex(it->s, it->n, &dv, &hi, &iv, &hi3, &i3) && mnai_dbl_finite(dv)) {
+            if (hi) { cv->kind = MNAI_CV_INT; cv->i = iv; }
+            else if (hi3) { mnai_cval_set_i384(cv, i3); }
+            else { cv->kind = MNAI_CV_NUM; cv->d = dv; }
+            return 0;
+        }
+        if (it->n > 65536U) { return -3; }
+        return mnai_cval_set_str(cv, it->s, it->n) ? 0 : -1;
+    }
+    if (it->type == MNAI_JSTR) {
+        if (it->pem_masked) {
+            *io_redacted = true;
+            return mnai_cval_set_str(cv, "[REDACTED]", 10U) ? 0 : -1;
+        }
+        const char *ss = it->s != NULL ? it->s : "";
+        size_t sn = it->n;
+        if (sn > 65536U) { return -3; }
+        mnai_buf_t clean, rb;
+        mnai_buf_init(&clean); mnai_buf_init(&rb);
+        if (sn > 0U && memchr(ss, 0x1B, sn) != NULL) {
+            mnai_strip_ansi(ss, sn, &clean);
+            if (clean.bad) { mnai_buf_free(&clean); mnai_buf_free(&rb); return -1; }
+            ss = clean.d != NULL ? clean.d : "";
+            sn = clean.n;
+        }
+        bool local_red = false;
+        bool in_p = false;
+        mnai_calc_redact_multiline(ss, sn, 0ULL, &in_p, &local_red, sinfo, &rb);
+        if (local_red) { *io_redacted = true; }
+        if (rb.bad) { mnai_buf_free(&clean); mnai_buf_free(&rb); return -1; }
+        if (!local_red) {
+            unsigned int sk = mnai_secret_kinds_in_ex(ss, sn, false, true, true);
+            if (sk != 0U) {
+                *io_redacted = true;
+                mnai_sec_note_line(sinfo, sk, 0ULL);
+                mnai_buf_free(&clean); mnai_buf_free(&rb);
+                return mnai_cval_set_str(cv, "[REDACTED]", 10U) ? 0 : -1;
+            }
+        }
+        if (rb.n > 65536U) { mnai_buf_free(&clean); mnai_buf_free(&rb); return -3; }
+        bool ok = mnai_cval_set_str(cv, rb.d != NULL ? rb.d : "", rb.n);
+        mnai_buf_free(&clean); mnai_buf_free(&rb);
+        return ok ? 0 : -1;
+    }
+    if (mnai_jval_has_secret(it)) {
+        *io_redacted = true;
+        mnai_sec_note_line(sinfo, mnai_jval_secret_kinds(it), 0ULL);
+        return mnai_cval_set_str(cv, "[REDACTED]", 10U) ? 0 : -1;
+    }
+    mnai_buf_t jb; mnai_buf_init(&jb);
+    mnai_jval_write_json_ex(it, &jb, true, false, io_redacted, sinfo);
+    if (jb.bad) { mnai_buf_free(&jb); return -1; }
+    if (jb.n > 65536U) { mnai_buf_free(&jb); return -3; }
+    bool ok = mnai_cval_set_str(cv, jb.d != NULL ? jb.d : "", jb.n);
+    mnai_buf_free(&jb);
+    return ok ? 0 : -1;
+}
+
+/* Returns: 0 on success, -1 on OOM, -3 on cap exceeded (>64 fields or key >= 160 bytes or >65536 string). */
+static int mnai_calc_flatten_jval(const mnai_jval_t *v, const char *prefix, mnai_crec_t *rec,
+                                  bool *io_redacted, mnai_sec_info_t *sinfo, unsigned int depth) {
+    if (v == NULL || depth > 8U) { return 0; }
+    if (v->type == MNAI_JOBJ) {
+        if (v->pem_masked) {
+            *io_redacted = true;
+            if (prefix != NULL && prefix[0] != '\0') {
+                size_t pl = strlen(prefix);
+                if (pl >= 160U) { return -3; }
+                if (rec->n >= 64U && !mnai_crec_has_key(rec, prefix, pl)) { return -3; }
+                mnai_cval_t mv;
+                if (!mnai_cval_set_str(&mv, "[REDACTED]", 10U)) { return -1; }
+                int src = mnai_crec_set_take_ex(rec, prefix, pl, &mv);
+                if (src != 0) { return src; }
+            }
+            return 0;
+        }
+        for (size_t i = 0U; i < v->n; ++i) {
+            const char *k = v->keys[i];
+            size_t kl = strlen(k);
+            mnai_buf_t kclean; mnai_buf_init(&kclean);
+            if (kl > 0U && memchr(k, 0x1B, kl) != NULL) {
+                mnai_strip_ansi(k, kl, &kclean);
+                if (kclean.bad) { mnai_buf_free(&kclean); return -1; }
+                k = kclean.d != NULL ? kclean.d : "";
+                kl = kclean.n;
+            }
+            bool km = (v->key_pem_masked != NULL && v->key_pem_masked[i]) ||
+                      (mnai_secret_kinds_in_ex(k, kl, false, true, true) != 0U);
+            if (km) { *io_redacted = true; k = "[REDACTED]"; kl = 10U; }
+            char fk[160];
+            size_t fl = 0U;
+            if (prefix != NULL && prefix[0] != '\0') {
+                int nw = snprintf(fk, sizeof(fk), "%s.%s", prefix, k);
+                if (nw <= 0 || (size_t)nw >= sizeof(fk)) { mnai_buf_free(&kclean); return -3; }
+                fl = (size_t)nw;
+            } else {
+                if (kl >= sizeof(fk)) { mnai_buf_free(&kclean); return -3; }
+                memcpy(fk, k, kl + 1U);
+                fl = kl;
+            }
+            mnai_buf_free(&kclean);
+            const mnai_jval_t *it = v->items[i];
+            if (km || it == NULL) {
+                if (rec->n >= 64U && !mnai_crec_has_key(rec, fk, fl)) { return -3; }
+                mnai_cval_t mv;
+                if (km) {
+                    if (!mnai_cval_set_str(&mv, "[REDACTED]", 10U)) { return -1; }
+                } else {
+                    memset(&mv, 0, sizeof(mv));
+                }
+                int src = mnai_crec_set_take_ex(rec, fk, fl, &mv);
+                if (src != 0) { return src; }
+            } else if (it->type == MNAI_JOBJ && !it->pem_masked && depth < 4U) {
+                int sub_rc = mnai_calc_flatten_jval(it, fk, rec, io_redacted, sinfo, depth + 1U);
+                if (sub_rc != 0) { return sub_rc; }
+            } else {
+                if (rec->n >= 64U && !mnai_crec_has_key(rec, fk, fl)) { return -3; }
+                mnai_cval_t cv;
+                int vrc = mnai_calc_jval_to_cval(it, &cv, io_redacted, sinfo);
+                if (vrc != 0) { mnai_cval_free(&cv); return vrc; }
+                int src = mnai_crec_set_take_ex(rec, fk, fl, &cv);
+                if (src != 0) { return src; }
+            }
+        }
+    }
+    return 0;
+}
+
+static bool mnai_csv_next_raw_row(const char *s, size_t n, size_t *io_pos, char delim,
+                                  size_t *out_start, size_t *out_len, bool *out_eof, bool *out_err) {
+    *out_eof = false; *out_err = false; *out_start = 0U; *out_len = 0U;
+    if (*io_pos >= n) { *out_eof = true; return false; }
+    size_t start = *io_pos;
+    size_t p = start;
+    bool in_q = false, at_field_start = true;
+    while (p < n) {
+        char ch = s[p];
+        if (in_q) {
+            if (ch == '"') {
+                if (p + 1U < n && s[p + 1U] == '"') { p += 2U; }
+                else { in_q = false; ++p; }
+            } else {
+                ++p;
+            }
+        } else {
+            if (at_field_start && ch == '"') { in_q = true; at_field_start = false; ++p; }
+            else if (ch == delim) { at_field_start = true; ++p; }
+            else if (ch == '\r' || ch == '\n') {
+                size_t end = p;
+                *io_pos = (ch == '\r' && p + 1U < n && s[p + 1U] == '\n') ? (p + 2U) : (p + 1U);
+                if (end == start && *io_pos >= n) { *out_eof = true; return false; }
+                *out_start = start;
+                *out_len = end - start;
+                return true;
+            } else {
+                at_field_start = false;
+                ++p;
+            }
+        }
+    }
+    if (in_q) { *out_err = true; return false; }
+    *io_pos = n;
+    if (p == start) { *out_eof = true; return false; }
+    *out_start = start;
+    *out_len = p - start;
+    return true;
+}
+
+static bool mnai_calc_csv_next_redacted_row(const char *content, size_t clen, size_t *io_pos, char delim,
+                                            uint64_t rno, bool *in_pem, bool *io_redacted,
+                                            mnai_sec_info_t *sinfo, mnai_slist_t *out_fields,
+                                            bool *out_eof, bool *out_err, bool *out_oom, bool *out_too_long) {
+    *out_eof = false; *out_err = false; *out_oom = false; *out_too_long = false;
+    mnai_slist_free(out_fields);
+    size_t rstart = 0U, rlen = 0U;
+    if (!mnai_csv_next_raw_row(content, clen, io_pos, delim, &rstart, &rlen, out_eof, out_err)) {
+        return false;
+    }
+    if (rlen > 65536U) { *out_too_long = true; return false; }
+    mnai_buf_t clean, red;
+    mnai_buf_init(&clean); mnai_buf_init(&red);
+    const char *src = content + rstart;
+    size_t src_n = rlen;
+    if (src_n > 0U && memchr(src, 0x1B, src_n) != NULL) {
+        mnai_strip_ansi(src, src_n, &clean);
+        if (clean.bad) { mnai_buf_free(&clean); mnai_buf_free(&red); *out_oom = true; return false; }
+        src = clean.d != NULL ? clean.d : "";
+        src_n = clean.n;
+    }
+    bool row_pem_start = *in_pem;
+    bool row_red = false;
+    mnai_calc_redact_multiline(src, src_n, rno, in_pem, &row_red, sinfo, &red);
+    if (row_red) { *io_redacted = true; }
+    if (red.bad) { mnai_buf_free(&clean); mnai_buf_free(&red); *out_oom = true; return false; }
+    if (red.n > 65536U) { mnai_buf_free(&clean); mnai_buf_free(&red); *out_too_long = true; return false; }
+
+    size_t rpos = 0U;
+    bool reof = false, rcerr = false, rcoom = false;
+    if (red.n == 0U) {
+        if (!mnai_slist_push(out_fields, "")) { mnai_buf_free(&clean); mnai_buf_free(&red); *out_oom = true; return false; }
+    } else if (!mnai_csv_next_row(red.d, red.n, &rpos, delim, out_fields, &reof, &rcerr, &rcoom)) {
+        if (rcoom) { mnai_buf_free(&clean); mnai_buf_free(&red); *out_oom = true; return false; }
+        if (rcerr && row_red) {
+            rpos = 0U; reof = false; rcerr = false; rcoom = false;
+            if (!mnai_csv_next_row(src, src_n, &rpos, delim, out_fields, &reof, &rcerr, &rcoom)) {
+                *out_err = rcerr; *out_oom = rcoom; *out_eof = reof;
+                mnai_buf_free(&clean); mnai_buf_free(&red);
+                return false;
+            }
+            bool c_pem = row_pem_start;
+            bool any_cell_red = false;
+            for (size_t ci = 0U; ci < out_fields->n; ++ci) {
+                mnai_buf_t cr; mnai_buf_init(&cr);
+                bool cell_red = false;
+                mnai_calc_redact_multiline(out_fields->v[ci], strlen(out_fields->v[ci]), rno, &c_pem, &cell_red, sinfo, &cr);
+                if (cell_red) { any_cell_red = true; *io_redacted = true; }
+                if (cr.bad) { mnai_buf_free(&cr); mnai_buf_free(&clean); mnai_buf_free(&red); *out_oom = true; return false; }
+                char *nc = mnai_strndup(cr.d != NULL ? cr.d : "", cr.n);
+                mnai_buf_free(&cr);
+                if (nc == NULL) { mnai_buf_free(&clean); mnai_buf_free(&red); *out_oom = true; return false; }
+                free(out_fields->v[ci]);
+                out_fields->v[ci] = nc;
+            }
+            *in_pem = c_pem;
+            if (!any_cell_red) {
+                for (size_t ci = 0U; ci < out_fields->n; ++ci) {
+                    char *nc = mnai_strndup("[REDACTED:SECRET]", 17U);
+                    if (nc == NULL) { mnai_buf_free(&clean); mnai_buf_free(&red); *out_oom = true; return false; }
+                    free(out_fields->v[ci]);
+                    out_fields->v[ci] = nc;
+                }
+            }
+        } else {
+            *out_err = rcerr; *out_oom = rcoom; *out_eof = reof;
+            mnai_buf_free(&clean); mnai_buf_free(&red);
+            return false;
+        }
+    }
+    mnai_buf_free(&clean);
+    mnai_buf_free(&red);
+    return true;
+}
+
+static int mnai_calc_csv_cell_to_cval(const char *cell, uint64_t rno, bool *in_pem,
+                                      bool *io_redacted, mnai_sec_info_t *sinfo, mnai_cval_t *cv) {
+    memset(cv, 0, sizeof(*cv));
+    size_t cl = strlen(cell);
+    mnai_buf_t clean, rb;
+    mnai_buf_init(&clean); mnai_buf_init(&rb);
+    const char *src = cell;
+    size_t src_n = cl;
+    if (src_n > 0U && memchr(src, 0x1B, src_n) != NULL) {
+        mnai_strip_ansi(src, src_n, &clean);
+        if (clean.bad) { mnai_buf_free(&clean); mnai_buf_free(&rb); return -1; }
+        src = clean.d != NULL ? clean.d : "";
+        src_n = clean.n;
+    }
+    mnai_calc_redact_multiline(src, src_n, rno, in_pem, io_redacted, sinfo, &rb);
+    mnai_buf_free(&clean);
+    if (rb.bad) { mnai_buf_free(&rb); return -1; }
+    if (rb.n > 65536U) { mnai_buf_free(&rb); return -3; }
+    if (rb.n == 0U) {
+        mnai_buf_free(&rb);
+        return mnai_cval_set_str(cv, "", 0U) ? 0 : -1;
+    }
+    double dv = 0.0; bool hi = false, hi3 = false; int64_t iv = 0;
+    mnai_i384_t i3 = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}};
+    if (rb.n == 4U && memcmp(rb.d, "true", 4U) == 0) {
+        cv->kind = MNAI_CV_BOOL; cv->b = true;
+    } else if (rb.n == 5U && memcmp(rb.d, "false", 5U) == 0) {
+        cv->kind = MNAI_CV_BOOL; cv->b = false;
+    } else if (mnai_parse_strict_num_ex(rb.d, rb.n, &dv, &hi, &iv, &hi3, &i3) && mnai_dbl_finite(dv)) {
+        if (hi) { cv->kind = MNAI_CV_INT; cv->i = iv; }
+        else if (hi3) { mnai_cval_set_i384(cv, i3); }
+        else { cv->kind = MNAI_CV_NUM; cv->d = dv; }
+    } else if (!mnai_cval_set_str(cv, rb.d, rb.n)) {
+        mnai_buf_free(&rb);
+        return -1;
+    }
+    mnai_buf_free(&rb);
+    return 0;
+}
+
+/* Load post-redacted structured rows (CSV/TSV/DSV/JSON/JSONL) into mnai_ctab_t */
+static int mnai_calc_load_rows_file(const char *path, const char *fmt_in, char delim_in,
+                                    bool has_delim, bool has_header, const char *array_path,
+                                    mnai_ctab_t *tab, bool *io_redacted, bool *out_capped,
+                                    char err_msg[256]) {
+    if (mnai_is_path_denied(path) || mnai_is_internal_rel(path) ||
+        mnai_path_has_secret_prefix(path, strlen(path)) || mnai_has_symlink(path)) {
+        return -2;
+    }
+    bool pd = false;
+    size_t clen = 0U;
+    uint8_t *raw = mnai_raw_read_nofollow_ex(path, MNAI_MAX_DIAG_BYTES, &clen, &pd);
+    if (raw == NULL) {
+        if (pd) { return -2; }
+        if (errno == EFBIG) { (void)snprintf(err_msg, 256U, "input file exceeds 4 MiB calc limit"); return -3; }
+        return -1;
+    }
+    const char *content = (const char *)raw;
+    if (memchr(content, 0, clen) != NULL || !mnai_utf8_ok(raw, clen)) {
+        free(raw);
+        (void)snprintf(err_msg, 256U, "binary, NUL, or invalid UTF-8 content is not supported");
+        return -3;
+    }
+    const char *fmt = NULL;
+    char delim = has_delim ? delim_in : ',';
+    const char *fin = (fmt_in != NULL && fmt_in[0] != '\0') ? fmt_in : "auto";
+    if (strcmp(fin, "auto") == 0) {
+        size_t pl = strlen(path);
+        if (has_delim) { fmt = "csv"; }
+        else if (mnai_seg_ends_ci(path, pl, ".csv")) { fmt = "csv"; }
+        else if (mnai_seg_ends_ci(path, pl, ".tsv")) { fmt = "csv"; delim = '\t'; }
+        else if (mnai_seg_ends_ci(path, pl, ".jsonl") || mnai_seg_ends_ci(path, pl, ".ndjson")) { fmt = "jsonl"; }
+        else if (mnai_seg_ends_ci(path, pl, ".json")) { fmt = "json"; }
+        else {
+            size_t p = 0U;
+            if (clen >= 3U && raw[0] == 0xEFU && raw[1] == 0xBBU && raw[2] == 0xBFU) { p = 3U; }
+            while (p < clen && (content[p] == ' ' || content[p] == '\t' || content[p] == '\r' || content[p] == '\n')) { ++p; }
+            fmt = (p < clen && (content[p] == '{' || content[p] == '[')) ? "json" : "csv";
+        }
+    } else if (strcmp(fin, "csv") == 0 || strcmp(fin, "dsv") == 0) { fmt = "csv"; }
+    else if (strcmp(fin, "tsv") == 0) { fmt = "csv"; if (!has_delim) { delim = '\t'; } }
+    else if (strcmp(fin, "json") == 0) { fmt = "json"; }
+    else if (strcmp(fin, "jsonl") == 0 || strcmp(fin, "ndjson") == 0) { fmt = "jsonl"; }
+    else { free(raw); (void)snprintf(err_msg, 256U, "unsupported calc rows format"); return -3; }
+
+    mnai_sec_info_t sinfo; memset(&sinfo, 0, sizeof(sinfo));
+    int rc = 0;
+
+    if (strcmp(fmt, "csv") == 0) {
+        size_t pos = 0U;
+        if (clen >= 3U && raw[0] == 0xEFU && raw[1] == 0xBBU && raw[2] == 0xBFU) { pos = 3U; }
+        mnai_slist_t cols = {0};
+        mnai_slist_t row = {0};
+        bool eof = false, cerr = false, coom = false, too_long = false, in_pem = false;
+        if (mnai_calc_csv_next_redacted_row(content, clen, &pos, delim, 1ULL, &in_pem, io_redacted, &sinfo, &row, &eof, &cerr, &coom, &too_long)) {
+            if (row.n > 64U) {
+                mnai_slist_free(&row);
+                *out_capped = true;
+                (void)snprintf(err_msg, 256U, "calc_cap_exceeded");
+                rc = -3;
+            } else if (has_header) {
+                for (size_t ci = 0U; ci < row.n && rc == 0; ++ci) {
+                    if (!mnai_slist_push(&cols, row.v[ci])) { rc = -1; }
+                }
+                if (rc == 0 && !mnai_csv_disambiguate_headers(&cols)) { rc = -1; }
+                for (size_t ci = 0U; ci < cols.n && rc == 0; ++ci) {
+                    if (strlen(cols.v[ci]) >= 160U) {
+                        *out_capped = true;
+                        (void)snprintf(err_msg, 256U, "calc_cap_exceeded");
+                        rc = -3;
+                    }
+                }
+                mnai_slist_free(&row);
+            } else {
+                for (size_t ci = 0U; ci < row.n && rc == 0; ++ci) {
+                    char cn[24]; (void)snprintf(cn, sizeof(cn), "col_%zu", ci);
+                    if (!mnai_slist_push(&cols, cn)) { rc = -1; }
+                }
+                /* Process first row as data */
+                mnai_crec_t rec; memset(&rec, 0, sizeof(rec));
+                for (size_t ci = 0U; ci < row.n && ci < cols.n && rc == 0; ++ci) {
+                    mnai_cval_t cv;
+                    int crc = mnai_calc_csv_cell_to_cval(row.v[ci], 1ULL, &in_pem, io_redacted, &sinfo, &cv);
+                    if (crc == -3) { *out_capped = true; (void)snprintf(err_msg, 256U, "input_line_too_long"); rc = -3; break; }
+                    if (crc != 0) { rc = -1; break; }
+                    int src = mnai_crec_set_take_ex(&rec, cols.v[ci], strlen(cols.v[ci]), &cv);
+                    if (src == -3) { *out_capped = true; (void)snprintf(err_msg, 256U, "calc_cap_exceeded"); rc = -3; break; }
+                    if (src != 0) { rc = -1; break; }
+                }
+                mnai_slist_free(&row);
+                if (rc != 0) { mnai_crec_free(&rec); }
+                else if (!mnai_ctab_push_take(tab, &rec, out_capped)) {
+                    if (*out_capped) { (void)snprintf(err_msg, 256U, "calc record cap (%u) exceeded", (unsigned int)MNAI_CALC_MAX_RECORDS); rc = -3; }
+                    else { rc = -1; }
+                }
+            }
+            uint64_t rno = 1ULL;
+            while (!eof && rc == 0) {
+                memset(&row, 0, sizeof(row));
+                if (!mnai_calc_csv_next_redacted_row(content, clen, &pos, delim, rno + 1ULL, &in_pem, io_redacted, &sinfo, &row, &eof, &cerr, &coom, &too_long)) {
+                    mnai_slist_free(&row);
+                    if (coom) { rc = -1; }
+                    else if (too_long) { *out_capped = true; (void)snprintf(err_msg, 256U, "input_line_too_long"); rc = -3; }
+                    else if (cerr) { (void)snprintf(err_msg, 256U, "malformed CSV"); rc = -3; }
+                    break;
+                }
+                ++rno;
+                if (row.n > 64U) {
+                    mnai_slist_free(&row);
+                    *out_capped = true;
+                    (void)snprintf(err_msg, 256U, "calc_cap_exceeded");
+                    rc = -3;
+                    break;
+                }
+                if (row.n == 1U && row.v[0][0] == '\0' && cols.n > 1U) { mnai_slist_free(&row); continue; }
+                mnai_crec_t rec; memset(&rec, 0, sizeof(rec));
+                for (size_t ci = 0U; ci < cols.n; ++ci) {
+                    const char *cell = (ci < row.n) ? row.v[ci] : "";
+                    mnai_cval_t cv;
+                    int crc = mnai_calc_csv_cell_to_cval(cell, rno, &in_pem, io_redacted, &sinfo, &cv);
+                    if (crc == -3) { *out_capped = true; (void)snprintf(err_msg, 256U, "input_line_too_long"); rc = -3; break; }
+                    if (crc != 0) { rc = -1; break; }
+                    int src = mnai_crec_set_take_ex(&rec, cols.v[ci], strlen(cols.v[ci]), &cv);
+                    if (src == -3) { *out_capped = true; (void)snprintf(err_msg, 256U, "calc_cap_exceeded"); rc = -3; break; }
+                    if (src != 0) { rc = -1; break; }
+                }
+                mnai_slist_free(&row);
+                if (rc != 0) { mnai_crec_free(&rec); break; }
+                if (!mnai_ctab_push_take(tab, &rec, out_capped)) {
+                    if (*out_capped) { (void)snprintf(err_msg, 256U, "calc record cap (%u) exceeded", (unsigned int)MNAI_CALC_MAX_RECORDS); rc = -3; }
+                    else { rc = -1; }
+                    break;
+                }
+            }
+        } else if (coom) { rc = -1; }
+        else if (too_long) { *out_capped = true; (void)snprintf(err_msg, 256U, "input_line_too_long"); rc = -3; }
+        else if (cerr) { (void)snprintf(err_msg, 256U, "malformed CSV"); rc = -3; }
+        mnai_slist_free(&cols);
+    } else if (strcmp(fmt, "json") == 0) {
+        size_t jpos = 0U;
+        if (clen >= 3U && raw[0] == 0xEFU && raw[1] == 0xBBU && raw[2] == 0xBFU) { jpos = 3U; }
+        mnai_jval_t *root = mnai_json_parse_ex(content + jpos, clen - jpos, false, true, 32U);
+        if (root == NULL) {
+            (void)snprintf(err_msg, 256U, "malformed JSON input");
+            rc = -3;
+        } else {
+            bool in_p = false;
+            if (!mnai_calc_sanitize_jval(root, &in_p, io_redacted, &sinfo)) {
+                mnai_jval_free(root);
+                rc = -1;
+            }
+            const mnai_jval_t *arr = NULL;
+            const mnai_jval_t *single = NULL;
+            if (rc != 0) {
+                root = NULL;
+            } else if (array_path != NULL && array_path[0] != '\0') {
+                const mnai_jval_t *tgt = mnai_qlookup_jval(root, array_path);
+                if (tgt == NULL || tgt->type != MNAI_JARR) {
+                    (void)snprintf(err_msg, 256U, "array_path not found or not an array");
+                    rc = -3;
+                } else { arr = tgt; }
+            } else if (root->type == MNAI_JARR) {
+                arr = root;
+            } else if (root->type == MNAI_JOBJ) {
+                size_t narr = 0U; const mnai_jval_t *only = NULL;
+                for (size_t i = 0U; i < root->n; ++i) {
+                    if (root->items[i] != NULL && root->items[i]->type == MNAI_JARR) {
+                        ++narr; only = root->items[i];
+                    }
+                }
+                if (narr == 1U) { arr = only; } else { single = root; }
+            } else { single = root; }
+            if (rc == 0) {
+                size_t rn = (arr != NULL) ? arr->n : ((single != NULL) ? 1U : 0U);
+                for (size_t i = 0U; i < rn; ++i) {
+                    const mnai_jval_t *it = (arr != NULL) ? arr->items[i] : single;
+                    mnai_crec_t rec; memset(&rec, 0, sizeof(rec));
+                    if (it != NULL && it->type == MNAI_JOBJ) {
+                        int frc = mnai_calc_flatten_jval(it, "", &rec, io_redacted, &sinfo, 0U);
+                        if (frc != 0) {
+                            mnai_crec_free(&rec);
+                            if (frc == -3) { *out_capped = true; (void)snprintf(err_msg, 256U, "calc_cap_exceeded"); rc = -3; }
+                            else { rc = -1; }
+                            break;
+                        }
+                    } else {
+                        mnai_cval_t cv;
+                        int vrc = mnai_calc_jval_to_cval(it, &cv, io_redacted, &sinfo);
+                        if (vrc != 0) {
+                            mnai_cval_free(&cv); mnai_crec_free(&rec);
+                            if (vrc == -3) { *out_capped = true; (void)snprintf(err_msg, 256U, "calc_cap_exceeded"); rc = -3; }
+                            else { rc = -1; }
+                            break;
+                        }
+                        if (!mnai_crec_set_take(&rec, "value", 5U, &cv)) {
+                            mnai_crec_free(&rec); rc = -1; break;
+                        }
+                    }
+                    if (!mnai_ctab_push_take(tab, &rec, out_capped)) {
+                        if (*out_capped) { (void)snprintf(err_msg, 256U, "calc record cap (%u) exceeded", (unsigned int)MNAI_CALC_MAX_RECORDS); rc = -3; }
+                        else { rc = -1; }
+                        break;
+                    }
+                }
+            }
+            mnai_jval_free(root);
+        }
+    } else {
+        /* JSONL */
+        size_t pos = 0U;
+        if (clen >= 3U && raw[0] == 0xEFU && raw[1] == 0xBBU && raw[2] == 0xBFU) { pos = 3U; }
+        bool in_p = false;
+        while (pos < clen && rc == 0) {
+            size_t line_start = pos;
+            size_t e = pos;
+            while (e < clen && content[e] != '\n') { ++e; }
+            size_t le = (e > pos && content[e - 1U] == '\r') ? (e - 1U) : e;
+            pos = (e < clen) ? (e + 1U) : e;
+            if (le - line_start > 65536U) {
+                *out_capped = true;
+                (void)snprintf(err_msg, 256U, "input_line_too_long");
+                rc = -3;
+                break;
+            }
+            size_t a = line_start, b = le;
+            while (a < b && (content[a] == ' ' || content[a] == '\t')) { ++a; }
+            while (b > a && (content[b - 1U] == ' ' || content[b - 1U] == '\t')) { --b; }
+            if (a == b) { continue; }
+            mnai_jval_t *it = mnai_json_parse_ex(content + a, b - a, false, true, 32U);
+            if (it == NULL) { (void)snprintf(err_msg, 256U, "malformed JSONL input"); rc = -3; break; }
+            if (it->type != MNAI_JOBJ) {
+                mnai_jval_free(it);
+                (void)snprintf(err_msg, 256U, "JSONL line must be a JSON object");
+                rc = -3;
+                break;
+            }
+            if (!mnai_calc_sanitize_jval(it, &in_p, io_redacted, &sinfo)) {
+                mnai_jval_free(it);
+                rc = -1;
+                break;
+            }
+            mnai_crec_t rec; memset(&rec, 0, sizeof(rec));
+            int frc = mnai_calc_flatten_jval(it, "", &rec, io_redacted, &sinfo, 0U);
+            mnai_jval_free(it);
+            if (frc != 0) {
+                mnai_crec_free(&rec);
+                if (frc == -3) { *out_capped = true; (void)snprintf(err_msg, 256U, "calc_cap_exceeded"); rc = -3; }
+                else { rc = -1; }
+                break;
+            }
+            if (!mnai_ctab_push_take(tab, &rec, out_capped)) {
+                if (*out_capped) { (void)snprintf(err_msg, 256U, "calc record cap (%u) exceeded", (unsigned int)MNAI_CALC_MAX_RECORDS); rc = -3; }
+                else { rc = -1; }
+                break;
+            }
+        }
+    }
+    free(raw);
+    return rc;
+}
+
+/* Sort helper for calc */
+typedef struct {
+    size_t orig_idx;
+    mnai_cval_t keys[4];
+} mnai_csort_row_t;
+
+static size_t g_mnai_csort_nk = 0U;
+static bool g_mnai_csort_desc[4] = {false, false, false, false};
+
+static int mnai_csort_cmp(const void *a, const void *b) {
+    const mnai_csort_row_t *ra = (const mnai_csort_row_t *)a;
+    const mnai_csort_row_t *rb = (const mnai_csort_row_t *)b;
+    for (size_t k = 0U; k < g_mnai_csort_nk; ++k) {
+        if (ra->keys[k].kind == MNAI_CV_NULL && rb->keys[k].kind == MNAI_CV_NULL) { continue; }
+        if (ra->keys[k].kind == MNAI_CV_NULL) { return 1; }
+        if (rb->keys[k].kind == MNAI_CV_NULL) { return -1; }
+        int c = mnai_cval_cmp(&ra->keys[k], &rb->keys[k]);
+        if (c != 0) { return g_mnai_csort_desc[k] ? -c : c; }
+    }
+    return (ra->orig_idx < rb->orig_idx) ? -1 : ((ra->orig_idx > rb->orig_idx) ? 1 : 0);
+}
+
+/* Group row for calc */
+typedef struct {
+    char *comp_key;
+    size_t comp_len;
+    mnai_cval_t key_vals[8];
+    uint64_t count;
+    mnai_qagg_acc_t *aggs;
+} mnai_cgrp_row_t;
+
+typedef struct {
+    mnai_cgrp_row_t *rows;
+    size_t n;
+    size_t cap;
+    size_t *slots;
+    size_t slot_cap;
+    size_t n_keys;
+    size_t n_aggs;
+    size_t pct_budget[16];
+    bool capped;
+    bool oom;
+} mnai_cgrp_tab_t;
+
+static void mnai_cgrp_free(mnai_cgrp_tab_t *g) {
+    if (g == NULL) { return; }
+    for (size_t i = 0U; i < g->n; ++i) {
+        free(g->rows[i].comp_key);
+        for (size_t k = 0U; k < g->n_keys; ++k) { mnai_cval_free(&g->rows[i].key_vals[k]); }
+        if (g->rows[i].aggs != NULL) {
+            for (size_t a = 0U; a < g->n_aggs; ++a) { mnai_qagg_acc_free(&g->rows[i].aggs[a]); }
+            free(g->rows[i].aggs);
+        }
+    }
+    free(g->rows);
+    free(g->slots);
+    memset(g, 0, sizeof(*g));
+}
+
+static bool mnai_cgrp_rehash(mnai_cgrp_tab_t *g, size_t nsc) {
+    size_t *ns = (size_t *)calloc(nsc, sizeof(size_t));
+    if (ns == NULL) { g->oom = true; return false; }
+    size_t mk = nsc - 1U;
+    for (size_t i = 0U; i < g->n; ++i) {
+        size_t sp = (size_t)(mnai_fnv1a(g->rows[i].comp_key, g->rows[i].comp_len) & (uint64_t)mk);
+        while (ns[sp] != 0U) { sp = (sp + 1U) & mk; }
+        ns[sp] = i + 1U;
+    }
+    free(g->slots); g->slots = ns; g->slot_cap = nsc;
+    return true;
+}
+
+static mnai_cgrp_row_t *mnai_cgrp_upsert(mnai_cgrp_tab_t *g, const char *ckey, size_t clen, const mnai_cval_t *kvals) {
+    if (g->slot_cap == 0U || (g->n + 1U) * 2U > g->slot_cap) {
+        size_t nsc = (g->slot_cap == 0U) ? 64U : (g->slot_cap * 2U);
+        if (!mnai_cgrp_rehash(g, nsc)) { return NULL; }
+    }
+    size_t mk = g->slot_cap - 1U;
+    size_t sp = (size_t)(mnai_fnv1a(ckey, clen) & (uint64_t)mk);
+    while (g->slots[sp] != 0U) {
+        size_t idx = g->slots[sp] - 1U;
+        if (g->rows[idx].comp_len == clen && (clen == 0U || memcmp(g->rows[idx].comp_key, ckey, clen) == 0)) {
+            ++g->rows[idx].count;
+            return &g->rows[idx];
+        }
+        sp = (sp + 1U) & mk;
+    }
+    if (g->n >= MNAI_CALC_MAX_GROUPS) { g->capped = true; return NULL; }
+    if (g->n == g->cap) {
+        size_t nc = (g->cap == 0U) ? 32U : (g->cap * 2U);
+        if (nc > MNAI_CALC_MAX_GROUPS) { nc = MNAI_CALC_MAX_GROUPS; }
+        mnai_cgrp_row_t *nr = (mnai_cgrp_row_t *)realloc(g->rows, nc * sizeof(mnai_cgrp_row_t));
+        if (nr == NULL) { g->oom = true; return NULL; }
+        g->rows = nr; g->cap = nc;
+    }
+    size_t idx = g->n;
+    memset(&g->rows[idx], 0, sizeof(g->rows[idx]));
+    g->rows[idx].comp_key = (char *)malloc(clen + 1U);
+    if (g->rows[idx].comp_key == NULL) { g->oom = true; return NULL; }
+    if (clen > 0U) { memcpy(g->rows[idx].comp_key, ckey, clen); }
+    g->rows[idx].comp_key[clen] = '\0';
+    g->rows[idx].comp_len = clen;
+    for (size_t k = 0U; k < g->n_keys; ++k) {
+        if (!mnai_cval_clone(&g->rows[idx].key_vals[k], &kvals[k])) {
+            for (size_t j = 0U; j < k; ++j) { mnai_cval_free(&g->rows[idx].key_vals[j]); }
+            free(g->rows[idx].comp_key);
+            g->oom = true; return NULL;
+        }
+    }
+    if (g->n_aggs > 0U) {
+        g->rows[idx].aggs = (mnai_qagg_acc_t *)calloc(g->n_aggs, sizeof(mnai_qagg_acc_t));
+        if (g->rows[idx].aggs == NULL) {
+            for (size_t j = 0U; j < g->n_keys; ++j) { mnai_cval_free(&g->rows[idx].key_vals[j]); }
+            free(g->rows[idx].comp_key);
+            g->oom = true; return NULL;
+        }
+    }
+    g->rows[idx].count = 1ULL;
+    g->slots[sp] = idx + 1U;
+    ++g->n;
+    return &g->rows[idx];
+}
+
+static bool mnai_calc_parse_agg_spec(const char *raw, mnai_qagg_spec_t *out, char expr_out[256]) {
+    memset(out, 0, sizeof(*out));
+    expr_out[0] = '\0';
+    if (raw == NULL) { return false; }
+    size_t a = 0U, b = strlen(raw);
+    while (a < b && (raw[a] == ' ' || raw[a] == '\t')) { ++a; }
+    while (b > a && (raw[b - 1U] == ' ' || raw[b - 1U] == '\t')) { --b; }
+    size_t sn = b - a;
+    const char *s = raw + a;
+    if (sn == 0U || sn >= 250U) { return false; }
+    /* Optional trailing " as <alias>" outside parentheses */
+    char expl_alias[64]; expl_alias[0] = '\0';
+    int depth = 0;
+    for (size_t i = 0U; i + 4U < sn; ++i) {
+        if (s[i] == '(') { ++depth; }
+        else if (s[i] == ')' && depth > 0) { --depth; }
+        else if (depth == 0 && (s[i] == ' ' || s[i] == '\t') &&
+                 (s[i + 1U] == 'a' || s[i + 1U] == 'A') &&
+                 (s[i + 2U] == 's' || s[i + 2U] == 'S') &&
+                 (s[i + 3U] == ' ' || s[i + 3U] == '\t')) {
+            size_t al_s = i + 4U;
+            while (al_s < sn && (s[al_s] == ' ' || s[al_s] == '\t')) { ++al_s; }
+            size_t al_n = sn - al_s;
+            if (al_n > 0U && al_n < sizeof(expl_alias)) {
+                bool ok_al = (mnai_is_alpha_ch(s[al_s]) || s[al_s] == '_');
+                for (size_t j = 1U; ok_al && j < al_n; ++j) {
+                    if (!mnai_is_word_ch(s[al_s + j])) { ok_al = false; }
+                }
+                if (ok_al) {
+                    memcpy(expl_alias, s + al_s, al_n);
+                    expl_alias[al_n] = '\0';
+                    sn = i;
+                    while (sn > 0U && (s[sn - 1U] == ' ' || s[sn - 1U] == '\t')) { --sn; }
+                    break;
+                }
+            }
+        }
+    }
+    if (mnai_seg_eq_ci(s, sn, "count") || mnai_seg_eq_ci(s, sn, "count(*)")) {
+        out->op = MNAI_QAGG_COUNT_ALL;
+        (void)snprintf(out->field, sizeof(out->field), "*");
+        (void)snprintf(out->alias, sizeof(out->alias), "%s", expl_alias[0] ? expl_alias : "count");
+        return true;
+    }
+    const char *lp = (const char *)memchr(s, '(', sn);
+    if (lp == NULL || s[sn - 1U] != ')') { return false; }
+    size_t fn_len = (size_t)(lp - s);
+    const char *fa = lp + 1;
+    size_t fl = (size_t)((s + sn - 1U) - fa);
+    while (fl > 0U && (*fa == ' ' || *fa == '\t')) { ++fa; --fl; }
+    while (fl > 0U && (fa[fl - 1U] == ' ' || fa[fl - 1U] == '\t')) { --fl; }
+    if (fn_len == 0U || fl == 0U || fl >= 255U) { return false; }
+    if (mnai_seg_eq_ci(s, fn_len, "count")) {
+        out->op = (fl == 1U && fa[0] == '*') ? MNAI_QAGG_COUNT_ALL : MNAI_QAGG_COUNT_NN;
+    } else if (mnai_seg_eq_ci(s, fn_len, "distinct") || mnai_seg_eq_ci(s, fn_len, "count_distinct") || mnai_seg_eq_ci(s, fn_len, "nunique")) {
+        out->op = MNAI_QAGG_COUNT_DISTINCT;
+    } else if (mnai_seg_eq_ci(s, fn_len, "sum")) { out->op = MNAI_QAGG_SUM; }
+    else if (mnai_seg_eq_ci(s, fn_len, "avg") || mnai_seg_eq_ci(s, fn_len, "mean")) { out->op = MNAI_QAGG_AVG; }
+    else if (mnai_seg_eq_ci(s, fn_len, "min")) { out->op = MNAI_QAGG_MIN; }
+    else if (mnai_seg_eq_ci(s, fn_len, "max")) { out->op = MNAI_QAGG_MAX; }
+    else if (mnai_seg_eq_ci(s, fn_len, "median")) { out->op = MNAI_QAGG_PERCENTILE; out->pct = 50U; out->is_median = true; }
+    else if ((fn_len == 2U || fn_len == 3U) && (s[0] == 'p' || s[0] == 'P')) {
+        if (s[1] < '1' || s[1] > '9') { return false; }
+        unsigned int pv = (unsigned int)(s[1] - '0');
+        if (fn_len == 3U) {
+            if (s[2] < '0' || s[2] > '9') { return false; }
+            pv = pv * 10U + (unsigned int)(s[2] - '0');
+        }
+        out->op = MNAI_QAGG_PERCENTILE; out->pct = (uint8_t)pv;
+    } else { return false; }
+    memcpy(expr_out, fa, fl); expr_out[fl] = '\0';
+    size_t fcpy = (fl < sizeof(out->field) - 1U) ? fl : (sizeof(out->field) - 1U);
+    memcpy(out->field, fa, fcpy); out->field[fcpy] = '\0';
+    if (expl_alias[0] != '\0') {
+        (void)snprintf(out->alias, sizeof(out->alias), "%s", expl_alias);
+    } else {
+        /* Build identifier-safe default alias: e.g. sum(amount) -> sum_amount */
+        size_t o = 0U;
+        for (size_t i = 0U; i < fn_len && o + 2U < sizeof(out->alias); ++i) {
+            char ch = s[i];
+            if (ch >= 'A' && ch <= 'Z') { ch = (char)(ch + 32); }
+            out->alias[o++] = ch;
+        }
+        out->alias[o++] = '_';
+        bool prev_us = true;
+        for (size_t i = 0U; i < fl && o + 1U < sizeof(out->alias); ++i) {
+            char ch = fa[i];
+            if (mnai_is_word_ch(ch)) {
+                out->alias[o++] = ch;
+                prev_us = false;
+            } else if (!prev_us) {
+                out->alias[o++] = '_';
+                prev_us = true;
+            }
+        }
+        while (o > 1U && out->alias[o - 1U] == '_') { --o; }
+        out->alias[o] = '\0';
+    }
+    return true;
+}
+
+static bool mnai_calc_qagg_to_cval(const mnai_qagg_acc_t *a, const mnai_qagg_spec_t *sp, mnai_cval_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (a->has_num) {
+        if (sp->op == MNAI_QAGG_SUM && a->sum_is_int) {
+            mnai_cval_set_i384(out, a->sum_i384);
+            return true;
+        }
+        if (sp->op == MNAI_QAGG_MIN && a->min_is_i384) {
+            mnai_cval_set_i384(out, a->min_i384);
+            return true;
+        }
+        if (sp->op == MNAI_QAGG_MAX && a->max_is_i384) {
+            mnai_cval_set_i384(out, a->max_i384);
+            return true;
+        }
+    }
+    bool valid = false, is_u64 = false, is_i64 = false, is_i128 = false, is_i384 = false;
+    uint64_t u64 = 0ULL; int64_t i64 = 0; mnai_i128_t i128 = {0ULL, 0ULL};
+    mnai_i384_t i384 = {{0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL}}; double dv = 0.0;
+    mnai_qagg_eval_ex(a, sp, &valid, &is_u64, &u64, &is_i64, &i64, &is_i128, &i128, &is_i384, &i384, &dv);
+    if (!valid) { out->kind = MNAI_CV_NULL; return true; }
+    if (is_u64) {
+        if (u64 <= (uint64_t)INT64_MAX) { out->kind = MNAI_CV_INT; out->i = (int64_t)u64; }
+        else { mnai_cval_set_i384(out, mnai_i384_from_u64(u64)); }
+        return true;
+    }
+    if (is_i64) { out->kind = MNAI_CV_INT; out->i = i64; return true; }
+    if (is_i384) { mnai_cval_set_i384(out, i384); return true; }
+    if (is_i128) { mnai_cval_set_i384(out, mnai_i384_from_i128(i128)); return true; }
+    if (mnai_dbl_finite(dv)) { out->kind = MNAI_CV_NUM; out->d = (dv == 0.0) ? 0.0 : dv; return true; }
+    out->kind = MNAI_CV_NULL;
+    return true;
+}
+
+static void mnai_calc_emit_cap_abstain(mnai_buf_t *jb, const char *reason, size_t actual_bytes, size_t eff_cap) {
+    mnai_buf_t ab; mnai_buf_init(&ab);
+    mnai_buf_puts(&ab, "{\"status\":\"abstain\",\"reason\":\"");
+    mnai_buf_json_esc(&ab, reason, strlen(reason));
+    mnai_buf_puts(&ab, "\",\"actual_bytes\":");
+    mnai_buf_u64(&ab, (uint64_t)actual_bytes);
+    mnai_buf_puts(&ab, ",\"max_bytes\":");
+    mnai_buf_u64(&ab, (uint64_t)eff_cap);
+    mnai_buf_puts(&ab, ",\"doNotRetryShell\":true}");
+    if (!ab.bad && ab.n <= eff_cap) {
+        mnai_buf_put(jb, ab.d, ab.n);
+        mnai_buf_free(&ab);
+        return;
+    }
+    ab.n = 0U;
+    if (ab.d != NULL) { ab.d[0] = '\0'; }
+    mnai_buf_puts(&ab, "{\"status\":\"abstain\",\"reason\":\"");
+    mnai_buf_json_esc(&ab, reason, strlen(reason));
+    mnai_buf_puts(&ab, "\"}");
+    if (!ab.bad && ab.n <= eff_cap) {
+        mnai_buf_put(jb, ab.d, ab.n);
+    } else if (eff_cap >= 20U) {
+        mnai_buf_puts(jb, "{\"status\":\"abstain\"}");
+    } else {
+        mnai_buf_puts(jb, "{}");
+    }
+    mnai_buf_free(&ab);
+}
+
+static bool mnai_calc_is_ident_chars(const char *s, size_t n) {
+    if (n == 0U) { return false; }
+    if (!(mnai_is_alpha_ch(s[0]) || s[0] == '_')) { return false; }
+    for (size_t i = 1U; i < n; ++i) {
+        if (!mnai_is_word_ch(s[i]) && s[i] != '.') { return false; }
+    }
+    return true;
+}
+
+static bool mnai_calc_is_simple_ident(const char *s, size_t n) {
+    if (n == 0U || n >= 160U) { return false; }
+    return mnai_calc_is_ident_chars(s, n);
+}
+
+static bool mnai_calc_parse_pnn_key(const char *k, uint8_t *out_p) {
+    size_t kl = strlen(k);
+    if ((kl != 2U && kl != 3U) || (k[0] != 'p' && k[0] != 'P')) { return false; }
+    if (k[1] < '1' || k[1] > '9') { return false; }
+    unsigned int pv = (unsigned int)(k[1] - '0');
+    if (kl == 3U) {
+        if (k[2] < '0' || k[2] > '9') { return false; }
+        pv = pv * 10U + (unsigned int)(k[2] - '0');
+    }
+    *out_p = (uint8_t)pv;
+    return true;
+}
+
+#ifndef MNAI_CALC_MAX_AGGS
+#define MNAI_CALC_MAX_AGGS 16U
+#endif
+
+static bool mnai_calc_is_group_agg_key(const char *k) {
+    uint8_t pnn = 0U;
+    return strcmp(k, "count") == 0 || strcmp(k, "distinct") == 0 ||
+           strcmp(k, "count_distinct") == 0 || strcmp(k, "sum") == 0 ||
+           strcmp(k, "avg") == 0 || strcmp(k, "mean") == 0 ||
+           strcmp(k, "min") == 0 || strcmp(k, "max") == 0 ||
+           strcmp(k, "median") == 0 || mnai_calc_parse_pnn_key(k, &pnn);
+}
+
+static bool mnai_calc_is_terminal_key(const char *k) {
+    uint8_t pnn = 0U;
+    return strcmp(k, "count") == 0 || strcmp(k, "sum") == 0 ||
+           strcmp(k, "avg") == 0 || strcmp(k, "mean") == 0 ||
+           strcmp(k, "min") == 0 || strcmp(k, "max") == 0 ||
+           strcmp(k, "median") == 0 || strcmp(k, "percentile") == 0 ||
+           strcmp(k, "stats") == 0 || mnai_calc_parse_pnn_key(k, &pnn);
+}
+
+static bool mnai_calc_is_verb_key(const char *k) {
+    return strcmp(k, "grep") == 0 || strcmp(k, "extract") == 0 ||
+           strcmp(k, "parse_json") == 0 || strcmp(k, "split") == 0 ||
+           strcmp(k, "where") == 0 || strcmp(k, "filter") == 0 ||
+           strcmp(k, "map") == 0 || strcmp(k, "select") == 0 || strcmp(k, "project") == 0 ||
+           strcmp(k, "set") == 0 || strcmp(k, "mutate") == 0 || strcmp(k, "derive") == 0 ||
+           strcmp(k, "distinct") == 0 || strcmp(k, "unique") == 0 ||
+           strcmp(k, "group") == 0 || strcmp(k, "group_by") == 0 ||
+           strcmp(k, "sort") == 0 || strcmp(k, "order_by") == 0 ||
+           strcmp(k, "top") == 0 || strcmp(k, "limit") == 0 ||
+           strcmp(k, "offset") == 0 || strcmp(k, "skip") == 0 ||
+           mnai_calc_is_terminal_key(k);
+}
+
+static bool mnai_calc_validate_by_exprs(const mnai_jval_t *vby) {
+    if (vby == NULL) { return false; }
+    if (vby->type == MNAI_JSTR) { return vby->n > 0U; }
+    if (vby->type == MNAI_JARR && vby->n > 0U && vby->n <= 4U) {
+        for (size_t k = 0U; k < vby->n; ++k) {
+            if (vby->items[k] == NULL || vby->items[k]->type != MNAI_JSTR || vby->items[k]->n == 0U) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool mnai_calc_validate_step(const mnai_jval_t *st, bool *out_is_terminal, char err_msg[256]) {
+    *out_is_terminal = false;
+    if (st == NULL || st->type != MNAI_JOBJ || st->n == 0U) {
+        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: each calc step must be a non-empty object"); }
+        return false;
+    }
+
+    const mnai_jval_t *vg1 = mnai_jobj_get(st, "group");
+    const mnai_jval_t *vg2 = mnai_jobj_get(st, "group_by");
+    if (vg1 != NULL && vg2 != NULL) {
+        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: calc step must contain exactly one verb"); }
+        return false;
+    }
+    if (vg1 != NULL || vg2 != NULL) {
+        const char *gkey = (vg1 != NULL) ? "group" : "group_by";
+        const mnai_jval_t *vgrp = (vg1 != NULL) ? vg1 : vg2;
+        const mnai_jval_t *agg_src = st;
+        size_t total_aggs = 0U;
+        if (vgrp->type == MNAI_JOBJ) {
+            if (!mnai_obj_keys_allowed(st, &gkey, 1U)) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unexpected sibling key on object group step"); }
+                return false;
+            }
+            const mnai_jval_t *vb1 = mnai_jobj_get(vgrp, "by");
+            const mnai_jval_t *vb2 = mnai_jobj_get(vgrp, "key");
+            const mnai_jval_t *vb3 = mnai_jobj_get(vgrp, "keys");
+            int bcnt = (vb1 != NULL) + (vb2 != NULL) + (vb3 != NULL);
+            if (bcnt != 1) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group object requires exactly one of by, key, or keys"); }
+                return false;
+            }
+            const mnai_jval_t *va1 = mnai_jobj_get(vgrp, "aggs");
+            const mnai_jval_t *va2 = mnai_jobj_get(vgrp, "aggregates");
+            if (va1 != NULL && va2 != NULL) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: specify at most one of aggs or aggregates"); }
+                return false;
+            }
+            for (size_t i = 0U; i < vgrp->n; ++i) {
+                const char *k = vgrp->keys[i];
+                if (strcmp(k, "by") == 0 || strcmp(k, "key") == 0 || strcmp(k, "keys") == 0 ||
+                    strcmp(k, "aggs") == 0 || strcmp(k, "aggregates") == 0) {
+                    continue;
+                }
+                if (!mnai_calc_is_group_agg_key(k)) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown key '%s' in group step", k); }
+                    return false;
+                }
+                ++total_aggs;
+            }
+            agg_src = vgrp;
+        } else if (vgrp->type == MNAI_JSTR || vgrp->type == MNAI_JARR) {
+            const mnai_jval_t *va1 = mnai_jobj_get(st, "aggs");
+            const mnai_jval_t *va2 = mnai_jobj_get(st, "aggregates");
+            if (va1 != NULL && va2 != NULL) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: specify at most one of aggs or aggregates"); }
+                return false;
+            }
+            for (size_t i = 0U; i < st->n; ++i) {
+                const char *k = st->keys[i];
+                if (strcmp(k, gkey) == 0 || strcmp(k, "aggs") == 0 || strcmp(k, "aggregates") == 0) {
+                    continue;
+                }
+                if (!mnai_calc_is_group_agg_key(k)) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown or multi-verb key '%s' in group step", k); }
+                    return false;
+                }
+                ++total_aggs;
+            }
+        } else {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group must be key string, array, or object"); }
+            return false;
+        }
+        const mnai_jval_t *vaggs = mnai_jobj_get(agg_src, "aggs");
+        if (vaggs == NULL) { vaggs = mnai_jobj_get(agg_src, "aggregates"); }
+        if (vaggs != NULL) {
+            if (vaggs->type != MNAI_JOBJ && vaggs->type != MNAI_JARR) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group aggs must be object or array"); }
+                return false;
+            }
+            total_aggs += vaggs->n;
+        }
+        if (total_aggs > MNAI_CALC_MAX_AGGS) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group exceeds max %u aggregates", (unsigned int)MNAI_CALC_MAX_AGGS); }
+            return false;
+        }
+        return true;
+    }
+
+    size_t verb_cnt = 0U;
+    const char *vkey = NULL;
+    const mnai_jval_t *vval = NULL;
+    for (size_t i = 0U; i < st->n; ++i) {
+        if (mnai_calc_is_verb_key(st->keys[i])) {
+            ++verb_cnt;
+            vkey = st->keys[i];
+            vval = st->items[i];
+        }
+    }
+    if (verb_cnt == 0U) {
+        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "UNKNOWN_STEP: valid steps: grep, extract, parse_json, split, where, map, set, derive, distinct, group, sort, top, limit, offset, count, sum, avg, min, max, median, pNN, percentile, stats"); }
+        return false;
+    }
+    if (verb_cnt > 1U) {
+        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: calc step must contain exactly one operation verb"); }
+        return false;
+    }
+
+    if (strcmp(vkey, "grep") == 0) {
+        if (vval->type == MNAI_JSTR) {
+            static const char *const gk[] = {"grep", "field", "ignore_case", "invert", "literal"};
+            if (!mnai_obj_keys_allowed(st, gk, sizeof(gk) / sizeof(gk[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on grep step"); }
+                return false;
+            }
+        } else if (vval->type == MNAI_JOBJ) {
+            static const char *const gok[] = {"pattern", "field", "ignore_case", "invert", "literal"};
+            if (!mnai_obj_keys_allowed(st, &vkey, 1U) || !mnai_obj_keys_allowed(vval, gok, sizeof(gok) / sizeof(gok[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on grep object step"); }
+                return false;
+            }
+        } else {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: grep must be pattern string or object"); }
+            return false;
+        }
+    } else if (strcmp(vkey, "extract") == 0) {
+        if (vval->type == MNAI_JSTR) {
+            static const char *const ek[] = {"extract", "field", "ignore_case", "keep_unmatched"};
+            if (!mnai_obj_keys_allowed(st, ek, sizeof(ek) / sizeof(ek[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on extract step"); }
+                return false;
+            }
+        } else if (vval->type == MNAI_JOBJ) {
+            static const char *const eok[] = {"pattern", "field", "ignore_case", "keep_unmatched"};
+            if (!mnai_obj_keys_allowed(st, &vkey, 1U) || !mnai_obj_keys_allowed(vval, eok, sizeof(eok) / sizeof(eok[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on extract object step"); }
+                return false;
+            }
+        } else {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: extract must be pattern string or object"); }
+            return false;
+        }
+    } else if (strcmp(vkey, "parse_json") == 0) {
+        const mnai_jval_t *opt_src = st;
+        if (vval->type == MNAI_JBOOL && vval->b) {
+            static const char *const pk[] = {"parse_json", "field", "prefix", "strict"};
+            if (!mnai_obj_keys_allowed(st, pk, sizeof(pk) / sizeof(pk[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on parse_json step"); }
+                return false;
+            }
+        } else if (vval->type == MNAI_JSTR && vval->n > 0U) {
+            static const char *const psk[] = {"parse_json", "prefix", "strict"};
+            if (!mnai_obj_keys_allowed(st, psk, sizeof(psk) / sizeof(psk[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on parse_json step"); }
+                return false;
+            }
+        } else if (vval->type == MNAI_JOBJ) {
+            static const char *const pok[] = {"field", "prefix", "strict"};
+            if (!mnai_obj_keys_allowed(st, &vkey, 1U) || !mnai_obj_keys_allowed(vval, pok, sizeof(pok) / sizeof(pok[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on parse_json object step"); }
+                return false;
+            }
+            opt_src = vval;
+        } else {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: parse_json must be true, field string, or object"); }
+            return false;
+        }
+        const mnai_jval_t *vf = mnai_jobj_get(opt_src, "field");
+        const mnai_jval_t *vp = mnai_jobj_get(opt_src, "prefix");
+        const mnai_jval_t *vs = mnai_jobj_get(opt_src, "strict");
+        if (vf != NULL && (vf->type != MNAI_JSTR || vf->n == 0U)) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: parse_json field must be non-empty string"); }
+            return false;
+        }
+        if (vp != NULL && (vp->type != MNAI_JSTR || vp->n >= 160U)) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: parse_json prefix must be string < 160 bytes"); }
+            return false;
+        }
+        if (vs != NULL && vs->type != MNAI_JBOOL) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: parse_json strict must be boolean"); }
+            return false;
+        }
+    } else if (strcmp(vkey, "split") == 0) {
+        const mnai_jval_t *opt_src = st;
+        if (vval->type == MNAI_JBOOL && vval->b) {
+            static const char *const sk[] = {"split", "field", "sep", "delim", "into", "max_splits"};
+            if (!mnai_obj_keys_allowed(st, sk, sizeof(sk) / sizeof(sk[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on split step"); }
+                return false;
+            }
+        } else if (vval->type == MNAI_JSTR && vval->n > 0U) {
+            bool has_sd = (mnai_jobj_get(st, "sep") != NULL || mnai_jobj_get(st, "delim") != NULL);
+            if (has_sd) {
+                static const char *const sfk[] = {"split", "sep", "delim", "into", "max_splits"};
+                if (!mnai_obj_keys_allowed(st, sfk, sizeof(sfk) / sizeof(sfk[0]))) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown or conflicting modifier key on split step"); }
+                    return false;
+                }
+            } else {
+                static const char *const ssk[] = {"split", "field", "into", "max_splits"};
+                if (!mnai_obj_keys_allowed(st, ssk, sizeof(ssk) / sizeof(ssk[0]))) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on split step"); }
+                    return false;
+                }
+                if (vval->n > 256U) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: split separator too long"); }
+                    return false;
+                }
+            }
+        } else if (vval->type == MNAI_JOBJ) {
+            static const char *const sok[] = {"field", "sep", "delim", "into", "max_splits"};
+            if (!mnai_obj_keys_allowed(st, &vkey, 1U) || !mnai_obj_keys_allowed(vval, sok, sizeof(sok) / sizeof(sok[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on split object step"); }
+                return false;
+            }
+            opt_src = vval;
+        } else {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: split must be true, non-empty string, or object"); }
+            return false;
+        }
+        const mnai_jval_t *vf = mnai_jobj_get(opt_src, "field");
+        const mnai_jval_t *vsep = mnai_jobj_get(opt_src, "sep");
+        const mnai_jval_t *vdel = mnai_jobj_get(opt_src, "delim");
+        const mnai_jval_t *vinto = mnai_jobj_get(opt_src, "into");
+        const mnai_jval_t *vms = mnai_jobj_get(opt_src, "max_splits");
+        if (vsep != NULL && vdel != NULL) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: specify at most one of sep or delim in split"); }
+            return false;
+        }
+        if (vf != NULL && (vf->type != MNAI_JSTR || vf->n == 0U)) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: split field must be non-empty string"); }
+            return false;
+        }
+        const mnai_jval_t *sd = (vsep != NULL) ? vsep : vdel;
+        if (sd != NULL && (sd->type != MNAI_JSTR || sd->n == 0U || sd->n > 256U)) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: split sep/delim must be non-empty string <= 256 bytes"); }
+            return false;
+        }
+        if (vinto != NULL) {
+            if (vinto->type != MNAI_JARR || vinto->n == 0U || vinto->n > 64U) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: split into must be array of 1..64 column names"); }
+                return false;
+            }
+            for (size_t k = 0U; k < vinto->n; ++k) {
+                if (vinto->items[k] == NULL || vinto->items[k]->type != MNAI_JSTR ||
+                    vinto->items[k]->n == 0U || vinto->items[k]->n >= 160U) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: split into names must be non-empty strings < 160 bytes"); }
+                    return false;
+                }
+            }
+        }
+        if (vms != NULL) {
+            uint64_t ms = 0ULL;
+            if (!mnai_jval_to_u64(vms, &ms) || ms < 1ULL) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: split max_splits must be integer >= 1"); }
+                return false;
+            }
+        }
+    } else if (strcmp(vkey, "set") == 0 || strcmp(vkey, "mutate") == 0 || strcmp(vkey, "derive") == 0) {
+        if (vval->type == MNAI_JOBJ) {
+            if (!mnai_obj_keys_allowed(st, &vkey, 1U)) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unexpected modifier key on %s object step", vkey); }
+                return false;
+            }
+            if (vval->n == 0U || vval->n > 32U) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: %s object must have 1..32 fields", vkey); }
+                return false;
+            }
+            for (size_t k = 0U; k < vval->n; ++k) {
+                size_t kl = strlen(vval->keys[k]);
+                if (kl == 0U || kl >= 160U || vval->items[k]->type != MNAI_JSTR) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: %s field names must be 1..159 bytes with string expressions", vkey); }
+                    return false;
+                }
+            }
+        } else if (vval->type == MNAI_JSTR && vval->n > 0U && vval->n < 160U) {
+            const char *dk[2];
+            dk[0] = vkey;
+            dk[1] = "expr";
+            const mnai_jval_t *ve = mnai_jobj_get(st, "expr");
+            if (!mnai_obj_keys_allowed(st, dk, 2U) || ve == NULL || ve->type != MNAI_JSTR) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: string %s step requires expr string and no other keys", vkey); }
+                return false;
+            }
+        } else {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: %s must be object or column name (< 160 bytes) with expr", vkey); }
+            return false;
+        }
+    } else if (strcmp(vkey, "map") == 0 || strcmp(vkey, "select") == 0 || strcmp(vkey, "project") == 0) {
+        if (!mnai_obj_keys_allowed(st, &vkey, 1U)) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unexpected modifier key on '%s' step", vkey); }
+            return false;
+        }
+        if (vval->type == MNAI_JARR) {
+            if (vval->n == 0U || vval->n > 32U) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: %s array must have 1..32 column names", vkey); }
+                return false;
+            }
+            for (size_t k = 0U; k < vval->n; ++k) {
+                if (vval->items[k] == NULL || vval->items[k]->type != MNAI_JSTR ||
+                    vval->items[k]->n == 0U || vval->items[k]->n >= 160U) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: %s column names must be 1..159 byte strings", vkey); }
+                    return false;
+                }
+            }
+        } else if (vval->type == MNAI_JOBJ) {
+            if (vval->n == 0U || vval->n > 32U) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: %s object must have 1..32 fields", vkey); }
+                return false;
+            }
+            for (size_t k = 0U; k < vval->n; ++k) {
+                size_t kl = strlen(vval->keys[k]);
+                if (kl == 0U || kl >= 160U || vval->items[k]->type != MNAI_JSTR) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: %s field names must be 1..159 bytes with string expressions", vkey); }
+                    return false;
+                }
+            }
+        } else if (vval->type != MNAI_JSTR) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: %s must be expression string, column array, or field object", vkey); }
+            return false;
+        }
+    } else if (strcmp(vkey, "sort") == 0 || strcmp(vkey, "order_by") == 0) {
+        if (!mnai_obj_keys_allowed(st, &vkey, 1U)) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown sibling modifier on sort step (use {\"sort\":{\"by\":\"...\",\"desc\":true}})"); }
+            return false;
+        }
+        if (vval->type == MNAI_JOBJ) {
+            static const char *const sok[] = {"by", "field", "desc"};
+            if (!mnai_obj_keys_allowed(vval, sok, sizeof(sok) / sizeof(sok[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown key in sort object"); }
+                return false;
+            }
+            if (mnai_jobj_get(vval, "by") != NULL && mnai_jobj_get(vval, "field") != NULL) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: sort object cannot specify both by and field"); }
+                return false;
+            }
+            const mnai_jval_t *vdsc = mnai_jobj_get(vval, "desc");
+            if (vdsc != NULL && vdsc->type != MNAI_JBOOL) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: sort desc must be boolean"); }
+                return false;
+            }
+        }
+    } else if (strcmp(vkey, "top") == 0) {
+        const mnai_jval_t *vn = NULL;
+        const mnai_jval_t *vby = NULL;
+        const mnai_jval_t *vasc = NULL;
+        if (vval->type == MNAI_JOBJ) {
+            static const char *const tok[] = {"n", "by", "asc"};
+            if (!mnai_obj_keys_allowed(st, &vkey, 1U) || !mnai_obj_keys_allowed(vval, tok, sizeof(tok) / sizeof(tok[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on top object step"); }
+                return false;
+            }
+            vn = mnai_jobj_get(vval, "n");
+            vby = mnai_jobj_get(vval, "by");
+            vasc = mnai_jobj_get(vval, "asc");
+        } else {
+            static const char *const tk[] = {"top", "by", "asc"};
+            if (!mnai_obj_keys_allowed(st, tk, sizeof(tk) / sizeof(tk[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown modifier key on top step"); }
+                return false;
+            }
+            vn = vval;
+            vby = mnai_jobj_get(st, "by");
+            vasc = mnai_jobj_get(st, "asc");
+        }
+        uint64_t tn = 0ULL;
+        if (vn == NULL || !mnai_jval_to_u64(vn, &tn) || tn < 1ULL) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: top n must be integer >= 1"); }
+            return false;
+        }
+        if (!mnai_calc_validate_by_exprs(vby)) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: top requires non-empty by expression"); }
+            return false;
+        }
+        if (vasc != NULL && vasc->type != MNAI_JBOOL) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: top asc must be boolean"); }
+            return false;
+        }
+    } else if (mnai_calc_is_terminal_key(vkey)) {
+        if (!mnai_obj_keys_allowed(st, &vkey, 1U)) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: terminal step '%s' does not accept extra keys", vkey); }
+            return false;
+        }
+        if (strcmp(vkey, "count") == 0) {
+            if (!((vval->type == MNAI_JBOOL && vval->b) || (vval->type == MNAI_JSTR && vval->n > 0U))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: count must be true or non-empty expression string"); }
+                return false;
+            }
+        } else if (strcmp(vkey, "percentile") == 0) {
+            static const char *const pck[] = {"expr", "field", "p"};
+            if (vval->type != MNAI_JOBJ || !mnai_obj_keys_allowed(vval, pck, sizeof(pck) / sizeof(pck[0]))) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: invalid percentile step object"); }
+                return false;
+            }
+            if (mnai_jobj_get(vval, "expr") != NULL && mnai_jobj_get(vval, "field") != NULL) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: percentile cannot specify both expr and field"); }
+                return false;
+            }
+        }
+        *out_is_terminal = true;
+    } else {
+        /* where, filter, map, select, project, distinct, unique, limit, offset, skip */
+        if (!mnai_obj_keys_allowed(st, &vkey, 1U)) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unexpected modifier key on '%s' step", vkey); }
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Main calc entry point:
+ * Returns: 0 on JSON written to jb, -32001 on security DENY, -32602 on schema/expression error, -1 on I/O/OOM.
+ */
+static int mnai_op_calc_jval(const mnai_jval_t *args, const char *const *ref_paths, size_t n_ref_paths,
+                             size_t max_out_bytes, mnai_buf_t *jb, char err_msg[256]) {
+    if (err_msg != NULL) { err_msg[0] = '\0'; }
+    if (args == NULL || args->type != MNAI_JOBJ || jb == NULL) {
+        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: calc args must be an object"); }
+        return -32602;
+    }
+    static const char *const ck[] = {
+        "lines", "rows", "path", "mode", "format", "delimiter", "has_header", "array_path",
+        "steps", "max_bytes", "paths_from", "reads_from"
+    };
+    if (!mnai_obj_keys_allowed(args, ck, sizeof(ck) / sizeof(ck[0]))) {
+        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "UNKNOWN_ARG: valid calc keys: lines, rows, path, mode, format, delimiter, has_header, array_path, steps, max_bytes"); }
+        return -32602;
+    }
+    const mnai_jval_t *vlines = mnai_jobj_get(args, "lines");
+    const mnai_jval_t *vrows = mnai_jobj_get(args, "rows");
+    const mnai_jval_t *vpath = mnai_jobj_get(args, "path");
+    const mnai_jval_t *vmode = mnai_jobj_get(args, "mode");
+    const mnai_jval_t *vfmt = mnai_jobj_get(args, "format");
+    const mnai_jval_t *vdelim = mnai_jobj_get(args, "delimiter");
+    const mnai_jval_t *vhdr = mnai_jobj_get(args, "has_header");
+    const mnai_jval_t *vap = mnai_jobj_get(args, "array_path");
+    const mnai_jval_t *vsteps = mnai_jobj_get(args, "steps");
+    const mnai_jval_t *vmb = mnai_jobj_get(args, "max_bytes");
+
+    int src_cnt = (vlines != NULL) + (vrows != NULL) + (vpath != NULL) + (ref_paths != NULL && n_ref_paths > 0U ? 1 : 0);
+    if (src_cnt != 1) {
+        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: calc requires exactly one of lines, rows, or path"); }
+        return -32602;
+    }
+    if (vsteps == NULL || vsteps->type != MNAI_JARR || vsteps->n == 0U || vsteps->n > MNAI_CALC_MAX_STEPS) {
+        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: calc steps must be array of 1..24 step objects"); }
+        return -32602;
+    }
+    uint64_t req_mb = 0ULL;
+    if (vmb != NULL) {
+        if (!mnai_jval_to_u64(vmb, &req_mb) || req_mb < (uint64_t)MNAI_MIN_MAX_BYTES) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_MAX_BYTES: max_bytes must be >= 256"); }
+            return -32602;
+        }
+    }
+    size_t eff_cap = (req_mb > 0ULL) ? ((req_mb > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)req_mb) : MNAI_DEFAULT_SOFT_CAP_BYTES;
+    if (max_out_bytes > 0U && max_out_bytes < eff_cap) { eff_cap = max_out_bytes; }
+
+    bool is_rows_mode = (vrows != NULL);
+    const char *in_paths[MNAI_MAX_REF_ITEMS];
+    size_t n_in_paths = 0U;
+    if (ref_paths != NULL && n_ref_paths > 0U) {
+        for (size_t k = 0U; k < n_ref_paths && k < MNAI_MAX_REF_ITEMS; ++k) { in_paths[n_in_paths++] = ref_paths[k]; }
+    } else if (vlines != NULL) {
+        if (vlines->type == MNAI_JSTR && vlines->n > 0U) {
+            in_paths[n_in_paths++] = vlines->s;
+        } else if (vlines->type == MNAI_JARR && vlines->n > 0U && vlines->n <= MNAI_MAX_BATCH_ITEMS) {
+            for (size_t k = 0U; k < vlines->n; ++k) {
+                if (vlines->items[k]->type != MNAI_JSTR || vlines->items[k]->n == 0U) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: invalid lines path"); }
+                    return -32602;
+                }
+                in_paths[n_in_paths++] = vlines->items[k]->s;
+            }
+        } else {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: lines must be path string or array of <=16 paths"); }
+            return -32602;
+        }
+    } else if (vrows != NULL) {
+        if (vrows->type != MNAI_JSTR || vrows->n == 0U) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: rows must be a non-empty path string"); }
+            return -32602;
+        }
+        in_paths[n_in_paths++] = vrows->s;
+    } else {
+        if (vpath->type != MNAI_JSTR || vpath->n == 0U) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: path must be a non-empty string"); }
+            return -32602;
+        }
+        in_paths[n_in_paths++] = vpath->s;
+    }
+    if (vlines == NULL && vrows == NULL && n_in_paths == 1U) {
+        size_t pl = strlen(in_paths[0]);
+        is_rows_mode = mnai_seg_ends_ci(in_paths[0], pl, ".csv") || mnai_seg_ends_ci(in_paths[0], pl, ".tsv") ||
+                       mnai_seg_ends_ci(in_paths[0], pl, ".json") || mnai_seg_ends_ci(in_paths[0], pl, ".jsonl") ||
+                       mnai_seg_ends_ci(in_paths[0], pl, ".ndjson");
+    }
+    if (vmode != NULL) {
+        if (vmode->type != MNAI_JSTR) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: mode must be lines or rows"); }
+            return -32602;
+        }
+        if (strcmp(vmode->s, "lines") == 0) { is_rows_mode = false; }
+        else if (strcmp(vmode->s, "rows") == 0) { is_rows_mode = true; }
+        else {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: mode must be lines or rows"); }
+            return -32602;
+        }
+    }
+    const char *fmt_s = NULL;
+    char delim_c = ','; bool has_delim = false; bool has_header = true;
+    const char *ap_s = NULL;
+    if (vfmt != NULL) { if (vfmt->type != MNAI_JSTR) { return -32602; } fmt_s = vfmt->s; }
+    if (vdelim != NULL) {
+        if (vdelim->type != MNAI_JSTR || vdelim->n != 1U) { return -32602; }
+        char d = vdelim->s[0];
+        if (d != ',' && d != ';' && d != '\t' && d != '|') { return -32602; }
+        delim_c = d; has_delim = true;
+    }
+    if (vhdr != NULL) { if (vhdr->type != MNAI_JBOOL) { return -32602; } has_header = vhdr->b; }
+    if (vap != NULL) { if (vap->type != MNAI_JSTR) { return -32602; } ap_s = vap->s; }
+    if (is_rows_mode && n_in_paths != 1U) {
+        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: rows mode supports a single file path"); }
+        return -32602;
+    }
+
+    /* Security gate on all paths before opening anything */
+    if (mnai_cwd_is_secret()) { return -32001; }
+    for (size_t k = 0U; k < n_in_paths; ++k) {
+        if (mnai_is_path_denied(in_paths[k]) || mnai_is_internal_rel(in_paths[k]) ||
+            mnai_path_has_secret_prefix(in_paths[k], strlen(in_paths[k])) || mnai_has_symlink(in_paths[k])) {
+            return -32001;
+        }
+    }
+
+    /* Strict pre-execution validation of every step object (single verb + allowlisted keys) */
+    bool saw_terminal_step = false;
+    for (size_t si = 0U; si < vsteps->n; ++si) {
+        if (saw_terminal_step) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: terminal aggregation step must be last"); }
+            return -32602;
+        }
+        bool is_term = false;
+        if (!mnai_calc_validate_step(vsteps->items[si], &is_term, err_msg)) {
+            return -32602;
+        }
+        if (is_term) { saw_terminal_step = true; }
+    }
+
+    mnai_ctab_t tab; memset(&tab, 0, sizeof(tab));
+    bool redacted = false, capped = false;
+    char load_err[256] = {0};
+    int lrc = 0;
+    if (is_rows_mode) {
+        lrc = mnai_calc_load_rows_file(in_paths[0], fmt_s, delim_c, has_delim, has_header, ap_s, &tab, &redacted, &capped, load_err);
+    } else {
+        for (size_t k = 0U; k < n_in_paths; ++k) {
+            lrc = mnai_calc_load_lines_file(in_paths[k], n_in_paths > 1U, &tab, &redacted, &capped, load_err);
+            if (lrc != 0) { break; }
+        }
+    }
+    if (lrc == -2) { mnai_ctab_free(&tab); return -32001; }
+    if (lrc == -1) { mnai_ctab_free(&tab); return -1; }
+    if (lrc == -3) {
+        mnai_ctab_free(&tab);
+        mnai_qabstain(jb, load_err[0] ? load_err : "calc input limit exceeded");
+        return 0;
+    }
+
+    uint64_t ops_left = MNAI_CALC_MAX_OPS;
+    uint64_t regex_steps_left = MNAI_CALC_MAX_REGEX_STEPS;
+    mnai_pike_ctx_t *vm = NULL;
+    bool has_scalar_result = false;
+    mnai_cval_t scalar_result; memset(&scalar_result, 0, sizeof(scalar_result));
+    bool has_stats_result = false;
+    mnai_buf_t stats_json; mnai_buf_init(&stats_json);
+    int ret = 0;
+
+    for (size_t si = 0U; si < vsteps->n; ++si) {
+        const mnai_jval_t *st = vsteps->items[si];
+        if (st == NULL || st->type != MNAI_JOBJ || st->n == 0U) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: each calc step must be a non-empty object"); }
+            ret = -32602; goto done;
+        }
+        if (has_scalar_result || has_stats_result) {
+            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: terminal aggregation step must be last"); }
+            ret = -32602; goto done;
+        }
+        const mnai_jval_t *vgrep = mnai_jobj_get(st, "grep");
+        const mnai_jval_t *vext = mnai_jobj_get(st, "extract");
+        const mnai_jval_t *vpjson = mnai_jobj_get(st, "parse_json");
+        const mnai_jval_t *vsplit = mnai_jobj_get(st, "split");
+        const mnai_jval_t *vwh = mnai_jobj_get(st, "where");
+        if (vwh == NULL) { vwh = mnai_jobj_get(st, "filter"); }
+        const mnai_jval_t *vmap = mnai_jobj_get(st, "map");
+        if (vmap == NULL) { vmap = mnai_jobj_get(st, "select"); }
+        if (vmap == NULL) { vmap = mnai_jobj_get(st, "project"); }
+        const mnai_jval_t *vset = mnai_jobj_get(st, "set");
+        if (vset == NULL) { vset = mnai_jobj_get(st, "mutate"); }
+        if (vset == NULL) { vset = mnai_jobj_get(st, "derive"); }
+        const mnai_jval_t *vdist = mnai_jobj_get(st, "distinct");
+        if (vdist == NULL) { vdist = mnai_jobj_get(st, "unique"); }
+        const mnai_jval_t *vgrp = mnai_jobj_get(st, "group");
+        if (vgrp == NULL) { vgrp = mnai_jobj_get(st, "group_by"); }
+        const mnai_jval_t *vsort = mnai_jobj_get(st, "sort");
+        if (vsort == NULL) { vsort = mnai_jobj_get(st, "order_by"); }
+        const mnai_jval_t *vtop = mnai_jobj_get(st, "top");
+        const mnai_jval_t *vlim = mnai_jobj_get(st, "limit");
+        const mnai_jval_t *voff = mnai_jobj_get(st, "offset");
+        if (voff == NULL) { voff = mnai_jobj_get(st, "skip"); }
+
+        if (vgrep != NULL) {
+            const char *pat = NULL; size_t plen = 0U;
+            const char *fld = "line";
+            bool ic = false, inv = false, lit = false;
+            if (vgrep->type == MNAI_JSTR) {
+                pat = vgrep->s; plen = vgrep->n;
+                const mnai_jval_t *vf = mnai_jobj_get(st, "field");
+                const mnai_jval_t *vic = mnai_jobj_get(st, "ignore_case");
+                const mnai_jval_t *vinv = mnai_jobj_get(st, "invert");
+                const mnai_jval_t *vlit = mnai_jobj_get(st, "literal");
+                if (vf != NULL) { if (vf->type != MNAI_JSTR) { ret = -32602; goto done; } fld = vf->s; }
+                if (vic != NULL) { if (vic->type != MNAI_JBOOL) { ret = -32602; goto done; } ic = vic->b; }
+                if (vinv != NULL) { if (vinv->type != MNAI_JBOOL) { ret = -32602; goto done; } inv = vinv->b; }
+                if (vlit != NULL) { if (vlit->type != MNAI_JBOOL) { ret = -32602; goto done; } lit = vlit->b; }
+            } else if (vgrep->type == MNAI_JOBJ) {
+                const mnai_jval_t *vp = mnai_jobj_get(vgrep, "pattern");
+                if (vp == NULL || vp->type != MNAI_JSTR) { ret = -32602; goto done; }
+                pat = vp->s; plen = vp->n;
+                const mnai_jval_t *vf = mnai_jobj_get(vgrep, "field");
+                const mnai_jval_t *vic = mnai_jobj_get(vgrep, "ignore_case");
+                const mnai_jval_t *vinv = mnai_jobj_get(vgrep, "invert");
+                const mnai_jval_t *vlit = mnai_jobj_get(vgrep, "literal");
+                if (vf != NULL) { if (vf->type != MNAI_JSTR) { ret = -32602; goto done; } fld = vf->s; }
+                if (vic != NULL) { if (vic->type != MNAI_JBOOL) { ret = -32602; goto done; } ic = vic->b; }
+                if (vinv != NULL) { if (vinv->type != MNAI_JBOOL) { ret = -32602; goto done; } inv = vinv->b; }
+                if (vlit != NULL) { if (vlit->type != MNAI_JBOOL) { ret = -32602; goto done; } lit = vlit->b; }
+            } else { ret = -32602; goto done; }
+            if (pat == NULL || plen == 0U || plen > 512U) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: invalid grep pattern"); }
+                ret = -32602; goto done;
+            }
+            mnai_nfa_t *nfa = NULL;
+            if (!lit) {
+                nfa = (mnai_nfa_t *)calloc(1U, sizeof(mnai_nfa_t));
+                if (nfa == NULL) { ret = -1; goto done; }
+                if (!mnai_nfa_compile_ex(pat, plen, ic, false, false, nfa)) {
+                    free(nfa);
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_REGEX: unsupported or invalid grep regex"); }
+                    ret = -32602; goto done;
+                }
+            }
+            size_t keep = 0U;
+            bool exh = false;
+            mnai_buf_t sb; mnai_buf_init(&sb);
+            for (size_t ri = 0U; ri < tab.n; ++ri) {
+                const mnai_cval_t *fv = mnai_crec_get(&tab.recs[ri], fld, tab.is_scalar);
+                if (fv == NULL && tab.recs[ri].n > 0U && strcmp(fld, "line") == 0) { fv = &tab.recs[ri].f[0].val; }
+                bool m = false;
+                if (fv != NULL && fv->kind != MNAI_CV_NULL) {
+                    const char *ts = NULL; size_t tl = 0U;
+                    if (fv->kind == MNAI_CV_STR) { ts = fv->s != NULL ? fv->s : ""; tl = fv->slen; }
+                    else { sb.n = 0U; mnai_cval_append_str(fv, &sb); ts = sb.d != NULL ? sb.d : ""; tl = sb.n; }
+                    size_t mp = 0U, ml = 0U;
+                    if (lit) { m = mnai_find_lit_ex(ts, tl, 0U, pat, plen, ic, false, &mp, &ml); }
+                    else { m = mnai_nfa_find_first(nfa, ts, tl, 0U, &mp, &ml, &regex_steps_left, &exh); }
+                }
+                if (exh) { break; }
+                if (inv) { m = !m; }
+                if (m) {
+                    if (keep != ri) {
+                        tab.recs[keep] = tab.recs[ri];
+                        memset(&tab.recs[ri], 0, sizeof(tab.recs[ri]));
+                    }
+                    ++keep;
+                } else {
+                    mnai_crec_free(&tab.recs[ri]);
+                }
+            }
+            mnai_buf_free(&sb);
+            free(nfa);
+            if (exh) {
+                mnai_qabstain(jb, "calc regex step budget exceeded");
+                goto done;
+            }
+            tab.n = keep;
+        } else if (vext != NULL) {
+            const char *pat = NULL; size_t plen = 0U;
+            const char *fld = "line";
+            bool ic = false, keep_unm = false;
+            if (vext->type == MNAI_JSTR) {
+                pat = vext->s; plen = vext->n;
+                const mnai_jval_t *vf = mnai_jobj_get(st, "field");
+                const mnai_jval_t *vic = mnai_jobj_get(st, "ignore_case");
+                const mnai_jval_t *vku = mnai_jobj_get(st, "keep_unmatched");
+                if (vf != NULL) { if (vf->type != MNAI_JSTR) { ret = -32602; goto done; } fld = vf->s; }
+                if (vic != NULL) { if (vic->type != MNAI_JBOOL) { ret = -32602; goto done; } ic = vic->b; }
+                if (vku != NULL) { if (vku->type != MNAI_JBOOL) { ret = -32602; goto done; } keep_unm = vku->b; }
+            } else if (vext->type == MNAI_JOBJ) {
+                const mnai_jval_t *vp = mnai_jobj_get(vext, "pattern");
+                if (vp == NULL || vp->type != MNAI_JSTR) { ret = -32602; goto done; }
+                pat = vp->s; plen = vp->n;
+                const mnai_jval_t *vf = mnai_jobj_get(vext, "field");
+                const mnai_jval_t *vic = mnai_jobj_get(vext, "ignore_case");
+                const mnai_jval_t *vku = mnai_jobj_get(vext, "keep_unmatched");
+                if (vf != NULL) { if (vf->type != MNAI_JSTR) { ret = -32602; goto done; } fld = vf->s; }
+                if (vic != NULL) { if (vic->type != MNAI_JBOOL) { ret = -32602; goto done; } ic = vic->b; }
+                if (vku != NULL) { if (vku->type != MNAI_JBOOL) { ret = -32602; goto done; } keep_unm = vku->b; }
+            } else { ret = -32602; goto done; }
+            mnai_nfa_t *nfa = (mnai_nfa_t *)calloc(1U, sizeof(mnai_nfa_t));
+            if (nfa == NULL) { ret = -1; goto done; }
+            if (!mnai_nfa_compile_ex(pat, plen, ic, false, true, nfa)) {
+                free(nfa);
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_REGEX: invalid or unsupported extract regex (max 8 captures)"); }
+                ret = -32602; goto done;
+            }
+            for (uint8_t ci = 1U; ci <= nfa->n_caps; ++ci) {
+                const char *cn = nfa->cap_names[ci - 1U];
+                if (cn[0] == '\0') { continue; }
+                bool is_pos = (cn[0] == 'g' && cn[1] >= '0' && cn[1] <= '9');
+                if (is_pos) {
+                    for (size_t k = 2U; cn[k] != '\0'; ++k) {
+                        if (cn[k] < '0' || cn[k] > '9') { is_pos = false; break; }
+                    }
+                }
+                if (strcmp(cn, "line") == 0 || strcmp(cn, "path") == 0 || strcmp(cn, "line_no") == 0 || is_pos) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: extract capture name '%s' collides with reserved or positional field", cn); }
+                    free(nfa);
+                    ret = -32602; goto done;
+                }
+                for (uint8_t cj = 1U; cj < ci; ++cj) {
+                    if (nfa->cap_names[cj - 1U][0] != '\0' && strcmp(nfa->cap_names[cj - 1U], cn) == 0) {
+                        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: duplicate extract capture group name '%s'", cn); }
+                        free(nfa);
+                        ret = -32602; goto done;
+                    }
+                }
+            }
+            if (vm == NULL) {
+                vm = (mnai_pike_ctx_t *)calloc(1U, sizeof(mnai_pike_ctx_t));
+                if (vm == NULL) { free(nfa); ret = -1; goto done; }
+            }
+            size_t keep = 0U;
+            bool exh = false, cap_hit = false, oom_hit = false;
+            mnai_buf_t sb; mnai_buf_init(&sb);
+            for (size_t ri = 0U; ri < tab.n; ++ri) {
+                const mnai_cval_t *fv = mnai_crec_get(&tab.recs[ri], fld, tab.is_scalar);
+                if (fv == NULL && tab.recs[ri].n > 0U && strcmp(fld, "line") == 0) { fv = &tab.recs[ri].f[0].val; }
+                bool m = false;
+                mnai_cap_span_t caps[MNAI_MAX_REGEX_CAPTURES + 1U];
+                const char *ts = ""; size_t tl = 0U;
+                if (fv != NULL && fv->kind != MNAI_CV_NULL) {
+                    if (fv->kind == MNAI_CV_STR) { ts = fv->s != NULL ? fv->s : ""; tl = fv->slen; }
+                    else { sb.n = 0U; mnai_cval_append_str(fv, &sb); ts = sb.d != NULL ? sb.d : ""; tl = sb.n; }
+                    m = mnai_nfa_find_captures(nfa, vm, ts, tl, 0U, caps, &regex_steps_left, &exh);
+                }
+                if (exh) { break; }
+                if (!m && !keep_unm) {
+                    mnai_crec_free(&tab.recs[ri]);
+                    continue;
+                }
+                /* Copy ts into scratch before mutating rec fields (in case fld itself is overwritten) */
+                char *ts_copy = mnai_strndup(ts, tl);
+                if (ts_copy == NULL) { oom_hit = true; break; }
+                if (nfa->n_caps == 0U) {
+                    mnai_cval_t mv; memset(&mv, 0, sizeof(mv));
+                    int src_rc = 0;
+                    if (m && caps[0].matched) {
+                        src_rc = mnai_cval_set_str_ex(&mv, ts_copy + caps[0].start, caps[0].end - caps[0].start);
+                    }
+                    if (src_rc == -3) { cap_hit = true; free(ts_copy); break; }
+                    if (src_rc != 0) { oom_hit = true; free(ts_copy); break; }
+                    int set_rc = mnai_crec_set_take_ex(&tab.recs[ri], "match", 5U, &mv);
+                    if (set_rc == -3) { cap_hit = true; free(ts_copy); break; }
+                    if (set_rc != 0) { oom_hit = true; free(ts_copy); break; }
+                } else {
+                    for (uint8_t ci = 1U; ci <= nfa->n_caps; ++ci) {
+                        char gname[32];
+                        if (nfa->cap_names[ci - 1U][0] != '\0') {
+                            (void)snprintf(gname, sizeof(gname), "%s", nfa->cap_names[ci - 1U]);
+                        } else {
+                            (void)snprintf(gname, sizeof(gname), "g%u", (unsigned int)ci);
+                        }
+                        mnai_cval_t cv; memset(&cv, 0, sizeof(cv));
+                        int src_rc = 0;
+                        if (m && caps[ci].matched) {
+                            src_rc = mnai_cval_set_str_ex(&cv, ts_copy + caps[ci].start, caps[ci].end - caps[ci].start);
+                        }
+                        if (src_rc == -3) { cap_hit = true; break; }
+                        if (src_rc != 0) { oom_hit = true; break; }
+                        int set_rc = mnai_crec_set_take_ex(&tab.recs[ri], gname, strlen(gname), &cv);
+                        if (set_rc == -3) { cap_hit = true; break; }
+                        if (set_rc != 0) { oom_hit = true; break; }
+                    }
+                    if (cap_hit || oom_hit) { free(ts_copy); break; }
+                }
+                free(ts_copy);
+                if (keep != ri) {
+                    tab.recs[keep] = tab.recs[ri];
+                    memset(&tab.recs[ri], 0, sizeof(tab.recs[ri]));
+                }
+                ++keep;
+            }
+            mnai_buf_free(&sb);
+            free(nfa);
+            if (exh) {
+                mnai_qabstain(jb, "calc regex step budget exceeded");
+                goto done;
+            }
+            if (cap_hit) {
+                mnai_qabstain(jb, "calc_cap_exceeded");
+                goto done;
+            }
+            if (oom_hit) {
+                ret = -1;
+                goto done;
+            }
+            tab.n = keep;
+            tab.is_scalar = false;
+        } else if (vpjson != NULL) {
+            const char *fld = "line";
+            const char *prefix = "";
+            bool strict = false;
+            const mnai_jval_t *opt_src = st;
+            if (vpjson->type == MNAI_JOBJ) {
+                opt_src = vpjson;
+            } else if (vpjson->type == MNAI_JSTR) {
+                fld = vpjson->s;
+            }
+            const mnai_jval_t *vf = mnai_jobj_get(opt_src, "field");
+            const mnai_jval_t *vp = mnai_jobj_get(opt_src, "prefix");
+            const mnai_jval_t *vs = mnai_jobj_get(opt_src, "strict");
+            if (vf != NULL && vpjson->type != MNAI_JSTR) { fld = vf->s; }
+            if (vp != NULL) { prefix = vp->s; }
+            if (vs != NULL) { strict = vs->b; }
+
+            mnai_sec_info_t sinfo; memset(&sinfo, 0, sizeof(sinfo));
+            size_t keep = 0U;
+            bool bhit = false, cap_hit = false, oom_hit = false, strict_err = false, in_p = false;
+            for (size_t ri = 0U; ri < tab.n; ++ri) {
+                if (ops_left == 0ULL) { bhit = true; break; }
+                --ops_left;
+                const mnai_cval_t *fv = mnai_crec_get(&tab.recs[ri], fld, tab.is_scalar);
+                if (fv == NULL && tab.recs[ri].n > 0U && strcmp(fld, "line") == 0) { fv = &tab.recs[ri].f[0].val; }
+                if (fv == NULL || fv->kind != MNAI_CV_STR || fv->s == NULL) {
+                    if (strict) { strict_err = true; break; }
+                    mnai_crec_free(&tab.recs[ri]);
+                    continue;
+                }
+                const char *ts = fv->s;
+                size_t a = 0U, b = fv->slen;
+                while (a < b && (ts[a] == ' ' || ts[a] == '\t' || ts[a] == '\r' || ts[a] == '\n')) { ++a; }
+                while (b > a && (ts[b - 1U] == ' ' || ts[b - 1U] == '\t' || ts[b - 1U] == '\r' || ts[b - 1U] == '\n')) { --b; }
+                if (a == b || ts[a] != '{') {
+                    if (strict) { strict_err = true; break; }
+                    mnai_crec_free(&tab.recs[ri]);
+                    continue;
+                }
+                mnai_jval_t *jv = mnai_json_parse_ex(ts + a, b - a, false, true, 32U);
+                if (jv == NULL || jv->type != MNAI_JOBJ) {
+                    mnai_jval_free(jv);
+                    if (strict) { strict_err = true; break; }
+                    mnai_crec_free(&tab.recs[ri]);
+                    continue;
+                }
+                if (!mnai_calc_sanitize_jval(jv, &in_p, &redacted, &sinfo)) {
+                    mnai_jval_free(jv);
+                    oom_hit = true;
+                    break;
+                }
+                int frc = mnai_calc_flatten_jval(jv, prefix, &tab.recs[ri], &redacted, &sinfo, 0U);
+                mnai_jval_free(jv);
+                if (frc == -3) { cap_hit = true; break; }
+                if (frc != 0) { oom_hit = true; break; }
+                if (keep != ri) {
+                    tab.recs[keep] = tab.recs[ri];
+                    memset(&tab.recs[ri], 0, sizeof(tab.recs[ri]));
+                }
+                ++keep;
+            }
+            if (bhit) { mnai_qabstain(jb, "calc operation budget exceeded"); goto done; }
+            if (strict_err) { mnai_qabstain(jb, "parse_json: invalid JSON or non-object value"); goto done; }
+            if (cap_hit) { mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+            if (oom_hit) { ret = -1; goto done; }
+            tab.n = keep;
+            tab.is_scalar = false;
+        } else if (vsplit != NULL) {
+            const char *fld = "line";
+            const char *sep = NULL;
+            size_t sep_len = 0U;
+            const mnai_jval_t *vinto = NULL;
+            uint64_t max_splits = 0ULL;
+            bool has_max_splits = false;
+            const mnai_jval_t *opt_src = (vsplit->type == MNAI_JOBJ) ? vsplit : st;
+            if (vsplit->type == MNAI_JSTR) {
+                if (mnai_jobj_get(st, "sep") != NULL || mnai_jobj_get(st, "delim") != NULL) {
+                    fld = vsplit->s;
+                } else {
+                    sep = vsplit->s;
+                    sep_len = vsplit->n;
+                }
+            }
+            const mnai_jval_t *vf = mnai_jobj_get(opt_src, "field");
+            const mnai_jval_t *vsep = mnai_jobj_get(opt_src, "sep");
+            const mnai_jval_t *vdel = mnai_jobj_get(opt_src, "delim");
+            vinto = mnai_jobj_get(opt_src, "into");
+            const mnai_jval_t *vms = mnai_jobj_get(opt_src, "max_splits");
+            if (vf != NULL) { fld = vf->s; }
+            if (vsep != NULL) { sep = vsep->s; sep_len = vsep->n; }
+            else if (vdel != NULL) { sep = vdel->s; sep_len = vdel->n; }
+            if (vms != NULL) {
+                (void)mnai_jval_to_u64(vms, &max_splits);
+                has_max_splits = true;
+            }
+            bool has_eff_max = has_max_splits;
+            uint64_t eff_max = max_splits;
+            if (vinto != NULL) {
+                uint64_t into_lim = (uint64_t)(vinto->n - 1U);
+                if (!has_eff_max || into_lim < eff_max) {
+                    eff_max = into_lim;
+                    has_eff_max = true;
+                }
+            }
+
+            mnai_buf_t sb; mnai_buf_init(&sb);
+            bool bhit = false, cap_hit = false, oom_hit = false;
+            for (size_t ri = 0U; ri < tab.n; ++ri) {
+                if (ops_left == 0ULL) { bhit = true; break; }
+                --ops_left;
+                const mnai_cval_t *fv = mnai_crec_get(&tab.recs[ri], fld, tab.is_scalar);
+                if (fv == NULL && tab.recs[ri].n > 0U && strcmp(fld, "line") == 0) { fv = &tab.recs[ri].f[0].val; }
+                char *ts_copy = NULL;
+                size_t tl = 0U;
+                bool has_val = (fv != NULL && fv->kind != MNAI_CV_NULL);
+                if (has_val) {
+                    const char *ts = "";
+                    if (fv->kind == MNAI_CV_STR) { ts = (fv->s != NULL) ? fv->s : ""; tl = fv->slen; }
+                    else {
+                        sb.n = 0U;
+                        mnai_cval_append_str(fv, &sb);
+                        if (sb.bad) { oom_hit = true; break; }
+                        ts = (sb.d != NULL) ? sb.d : "";
+                        tl = sb.n;
+                    }
+                    ts_copy = mnai_strndup(ts, tl);
+                    if (ts_copy == NULL) { oom_hit = true; break; }
+                }
+
+                size_t p_off[64];
+                size_t p_len[64];
+                size_t n_parts = 0U;
+                if (has_val) {
+                    if (sep == NULL) {
+                        size_t pos = 0U;
+                        uint64_t splits_done = 0ULL;
+                        while (pos < tl && (ts_copy[pos] == ' ' || ts_copy[pos] == '\t' || ts_copy[pos] == '\r' || ts_copy[pos] == '\n')) { ++pos; }
+                        while (pos < tl) {
+                            if (n_parts >= 64U) { cap_hit = true; break; }
+                            if (has_eff_max && splits_done >= eff_max) {
+                                p_off[n_parts] = pos;
+                                p_len[n_parts] = tl - pos;
+                                ++n_parts;
+                                break;
+                            }
+                            size_t start = pos;
+                            while (pos < tl && ts_copy[pos] != ' ' && ts_copy[pos] != '\t' && ts_copy[pos] != '\r' && ts_copy[pos] != '\n') { ++pos; }
+                            p_off[n_parts] = start;
+                            p_len[n_parts] = pos - start;
+                            ++n_parts;
+                            while (pos < tl && (ts_copy[pos] == ' ' || ts_copy[pos] == '\t' || ts_copy[pos] == '\r' || ts_copy[pos] == '\n')) { ++pos; }
+                            if (pos < tl) { ++splits_done; }
+                        }
+                    } else {
+                        size_t pos = 0U;
+                        uint64_t splits_done = 0ULL;
+                        for (;;) {
+                            if (n_parts >= 64U) { cap_hit = true; break; }
+                            if (has_eff_max && splits_done >= eff_max) {
+                                p_off[n_parts] = pos;
+                                p_len[n_parts] = tl - pos;
+                                ++n_parts;
+                                break;
+                            }
+                            const char *hit = (pos <= tl) ? mnai_memmem(ts_copy + pos, tl - pos, sep, sep_len) : NULL;
+                            if (hit == NULL) {
+                                p_off[n_parts] = pos;
+                                p_len[n_parts] = tl - pos;
+                                ++n_parts;
+                                break;
+                            }
+                            p_off[n_parts] = pos;
+                            p_len[n_parts] = (size_t)(hit - (ts_copy + pos));
+                            ++n_parts;
+                            pos = (size_t)(hit - ts_copy) + sep_len;
+                            ++splits_done;
+                        }
+                    }
+                }
+                if (cap_hit) { free(ts_copy); break; }
+
+                if (vinto != NULL) {
+                    for (size_t ci = 0U; ci < vinto->n; ++ci) {
+                        const char *cn = vinto->items[ci]->s;
+                        size_t cl = vinto->items[ci]->n;
+                        mnai_cval_t cv; memset(&cv, 0, sizeof(cv));
+                        if (ci < n_parts) {
+                            int src_rc = mnai_cval_set_str_ex(&cv, ts_copy + p_off[ci], p_len[ci]);
+                            if (src_rc == -3) { cap_hit = true; break; }
+                            if (src_rc != 0) { oom_hit = true; break; }
+                        } else {
+                            cv.kind = MNAI_CV_NULL;
+                        }
+                        int set_rc = mnai_crec_set_take_ex(&tab.recs[ri], cn, cl, &cv);
+                        if (set_rc == -3) { cap_hit = true; break; }
+                        if (set_rc != 0) { oom_hit = true; break; }
+                    }
+                } else {
+                    for (size_t pi = 0U; pi < n_parts; ++pi) {
+                        char cn[16];
+                        int nw = snprintf(cn, sizeof(cn), "f%zu", pi + 1U);
+                        size_t cl = (nw > 0) ? (size_t)nw : 0U;
+                        mnai_cval_t cv; memset(&cv, 0, sizeof(cv));
+                        int src_rc = mnai_cval_set_str_ex(&cv, ts_copy + p_off[pi], p_len[pi]);
+                        if (src_rc == -3) { cap_hit = true; break; }
+                        if (src_rc != 0) { oom_hit = true; break; }
+                        int set_rc = mnai_crec_set_take_ex(&tab.recs[ri], cn, cl, &cv);
+                        if (set_rc == -3) { cap_hit = true; break; }
+                        if (set_rc != 0) { oom_hit = true; break; }
+                    }
+                }
+                free(ts_copy);
+                if (cap_hit || oom_hit) { break; }
+            }
+            mnai_buf_free(&sb);
+            if (bhit) { mnai_qabstain(jb, "calc operation budget exceeded"); goto done; }
+            if (cap_hit) { mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+            if (oom_hit) { ret = -1; goto done; }
+            tab.is_scalar = false;
+        } else if (vwh != NULL) {
+            if (vwh->type != MNAI_JSTR) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: where must be an expression string"); }
+                ret = -32602; goto done;
+            }
+            mnai_cexpr_t *ex = mnai_cexpr_compile(vwh->s, vwh->n);
+            if (ex == NULL) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid or disallowed where expression"); }
+                ret = -32602; goto done;
+            }
+            size_t keep = 0U;
+            bool bhit = false, cap_hit = false, eval_err = false;
+            for (size_t ri = 0U; ri < tab.n; ++ri) {
+                mnai_cval_t rv;
+                if (!mnai_ce_eval_node(ex, ex->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &rv)) {
+                    mnai_cval_free(&rv);
+                    if (!bhit && !cap_hit) { eval_err = true; }
+                    break;
+                }
+                bool ok = mnai_cval_truthy(&rv);
+                mnai_cval_free(&rv);
+                if (ok) {
+                    if (keep != ri) {
+                        tab.recs[keep] = tab.recs[ri];
+                        memset(&tab.recs[ri], 0, sizeof(tab.recs[ri]));
+                    }
+                    ++keep;
+                } else {
+                    mnai_crec_free(&tab.recs[ri]);
+                }
+            }
+            mnai_cexpr_free(ex);
+            if (bhit) {
+                mnai_qabstain(jb, "calc operation budget exceeded");
+                goto done;
+            }
+            if (cap_hit) {
+                mnai_qabstain(jb, "calc_cap_exceeded");
+                goto done;
+            }
+            if (eval_err) {
+                ret = -1;
+                goto done;
+            }
+            tab.n = keep;
+        } else if (vmap != NULL) {
+            if (vmap->type == MNAI_JSTR) {
+                mnai_cexpr_t *ex = mnai_cexpr_compile(vmap->s, vmap->n);
+                if (ex == NULL) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid or disallowed map expression"); }
+                    ret = -32602; goto done;
+                }
+                mnai_ctab_t ntab; memset(&ntab, 0, sizeof(ntab)); ntab.is_scalar = true;
+                bool bhit = false, cap_hit = false, eval_err = false, mcap = false;
+                for (size_t ri = 0U; ri < tab.n; ++ri) {
+                    mnai_cval_t rv;
+                    if (!mnai_ce_eval_node(ex, ex->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &rv)) {
+                        mnai_cval_free(&rv);
+                        if (!bhit && !cap_hit) { eval_err = true; }
+                        break;
+                    }
+                    mnai_crec_t nr; memset(&nr, 0, sizeof(nr));
+                    int set_rc = mnai_crec_set_take_ex(&nr, "_", 1U, &rv);
+                    if (set_rc == -3) { mnai_crec_free(&nr); cap_hit = true; break; }
+                    if (set_rc != 0 || !mnai_ctab_push_take(&ntab, &nr, &mcap)) {
+                        mnai_crec_free(&nr);
+                        if (mcap) { cap_hit = true; } else { eval_err = true; }
+                        break;
+                    }
+                }
+                mnai_cexpr_free(ex);
+                if (bhit) { mnai_ctab_free(&ntab); mnai_qabstain(jb, "calc operation budget exceeded"); goto done; }
+                if (cap_hit) { mnai_ctab_free(&ntab); mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+                if (eval_err) { mnai_ctab_free(&ntab); ret = -1; goto done; }
+                mnai_ctab_free(&tab); tab = ntab;
+            } else if (vmap->type == MNAI_JARR && vmap->n > 0U && vmap->n <= 32U) {
+                mnai_ctab_t ntab; memset(&ntab, 0, sizeof(ntab));
+                bool mcap = false, cap_hit = false, oom_hit = false;
+                for (size_t k = 0U; k < vmap->n; ++k) {
+                    if (vmap->items[k]->type != MNAI_JSTR || vmap->items[k]->n == 0U || vmap->items[k]->n >= 160U) {
+                        mnai_ctab_free(&ntab);
+                        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: map column names must be 1..159 byte strings"); }
+                        ret = -32602; goto done;
+                    }
+                }
+                for (size_t ri = 0U; ri < tab.n && !cap_hit && !oom_hit; ++ri) {
+                    mnai_crec_t nr; memset(&nr, 0, sizeof(nr));
+                    for (size_t k = 0U; k < vmap->n; ++k) {
+                        const char *fn = vmap->items[k]->s;
+                        const mnai_cval_t *fv = mnai_crec_get(&tab.recs[ri], fn, tab.is_scalar);
+                        mnai_cval_t cv; memset(&cv, 0, sizeof(cv));
+                        if (fv != NULL && !mnai_cval_clone(&cv, fv)) { oom_hit = true; break; }
+                        int set_rc = mnai_crec_set_take_ex(&nr, fn, vmap->items[k]->n, &cv);
+                        if (set_rc == -3) { cap_hit = true; break; }
+                        if (set_rc != 0) { oom_hit = true; break; }
+                    }
+                    if (cap_hit || oom_hit) { mnai_crec_free(&nr); break; }
+                    if (!mnai_ctab_push_take(&ntab, &nr, &mcap)) {
+                        mnai_crec_free(&nr);
+                        if (mcap) { cap_hit = true; } else { oom_hit = true; }
+                        break;
+                    }
+                }
+                if (cap_hit) { mnai_ctab_free(&ntab); mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+                if (oom_hit) { mnai_ctab_free(&ntab); ret = -1; goto done; }
+                mnai_ctab_free(&tab); tab = ntab;
+            } else if (vmap->type == MNAI_JOBJ && vmap->n > 0U && vmap->n <= 32U) {
+                mnai_cexpr_t *exs[32] = {NULL};
+                for (size_t k = 0U; k < vmap->n; ++k) {
+                    size_t kl = strlen(vmap->keys[k]);
+                    if (kl == 0U || kl >= 160U || vmap->items[k]->type != MNAI_JSTR) {
+                        for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(exs[j]); }
+                        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: map field names must be 1..159 bytes with string expressions"); }
+                        ret = -32602; goto done;
+                    }
+                    exs[k] = mnai_cexpr_compile(vmap->items[k]->s, vmap->items[k]->n);
+                    if (exs[k] == NULL) {
+                        for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(exs[j]); }
+                        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid map field expression"); }
+                        ret = -32602; goto done;
+                    }
+                }
+                mnai_ctab_t ntab; memset(&ntab, 0, sizeof(ntab));
+                bool bhit = false, cap_hit = false, eval_err = false, mcap = false;
+                for (size_t ri = 0U; ri < tab.n && !bhit && !cap_hit && !eval_err; ++ri) {
+                    mnai_crec_t nr; memset(&nr, 0, sizeof(nr));
+                    for (size_t k = 0U; k < vmap->n; ++k) {
+                        mnai_cval_t rv;
+                        if (!mnai_ce_eval_node(exs[k], exs[k]->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &rv)) {
+                            mnai_cval_free(&rv);
+                            if (!bhit && !cap_hit) { eval_err = true; }
+                            break;
+                        }
+                        int set_rc = mnai_crec_set_take_ex(&nr, vmap->keys[k], strlen(vmap->keys[k]), &rv);
+                        if (set_rc == -3) { cap_hit = true; break; }
+                        if (set_rc != 0) { eval_err = true; break; }
+                    }
+                    if (bhit || cap_hit || eval_err) { mnai_crec_free(&nr); break; }
+                    if (!mnai_ctab_push_take(&ntab, &nr, &mcap)) {
+                        mnai_crec_free(&nr);
+                        if (mcap) { cap_hit = true; } else { eval_err = true; }
+                        break;
+                    }
+                }
+                for (size_t k = 0U; k < vmap->n; ++k) { mnai_cexpr_free(exs[k]); }
+                if (bhit) { mnai_ctab_free(&ntab); mnai_qabstain(jb, "calc operation budget exceeded"); goto done; }
+                if (cap_hit) { mnai_ctab_free(&ntab); mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+                if (eval_err) { mnai_ctab_free(&ntab); ret = -1; goto done; }
+                mnai_ctab_free(&tab); tab = ntab;
+            } else { ret = -32602; goto done; }
+        } else if (vset != NULL) {
+            const char *col_names[32];
+            size_t col_lens[32];
+            mnai_cexpr_t *exs[32] = {NULL};
+            size_t n_cols = 0U;
+            if (vset->type == MNAI_JOBJ) {
+                if (vset->n == 0U || vset->n > 32U) { ret = -32602; goto done; }
+                for (size_t k = 0U; k < vset->n; ++k) {
+                    size_t kl = strlen(vset->keys[k]);
+                    if (kl == 0U || kl >= 160U || vset->items[k]->type != MNAI_JSTR) {
+                        for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(exs[j]); }
+                        ret = -32602; goto done;
+                    }
+                    exs[k] = mnai_cexpr_compile(vset->items[k]->s, vset->items[k]->n);
+                    if (exs[k] == NULL) {
+                        for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(exs[j]); }
+                        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid set/derive expression"); }
+                        ret = -32602; goto done;
+                    }
+                    col_names[k] = vset->keys[k];
+                    col_lens[k] = kl;
+                }
+                n_cols = vset->n;
+            } else if (vset->type == MNAI_JSTR && vset->n > 0U && vset->n < 160U) {
+                const mnai_jval_t *vexpr = mnai_jobj_get(st, "expr");
+                if (vexpr == NULL || vexpr->type != MNAI_JSTR) { ret = -32602; goto done; }
+                exs[0] = mnai_cexpr_compile(vexpr->s, vexpr->n);
+                if (exs[0] == NULL) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid set/derive expression"); }
+                    ret = -32602; goto done;
+                }
+                col_names[0] = vset->s;
+                col_lens[0] = vset->n;
+                n_cols = 1U;
+            } else {
+                ret = -32602; goto done;
+            }
+            bool bhit = false, cap_hit = false, oom_hit = false;
+            for (size_t ri = 0U; ri < tab.n && !bhit && !cap_hit && !oom_hit; ++ri) {
+                for (size_t k = 0U; k < n_cols; ++k) {
+                    mnai_cval_t rv;
+                    if (!mnai_ce_eval_node(exs[k], exs[k]->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &rv)) {
+                        mnai_cval_free(&rv);
+                        if (!bhit && !cap_hit) { oom_hit = true; }
+                        break;
+                    }
+                    int set_rc = mnai_crec_set_take_ex(&tab.recs[ri], col_names[k], col_lens[k], &rv);
+                    if (set_rc == -3) { cap_hit = true; break; }
+                    if (set_rc != 0) { oom_hit = true; break; }
+                }
+            }
+            for (size_t k = 0U; k < n_cols; ++k) { mnai_cexpr_free(exs[k]); }
+            if (bhit) { mnai_qabstain(jb, "calc operation budget exceeded"); goto done; }
+            if (cap_hit) { mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+            if (oom_hit) { ret = -1; goto done; }
+            tab.is_scalar = false;
+        } else if (vdist != NULL) {
+            mnai_hist_t seen; memset(&seen, 0, sizeof(seen));
+            mnai_ctab_t ntab; memset(&ntab, 0, sizeof(ntab));
+            mnai_buf_t kb; mnai_buf_init(&kb);
+            bool bhit = false, cap_hit = false, eval_err = false, mcap = false;
+            if (vdist->type == MNAI_JBOOL && vdist->b) {
+                ntab.is_scalar = tab.is_scalar;
+                for (size_t ri = 0U; ri < tab.n; ++ri) {
+                    kb.n = 0U;
+                    mnai_buf_u64(&kb, (uint64_t)tab.recs[ri].n);
+                    mnai_buf_putc(&kb, ':');
+                    for (size_t fi = 0U; fi < tab.recs[ri].n; ++fi) {
+                        size_t nl = strlen(tab.recs[ri].f[fi].name);
+                        mnai_buf_u64(&kb, (uint64_t)nl);
+                        mnai_buf_putc(&kb, ':');
+                        mnai_buf_put(&kb, tab.recs[ri].f[fi].name, nl);
+                        mnai_buf_putc(&kb, '=');
+                        mnai_cval_append_canon_key(&tab.recs[ri].f[fi].val, &kb);
+                        mnai_buf_putc(&kb, '\x1f');
+                    }
+                    size_t prev = seen.n;
+                    if (kb.bad || !mnai_hist_inc(&seen, kb.d != NULL ? kb.d : "", kb.n)) {
+                        mnai_buf_free(&kb); mnai_hist_free(&seen); mnai_ctab_free(&ntab); ret = -1; goto done;
+                    }
+                    if (seen.n > prev) {
+                        mnai_crec_t nr;
+                        if (!mnai_crec_clone(&nr, &tab.recs[ri]) || !mnai_ctab_push_take(&ntab, &nr, &mcap)) {
+                            mnai_buf_free(&kb); mnai_hist_free(&seen); mnai_ctab_free(&ntab);
+                            if (mcap) { mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+                            ret = -1; goto done;
+                        }
+                    }
+                }
+            } else if (vdist->type == MNAI_JSTR) {
+                mnai_cexpr_t *ex = mnai_cexpr_compile(vdist->s, vdist->n);
+                if (ex == NULL) {
+                    mnai_buf_free(&kb);
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid distinct expression"); }
+                    ret = -32602; goto done;
+                }
+                ntab.is_scalar = true;
+                for (size_t ri = 0U; ri < tab.n; ++ri) {
+                    mnai_cval_t rv;
+                    if (!mnai_ce_eval_node(ex, ex->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &rv)) {
+                        mnai_cval_free(&rv);
+                        if (!bhit && !cap_hit) { eval_err = true; }
+                        break;
+                    }
+                    if (rv.kind == MNAI_CV_NULL) { mnai_cval_free(&rv); continue; }
+                    kb.n = 0U;
+                    mnai_cval_append_canon_key(&rv, &kb);
+                    size_t prev = seen.n;
+                    if (kb.bad || !mnai_hist_inc(&seen, kb.d != NULL ? kb.d : "", kb.n)) {
+                        mnai_cval_free(&rv); eval_err = true; break;
+                    }
+                    if (seen.n > prev) {
+                        mnai_crec_t nr; memset(&nr, 0, sizeof(nr));
+                        int set_rc = mnai_crec_set_take_ex(&nr, "_", 1U, &rv);
+                        if (set_rc == -3) { mnai_crec_free(&nr); cap_hit = true; break; }
+                        if (set_rc != 0 || !mnai_ctab_push_take(&ntab, &nr, &mcap)) {
+                            mnai_crec_free(&nr);
+                            if (mcap) { cap_hit = true; } else { eval_err = true; }
+                            break;
+                        }
+                    } else {
+                        mnai_cval_free(&rv);
+                    }
+                }
+                mnai_cexpr_free(ex);
+            } else if (vdist->type == MNAI_JARR && vdist->n > 0U && vdist->n <= 8U) {
+                mnai_cexpr_t *exs[8] = {NULL};
+                char knames[8][160];
+                for (size_t k = 0U; k < vdist->n; ++k) {
+                    if (vdist->items[k]->type != MNAI_JSTR) {
+                        for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(exs[j]); }
+                        mnai_buf_free(&kb); ret = -32602; goto done;
+                    }
+                    exs[k] = mnai_cexpr_compile(vdist->items[k]->s, vdist->items[k]->n);
+                    if (exs[k] == NULL) {
+                        for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(exs[j]); }
+                        mnai_buf_free(&kb);
+                        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid distinct key expression"); }
+                        ret = -32602; goto done;
+                    }
+                    if (mnai_calc_is_simple_ident(vdist->items[k]->s, vdist->items[k]->n)) {
+                        (void)snprintf(knames[k], sizeof(knames[k]), "%s", vdist->items[k]->s);
+                    } else {
+                        (void)snprintf(knames[k], sizeof(knames[k]), "k%zu", k);
+                    }
+                }
+                for (size_t ri = 0U; ri < tab.n && !bhit && !cap_hit && !eval_err; ++ri) {
+                    mnai_cval_t vals[8]; memset(vals, 0, sizeof(vals));
+                    kb.n = 0U;
+                    for (size_t k = 0U; k < vdist->n; ++k) {
+                        if (!mnai_ce_eval_node(exs[k], exs[k]->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &vals[k])) {
+                            for (size_t j = 0U; j <= k; ++j) { mnai_cval_free(&vals[j]); }
+                            if (!bhit && !cap_hit) { eval_err = true; }
+                            break;
+                        }
+                        if (k > 0U) { mnai_buf_putc(&kb, '\x1f'); }
+                        mnai_cval_append_canon_key(&vals[k], &kb);
+                    }
+                    if (bhit || cap_hit || eval_err) { break; }
+                    size_t prev = seen.n;
+                    if (kb.bad || !mnai_hist_inc(&seen, kb.d != NULL ? kb.d : "", kb.n)) {
+                        for (size_t k = 0U; k < vdist->n; ++k) { mnai_cval_free(&vals[k]); }
+                        eval_err = true; break;
+                    }
+                    if (seen.n > prev) {
+                        mnai_crec_t nr; memset(&nr, 0, sizeof(nr));
+                        for (size_t k = 0U; k < vdist->n; ++k) {
+                            int set_rc = mnai_crec_set_take_ex(&nr, knames[k], strlen(knames[k]), &vals[k]);
+                            if (set_rc != 0) {
+                                for (size_t j = k + 1U; j < vdist->n; ++j) { mnai_cval_free(&vals[j]); }
+                                if (set_rc == -3) { cap_hit = true; } else { eval_err = true; }
+                                break;
+                            }
+                        }
+                        if (cap_hit || eval_err) { mnai_crec_free(&nr); break; }
+                        if (!mnai_ctab_push_take(&ntab, &nr, &mcap)) {
+                            mnai_crec_free(&nr);
+                            if (mcap) { cap_hit = true; } else { eval_err = true; }
+                            break;
+                        }
+                    } else {
+                        for (size_t k = 0U; k < vdist->n; ++k) { mnai_cval_free(&vals[k]); }
+                    }
+                }
+                for (size_t k = 0U; k < vdist->n; ++k) { mnai_cexpr_free(exs[k]); }
+            } else {
+                mnai_buf_free(&kb); ret = -32602; goto done;
+            }
+            mnai_buf_free(&kb);
+            mnai_hist_free(&seen);
+            if (bhit) { mnai_ctab_free(&ntab); mnai_qabstain(jb, "calc operation budget exceeded"); goto done; }
+            if (cap_hit) { mnai_ctab_free(&ntab); mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+            if (eval_err) { mnai_ctab_free(&ntab); ret = -1; goto done; }
+            mnai_ctab_free(&tab); tab = ntab;
+        } else if (vgrp != NULL) {
+            /* Parse group keys + aggregations (supports flat shorthand or {by, aggs} object) */
+            const mnai_jval_t *by_v = NULL;
+            const mnai_jval_t *agg_src = st;
+            if (vgrp->type == MNAI_JOBJ) {
+                by_v = mnai_jobj_get(vgrp, "by");
+                if (by_v == NULL) { by_v = mnai_jobj_get(vgrp, "key"); }
+                if (by_v == NULL) { by_v = mnai_jobj_get(vgrp, "keys"); }
+                agg_src = vgrp;
+            } else {
+                by_v = vgrp;
+                agg_src = st;
+            }
+            if (by_v == NULL) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group requires key string or array"); }
+                ret = -32602; goto done;
+            }
+            const char *key_strs[8]; size_t key_lens[8]; size_t n_keys = 0U;
+            if (by_v->type == MNAI_JSTR && by_v->n > 0U) {
+                key_strs[0] = by_v->s; key_lens[0] = by_v->n; n_keys = 1U;
+            } else if (by_v->type == MNAI_JARR && by_v->n > 0U && by_v->n <= 8U) {
+                for (size_t k = 0U; k < by_v->n; ++k) {
+                    if (by_v->items[k]->type != MNAI_JSTR || by_v->items[k]->n == 0U) { ret = -32602; goto done; }
+                    key_strs[k] = by_v->items[k]->s; key_lens[k] = by_v->items[k]->n;
+                }
+                n_keys = by_v->n;
+            } else { ret = -32602; goto done; }
+
+            mnai_cexpr_t *key_exs[8] = {NULL};
+            char key_names[8][160];
+            for (size_t k = 0U; k < n_keys; ++k) {
+                if (mnai_calc_is_ident_chars(key_strs[k], key_lens[k]) && key_lens[k] >= 160U) {
+                    for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(key_exs[j]); }
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group key name must be < 160 bytes"); }
+                    ret = -32602; goto done;
+                }
+                key_exs[k] = mnai_cexpr_compile(key_strs[k], key_lens[k]);
+                if (key_exs[k] == NULL) {
+                    for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(key_exs[j]); }
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid group key expression"); }
+                    ret = -32602; goto done;
+                }
+                if (mnai_calc_is_simple_ident(key_strs[k], key_lens[k])) {
+                    (void)snprintf(key_names[k], sizeof(key_names[k]), "%s", key_strs[k]);
+                } else if (n_keys == 1U) {
+                    (void)snprintf(key_names[k], sizeof(key_names[k]), "key");
+                } else {
+                    (void)snprintf(key_names[k], sizeof(key_names[k]), "k%zu", k);
+                }
+            }
+
+            mnai_qagg_spec_t gspecs[MNAI_CALC_MAX_AGGS];
+            mnai_cexpr_t *gexprs[MNAI_CALC_MAX_AGGS] = {NULL};
+            char galiases[MNAI_CALC_MAX_AGGS][160];
+            size_t n_gaggs = 0U;
+            bool explicit_count = false;
+            const mnai_jval_t *vaggs = mnai_jobj_get(agg_src, "aggs");
+            if (vaggs == NULL) { vaggs = mnai_jobj_get(agg_src, "aggregates"); }
+            if (vaggs != NULL) {
+                if (vaggs->type == MNAI_JOBJ) {
+                    for (size_t ak = 0U; ak < vaggs->n; ++ak) {
+                        if (n_gaggs >= MNAI_CALC_MAX_AGGS) {
+                            for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                            for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group exceeds max %u aggregates", (unsigned int)MNAI_CALC_MAX_AGGS); }
+                            ret = -32602; goto done;
+                        }
+                        const char *aname = vaggs->keys[ak];
+                        size_t alen = strlen(aname);
+                        if (alen == 0U || alen >= 160U) {
+                            for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                            for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group aggregate alias must be 1..159 bytes"); }
+                            ret = -32602; goto done;
+                        }
+                        const mnai_jval_t *av = vaggs->items[ak];
+                        char expr_buf[256] = {0};
+                        if (av->type != MNAI_JSTR || !mnai_calc_parse_agg_spec(av->s, &gspecs[n_gaggs], expr_buf)) {
+                            for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                            for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: invalid group agg spec"); }
+                            ret = -32602; goto done;
+                        }
+                        if (gspecs[n_gaggs].op != MNAI_QAGG_COUNT_ALL) {
+                            gexprs[n_gaggs] = mnai_cexpr_compile(expr_buf, strlen(expr_buf));
+                            if (gexprs[n_gaggs] == NULL) {
+                                for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                                for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid group agg expression"); }
+                                ret = -32602; goto done;
+                            }
+                        }
+                        (void)snprintf(galiases[n_gaggs], sizeof(galiases[n_gaggs]), "%s", aname);
+                        if (strcmp(aname, "count") == 0) { explicit_count = true; }
+                        ++n_gaggs;
+                    }
+                } else if (vaggs->type == MNAI_JARR) {
+                    for (size_t ak = 0U; ak < vaggs->n; ++ak) {
+                        if (n_gaggs >= MNAI_CALC_MAX_AGGS) {
+                            for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                            for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group exceeds max %u aggregates", (unsigned int)MNAI_CALC_MAX_AGGS); }
+                            ret = -32602; goto done;
+                        }
+                        const mnai_jval_t *av = vaggs->items[ak];
+                        char expr_buf[256] = {0};
+                        if (av->type != MNAI_JSTR || !mnai_calc_parse_agg_spec(av->s, &gspecs[n_gaggs], expr_buf)) {
+                            for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                            for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                            ret = -32602; goto done;
+                        }
+                        const char *aname = gspecs[n_gaggs].alias[0] ? gspecs[n_gaggs].alias : av->s;
+                        size_t alen = strlen(aname);
+                        if (alen == 0U || alen >= 160U) {
+                            for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                            for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group aggregate alias must be 1..159 bytes"); }
+                            ret = -32602; goto done;
+                        }
+                        if (gspecs[n_gaggs].op != MNAI_QAGG_COUNT_ALL) {
+                            gexprs[n_gaggs] = mnai_cexpr_compile(expr_buf, strlen(expr_buf));
+                            if (gexprs[n_gaggs] == NULL) {
+                                for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                                for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                                ret = -32602; goto done;
+                            }
+                        }
+                        (void)snprintf(galiases[n_gaggs], sizeof(galiases[n_gaggs]), "%s", aname);
+                        if (strcmp(galiases[n_gaggs], "count") == 0) { explicit_count = true; }
+                        ++n_gaggs;
+                    }
+                } else {
+                    for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                    ret = -32602; goto done;
+                }
+            }
+            /* Also support flat shorthand aggs on agg_src: count, distinct, sum, avg, min, max, median, pNN */
+            for (size_t ak = 0U; ak < agg_src->n; ++ak) {
+                const char *k = agg_src->keys[ak];
+                const mnai_jval_t *av = agg_src->items[ak];
+                if (strcmp(k, "group") == 0 || strcmp(k, "group_by") == 0 || strcmp(k, "by") == 0 ||
+                    strcmp(k, "key") == 0 || strcmp(k, "keys") == 0 || strcmp(k, "aggs") == 0 || strcmp(k, "aggregates") == 0) {
+                    continue;
+                }
+                if (n_gaggs >= MNAI_CALC_MAX_AGGS) {
+                    for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                    for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group exceeds max %u aggregates", (unsigned int)MNAI_CALC_MAX_AGGS); }
+                    ret = -32602; goto done;
+                }
+                mnai_qagg_spec_t sp; memset(&sp, 0, sizeof(sp));
+                uint8_t pnn = 0U;
+                bool matched_fn = false;
+                if (strcmp(k, "count") == 0) {
+                    matched_fn = true;
+                    explicit_count = true;
+                    if (av->type == MNAI_JBOOL && av->b) { sp.op = MNAI_QAGG_COUNT_ALL; }
+                    else if (av->type == MNAI_JSTR) { sp.op = MNAI_QAGG_COUNT_NN; }
+                    else { matched_fn = false; }
+                } else if (strcmp(k, "distinct") == 0 || strcmp(k, "count_distinct") == 0) {
+                    if (av->type == MNAI_JSTR) { sp.op = MNAI_QAGG_COUNT_DISTINCT; matched_fn = true; }
+                } else if (strcmp(k, "sum") == 0) {
+                    if (av->type == MNAI_JSTR) { sp.op = MNAI_QAGG_SUM; matched_fn = true; }
+                } else if (strcmp(k, "avg") == 0 || strcmp(k, "mean") == 0) {
+                    if (av->type == MNAI_JSTR) { sp.op = MNAI_QAGG_AVG; matched_fn = true; }
+                } else if (strcmp(k, "min") == 0) {
+                    if (av->type == MNAI_JSTR) { sp.op = MNAI_QAGG_MIN; matched_fn = true; }
+                } else if (strcmp(k, "max") == 0) {
+                    if (av->type == MNAI_JSTR) { sp.op = MNAI_QAGG_MAX; matched_fn = true; }
+                } else if (strcmp(k, "median") == 0) {
+                    if (av->type == MNAI_JSTR) { sp.op = MNAI_QAGG_PERCENTILE; sp.pct = 50U; sp.is_median = true; matched_fn = true; }
+                } else if (mnai_calc_parse_pnn_key(k, &pnn)) {
+                    if (av->type == MNAI_JSTR) { sp.op = MNAI_QAGG_PERCENTILE; sp.pct = pnn; matched_fn = true; }
+                }
+                if (!matched_fn) {
+                    for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                    for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unsupported group option"); }
+                    ret = -32602; goto done;
+                }
+                if (sp.op != MNAI_QAGG_COUNT_ALL) {
+                    gexprs[n_gaggs] = mnai_cexpr_compile(av->s, av->n);
+                    if (gexprs[n_gaggs] == NULL) {
+                        for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                        for (size_t j = 0U; j < n_gaggs; ++j) { mnai_cexpr_free(gexprs[j]); }
+                        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid group agg expression"); }
+                        ret = -32602; goto done;
+                    }
+                }
+                gspecs[n_gaggs] = sp;
+                (void)snprintf(galiases[n_gaggs], sizeof(galiases[n_gaggs]), "%s", k);
+                ++n_gaggs;
+            }
+
+            /* Validate all group output column names are unique and < 160 bytes before execution */
+            {
+                const char *gout_names[8U + MNAI_CALC_MAX_AGGS + 1U];
+                size_t n_gout = 0U;
+                for (size_t k = 0U; k < n_keys; ++k) { gout_names[n_gout++] = key_names[k]; }
+                if (n_gaggs == 0U) { gout_names[n_gout++] = "count"; }
+                for (size_t a = 0U; a < n_gaggs; ++a) { gout_names[n_gout++] = galiases[a]; }
+                for (size_t i = 0U; i < n_gout; ++i) {
+                    size_t nl = strlen(gout_names[i]);
+                    if (nl == 0U || nl >= 160U) {
+                        for (size_t j = 0U; j < n_keys; ++j) { mnai_cexpr_free(key_exs[j]); }
+                        for (size_t a = 0U; a < n_gaggs; ++a) { mnai_cexpr_free(gexprs[a]); }
+                        if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: group output column name must be 1..159 bytes"); }
+                        ret = -32602; goto done;
+                    }
+                    for (size_t j = i + 1U; j < n_gout; ++j) {
+                        if (strcmp(gout_names[i], gout_names[j]) == 0) {
+                            for (size_t k = 0U; k < n_keys; ++k) { mnai_cexpr_free(key_exs[k]); }
+                            for (size_t a = 0U; a < n_gaggs; ++a) { mnai_cexpr_free(gexprs[a]); }
+                            if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: duplicate group output column name '%s'", gout_names[i]); }
+                            ret = -32602; goto done;
+                        }
+                    }
+                }
+            }
+
+            mnai_cgrp_tab_t gt; memset(&gt, 0, sizeof(gt));
+            gt.n_keys = n_keys; gt.n_aggs = n_gaggs;
+            mnai_buf_t kb; mnai_buf_init(&kb);
+            bool bhit = false, cap_hit = false, eval_err = false;
+            for (size_t ri = 0U; ri < tab.n && !bhit && !cap_hit && !eval_err; ++ri) {
+                mnai_cval_t kv[8]; memset(kv, 0, sizeof(kv));
+                kb.n = 0U;
+                for (size_t k = 0U; k < n_keys; ++k) {
+                    if (!mnai_ce_eval_node(key_exs[k], key_exs[k]->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &kv[k])) {
+                        for (size_t j = 0U; j <= k; ++j) { mnai_cval_free(&kv[j]); }
+                        if (!bhit && !cap_hit) { eval_err = true; }
+                        break;
+                    }
+                    if (k > 0U) { mnai_buf_putc(&kb, '\x1f'); }
+                    mnai_cval_append_canon_key(&kv[k], &kb);
+                }
+                if (bhit || cap_hit || eval_err) { break; }
+                if (kb.bad) {
+                    for (size_t k = 0U; k < n_keys; ++k) { mnai_cval_free(&kv[k]); }
+                    eval_err = true; break;
+                }
+                mnai_cgrp_row_t *gr = mnai_cgrp_upsert(&gt, kb.d != NULL ? kb.d : "", kb.n, kv);
+                for (size_t k = 0U; k < n_keys; ++k) { mnai_cval_free(&kv[k]); }
+                if (gr == NULL) { break; }
+                for (size_t a = 0U; a < n_gaggs; ++a) {
+                    mnai_qcell_t cell; memset(&cell, 0, sizeof(cell));
+                    if (gspecs[a].op != MNAI_QAGG_COUNT_ALL) {
+                        mnai_cval_t av;
+                        if (!mnai_ce_eval_node(gexprs[a], gexprs[a]->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &av)) {
+                            mnai_cval_free(&av);
+                            if (!bhit && !cap_hit) { eval_err = true; }
+                            break;
+                        }
+                        mnai_cval_to_qcell(&av, &cell);
+                        mnai_qagg_acc_step(&gr->aggs[a], &gspecs[a], &cell, &gt.pct_budget[a]);
+                        mnai_cval_free(&av);
+                    } else {
+                        mnai_qagg_acc_step(&gr->aggs[a], &gspecs[a], &cell, NULL);
+                    }
+                }
+            }
+            mnai_buf_free(&kb);
+            for (size_t k = 0U; k < n_keys; ++k) { mnai_cexpr_free(key_exs[k]); }
+            for (size_t a = 0U; a < n_gaggs; ++a) { mnai_cexpr_free(gexprs[a]); }
+
+            bool any_agg_cap = false;
+            for (size_t gi = 0U; gi < gt.n; ++gi) {
+                for (size_t a = 0U; a < n_gaggs; ++a) {
+                    if (gt.rows[gi].aggs[a].distinct_capped || gt.rows[gi].aggs[a].pct_capped) { any_agg_cap = true; }
+                    if (gt.rows[gi].aggs[a].oom) { gt.oom = true; }
+                }
+            }
+            if (bhit || cap_hit || gt.capped || any_agg_cap) {
+                const char *msg = bhit ? "calc operation budget exceeded"
+                                : (cap_hit ? "calc_cap_exceeded"
+                                : (gt.capped ? "calc group cardinality cap (16384) exceeded" : "calc group aggregate cap exceeded"));
+                mnai_cgrp_free(&gt);
+                mnai_qabstain(jb, msg);
+                goto done;
+            }
+            if (gt.oom || eval_err) { mnai_cgrp_free(&gt); ret = -1; goto done; }
+
+            /* Finalize percentiles and build output records */
+            mnai_ctab_t ntab; memset(&ntab, 0, sizeof(ntab));
+            bool mcap = false;
+            bool include_default_count = (n_gaggs == 0U);
+            for (size_t gi = 0U; gi < gt.n; ++gi) {
+                mnai_crec_t nr; memset(&nr, 0, sizeof(nr));
+                for (size_t k = 0U; k < n_keys; ++k) {
+                    mnai_cval_t kc;
+                    if (!mnai_cval_clone(&kc, &gt.rows[gi].key_vals[k])) { mnai_crec_free(&nr); mnai_cgrp_free(&gt); mnai_ctab_free(&ntab); ret = -1; goto done; }
+                    int set_rc = mnai_crec_set_take_ex(&nr, key_names[k], strlen(key_names[k]), &kc);
+                    if (set_rc != 0) {
+                        mnai_crec_free(&nr); mnai_cgrp_free(&gt); mnai_ctab_free(&ntab);
+                        if (set_rc == -3) { mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+                        ret = -1; goto done;
+                    }
+                }
+                if (include_default_count) {
+                    mnai_cval_t cc; memset(&cc, 0, sizeof(cc));
+                    cc.kind = MNAI_CV_INT; cc.i = (int64_t)gt.rows[gi].count;
+                    int set_rc = mnai_crec_set_take_ex(&nr, "count", 5U, &cc);
+                    if (set_rc != 0) {
+                        mnai_crec_free(&nr); mnai_cgrp_free(&gt); mnai_ctab_free(&ntab);
+                        if (set_rc == -3) { mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+                        ret = -1; goto done;
+                    }
+                }
+                for (size_t a = 0U; a < n_gaggs; ++a) {
+                    if (gspecs[a].op == MNAI_QAGG_PERCENTILE) {
+                        mnai_qagg_finalize_pct(&gt.rows[gi].aggs[a], &gspecs[a]);
+                    }
+                    mnai_cval_t av;
+                    (void)mnai_calc_qagg_to_cval(&gt.rows[gi].aggs[a], &gspecs[a], &av);
+                    int set_rc = mnai_crec_set_take_ex(&nr, galiases[a], strlen(galiases[a]), &av);
+                    if (set_rc != 0) {
+                        mnai_crec_free(&nr); mnai_cgrp_free(&gt); mnai_ctab_free(&ntab);
+                        if (set_rc == -3) { mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+                        ret = -1; goto done;
+                    }
+                }
+                if (!mnai_ctab_push_take(&ntab, &nr, &mcap)) {
+                    mnai_crec_free(&nr); mnai_cgrp_free(&gt); mnai_ctab_free(&ntab); ret = -1; goto done;
+                }
+            }
+            mnai_cgrp_free(&gt);
+
+            /* Default deterministic sort on grouped output: primary metric desc, then first key asc */
+            if (ntab.n > 1U) {
+                const char *primary_m = (include_default_count || explicit_count) ? "count" : galiases[0];
+                mnai_csort_row_t *srows = (mnai_csort_row_t *)calloc(ntab.n, sizeof(mnai_csort_row_t));
+                if (srows == NULL) { mnai_ctab_free(&ntab); ret = -1; goto done; }
+                for (size_t gi = 0U; gi < ntab.n; ++gi) {
+                    srows[gi].orig_idx = gi;
+                    const mnai_cval_t *mv = mnai_crec_get(&ntab.recs[gi], primary_m, false);
+                    const mnai_cval_t *kv0 = mnai_crec_get(&ntab.recs[gi], key_names[0], false);
+                    if ((mv != NULL && !mnai_cval_clone(&srows[gi].keys[0], mv)) ||
+                        (kv0 != NULL && !mnai_cval_clone(&srows[gi].keys[1], kv0))) {
+                        for (size_t gj = 0U; gj <= gi; ++gj) {
+                            mnai_cval_free(&srows[gj].keys[0]);
+                            mnai_cval_free(&srows[gj].keys[1]);
+                        }
+                        free(srows); mnai_ctab_free(&ntab); ret = -1; goto done;
+                    }
+                }
+                g_mnai_csort_nk = 2U;
+                g_mnai_csort_desc[0] = true;
+                g_mnai_csort_desc[1] = false;
+                qsort(srows, ntab.n, sizeof(mnai_csort_row_t), mnai_csort_cmp);
+                mnai_crec_t *ord = (mnai_crec_t *)malloc(ntab.n * sizeof(mnai_crec_t));
+                if (ord == NULL) {
+                    for (size_t gi = 0U; gi < ntab.n; ++gi) { mnai_cval_free(&srows[gi].keys[0]); mnai_cval_free(&srows[gi].keys[1]); }
+                    free(srows); mnai_ctab_free(&ntab); ret = -1; goto done;
+                }
+                for (size_t gi = 0U; gi < ntab.n; ++gi) {
+                    ord[gi] = ntab.recs[srows[gi].orig_idx];
+                    mnai_cval_free(&srows[gi].keys[0]);
+                    mnai_cval_free(&srows[gi].keys[1]);
+                }
+                free(srows);
+                free(ntab.recs);
+                ntab.recs = ord;
+            }
+            mnai_ctab_free(&tab); tab = ntab;
+        } else if (vsort != NULL) {
+            const char *sexprs[4]; size_t slens[4]; bool sdesc[4] = {false, false, false, false};
+            size_t nk = 0U;
+            if (vsort->type == MNAI_JBOOL && vsort->b) {
+                sexprs[0] = "value"; slens[0] = 5U; sdesc[0] = false; nk = 1U;
+            } else if (vsort->type == MNAI_JSTR && vsort->n > 0U) {
+                sexprs[0] = vsort->s; slens[0] = vsort->n; nk = 1U;
+            } else if (vsort->type == MNAI_JARR && vsort->n > 0U && vsort->n <= 4U) {
+                for (size_t k = 0U; k < vsort->n; ++k) {
+                    if (vsort->items[k]->type != MNAI_JSTR || vsort->items[k]->n == 0U) { ret = -32602; goto done; }
+                    sexprs[k] = vsort->items[k]->s; slens[k] = vsort->items[k]->n;
+                }
+                nk = vsort->n;
+            } else if (vsort->type == MNAI_JOBJ) {
+                const mnai_jval_t *vby = mnai_jobj_get(vsort, "by");
+                if (vby == NULL) { vby = mnai_jobj_get(vsort, "field"); }
+                const mnai_jval_t *vdsc = mnai_jobj_get(vsort, "desc");
+                if (vby == NULL) { ret = -32602; goto done; }
+                bool force_desc = (vdsc != NULL && vdsc->type == MNAI_JBOOL && vdsc->b);
+                if (vby->type == MNAI_JSTR && vby->n > 0U) {
+                    sexprs[0] = vby->s; slens[0] = vby->n; sdesc[0] = force_desc; nk = 1U;
+                } else if (vby->type == MNAI_JARR && vby->n > 0U && vby->n <= 4U) {
+                    for (size_t k = 0U; k < vby->n; ++k) {
+                        if (vby->items[k]->type != MNAI_JSTR || vby->items[k]->n == 0U) { ret = -32602; goto done; }
+                        sexprs[k] = vby->items[k]->s; slens[k] = vby->items[k]->n; sdesc[k] = force_desc;
+                    }
+                    nk = vby->n;
+                } else { ret = -32602; goto done; }
+            } else { ret = -32602; goto done; }
+
+            mnai_cexpr_t *exs[4] = {NULL};
+            for (size_t k = 0U; k < nk; ++k) {
+                const char *s = sexprs[k]; size_t n = slens[k];
+                while (n > 0U && (*s == ' ' || *s == '\t')) { ++s; --n; }
+                while (n > 0U && (s[n - 1U] == ' ' || s[n - 1U] == '\t')) { --n; }
+                if (n > 1U && s[0] == '-') { sdesc[k] = true; ++s; --n; }
+                else if (n > 1U && s[0] == '+') { sdesc[k] = false; ++s; --n; }
+                else if (n > 5U && mnai_seg_eq_ci(s + n - 4U, 4U, "desc") && (s[n - 5U] == ' ' || s[n - 5U] == '\t')) { sdesc[k] = true; n -= 5U; }
+                else if (n > 4U && mnai_seg_eq_ci(s + n - 3U, 3U, "asc") && (s[n - 4U] == ' ' || s[n - 4U] == '\t')) { sdesc[k] = false; n -= 4U; }
+                exs[k] = mnai_cexpr_compile(s, n);
+                if (exs[k] == NULL) {
+                    for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(exs[j]); }
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid sort expression"); }
+                    ret = -32602; goto done;
+                }
+            }
+            if (tab.n > 1U) {
+                mnai_csort_row_t *srows = (mnai_csort_row_t *)calloc(tab.n, sizeof(mnai_csort_row_t));
+                if (srows == NULL) { for (size_t k = 0U; k < nk; ++k) { mnai_cexpr_free(exs[k]); } ret = -1; goto done; }
+                bool bhit = false, cap_hit = false, eval_err = false;
+                for (size_t ri = 0U; ri < tab.n && !bhit && !cap_hit && !eval_err; ++ri) {
+                    srows[ri].orig_idx = ri;
+                    for (size_t k = 0U; k < nk; ++k) {
+                        if (!mnai_ce_eval_node(exs[k], exs[k]->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &srows[ri].keys[k])) {
+                            if (!bhit && !cap_hit) { eval_err = true; }
+                            break;
+                        }
+                    }
+                }
+                for (size_t k = 0U; k < nk; ++k) { mnai_cexpr_free(exs[k]); }
+                if (bhit || cap_hit || eval_err) {
+                    for (size_t ri = 0U; ri < tab.n; ++ri) { for (size_t k = 0U; k < nk; ++k) { mnai_cval_free(&srows[ri].keys[k]); } }
+                    free(srows);
+                    if (bhit) { mnai_qabstain(jb, "calc operation budget exceeded"); goto done; }
+                    if (cap_hit) { mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+                    ret = -1; goto done;
+                }
+                g_mnai_csort_nk = nk;
+                for (size_t k = 0U; k < nk; ++k) { g_mnai_csort_desc[k] = sdesc[k]; }
+                qsort(srows, tab.n, sizeof(mnai_csort_row_t), mnai_csort_cmp);
+                mnai_crec_t *ord = (mnai_crec_t *)malloc(tab.n * sizeof(mnai_crec_t));
+                if (ord == NULL) {
+                    for (size_t ri = 0U; ri < tab.n; ++ri) { for (size_t k = 0U; k < nk; ++k) { mnai_cval_free(&srows[ri].keys[k]); } }
+                    free(srows); ret = -1; goto done;
+                }
+                for (size_t ri = 0U; ri < tab.n; ++ri) {
+                    ord[ri] = tab.recs[srows[ri].orig_idx];
+                    for (size_t k = 0U; k < nk; ++k) { mnai_cval_free(&srows[ri].keys[k]); }
+                }
+                free(srows); free(tab.recs); tab.recs = ord;
+            } else {
+                for (size_t k = 0U; k < nk; ++k) { mnai_cexpr_free(exs[k]); }
+            }
+        } else if (vtop != NULL) {
+            const mnai_jval_t *vn = (vtop->type == MNAI_JOBJ) ? mnai_jobj_get(vtop, "n") : vtop;
+            const mnai_jval_t *vby = (vtop->type == MNAI_JOBJ) ? mnai_jobj_get(vtop, "by") : mnai_jobj_get(st, "by");
+            const mnai_jval_t *vasc = (vtop->type == MNAI_JOBJ) ? mnai_jobj_get(vtop, "asc") : mnai_jobj_get(st, "asc");
+            uint64_t top_n = 0ULL;
+            if (vn == NULL || !mnai_jval_to_u64(vn, &top_n) || top_n < 1ULL || !mnai_calc_validate_by_exprs(vby)) {
+                ret = -32602; goto done;
+            }
+            bool asc = (vasc != NULL && vasc->type == MNAI_JBOOL && vasc->b);
+            const char *texprs[4]; size_t tlens[4]; size_t nk = 0U;
+            if (vby->type == MNAI_JSTR) {
+                texprs[0] = vby->s; tlens[0] = vby->n; nk = 1U;
+            } else {
+                for (size_t k = 0U; k < vby->n; ++k) {
+                    texprs[k] = vby->items[k]->s; tlens[k] = vby->items[k]->n;
+                }
+                nk = vby->n;
+            }
+            mnai_cexpr_t *exs[4] = {NULL};
+            for (size_t k = 0U; k < nk; ++k) {
+                exs[k] = mnai_cexpr_compile(texprs[k], tlens[k]);
+                if (exs[k] == NULL) {
+                    for (size_t j = 0U; j < k; ++j) { mnai_cexpr_free(exs[j]); }
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid top by expression"); }
+                    ret = -32602; goto done;
+                }
+            }
+            if (tab.n > 1U) {
+                mnai_csort_row_t *srows = (mnai_csort_row_t *)calloc(tab.n, sizeof(mnai_csort_row_t));
+                if (srows == NULL) { for (size_t k = 0U; k < nk; ++k) { mnai_cexpr_free(exs[k]); } ret = -1; goto done; }
+                bool bhit = false, cap_hit = false, eval_err = false;
+                for (size_t ri = 0U; ri < tab.n && !bhit && !cap_hit && !eval_err; ++ri) {
+                    srows[ri].orig_idx = ri;
+                    for (size_t k = 0U; k < nk; ++k) {
+                        if (!mnai_ce_eval_node(exs[k], exs[k]->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &srows[ri].keys[k])) {
+                            if (!bhit && !cap_hit) { eval_err = true; }
+                            break;
+                        }
+                    }
+                }
+                for (size_t k = 0U; k < nk; ++k) { mnai_cexpr_free(exs[k]); }
+                if (bhit || cap_hit || eval_err) {
+                    for (size_t ri = 0U; ri < tab.n; ++ri) { for (size_t k = 0U; k < nk; ++k) { mnai_cval_free(&srows[ri].keys[k]); } }
+                    free(srows);
+                    if (bhit) { mnai_qabstain(jb, "calc operation budget exceeded"); goto done; }
+                    if (cap_hit) { mnai_qabstain(jb, "calc_cap_exceeded"); goto done; }
+                    ret = -1; goto done;
+                }
+                g_mnai_csort_nk = nk;
+                for (size_t k = 0U; k < nk; ++k) { g_mnai_csort_desc[k] = !asc; }
+                qsort(srows, tab.n, sizeof(mnai_csort_row_t), mnai_csort_cmp);
+                size_t keep = (top_n < (uint64_t)tab.n) ? (size_t)top_n : tab.n;
+                mnai_crec_t *ord = (mnai_crec_t *)malloc(keep * sizeof(mnai_crec_t));
+                if (ord == NULL) {
+                    for (size_t ri = 0U; ri < tab.n; ++ri) { for (size_t k = 0U; k < nk; ++k) { mnai_cval_free(&srows[ri].keys[k]); } }
+                    free(srows); ret = -1; goto done;
+                }
+                for (size_t ri = 0U; ri < keep; ++ri) {
+                    ord[ri] = tab.recs[srows[ri].orig_idx];
+                }
+                for (size_t ri = keep; ri < tab.n; ++ri) {
+                    mnai_crec_free(&tab.recs[srows[ri].orig_idx]);
+                }
+                for (size_t ri = 0U; ri < tab.n; ++ri) {
+                    for (size_t k = 0U; k < nk; ++k) { mnai_cval_free(&srows[ri].keys[k]); }
+                }
+                free(srows); free(tab.recs);
+                tab.recs = ord; tab.n = keep; tab.cap = keep;
+            } else {
+                for (size_t k = 0U; k < nk; ++k) { mnai_cexpr_free(exs[k]); }
+            }
+        } else if (vlim != NULL) {
+            uint64_t lim_v = (uint64_t)tab.n;
+            if (!mnai_jval_to_u64(vlim, &lim_v)) { ret = -32602; goto done; }
+            size_t end = ((uint64_t)tab.n < lim_v) ? tab.n : (size_t)lim_v;
+            for (size_t ri = end; ri < tab.n; ++ri) { mnai_crec_free(&tab.recs[ri]); }
+            tab.n = end;
+        } else if (voff != NULL) {
+            uint64_t off_v = 0ULL;
+            if (!mnai_jval_to_u64(voff, &off_v)) { ret = -32602; goto done; }
+            size_t start = (off_v < (uint64_t)tab.n) ? (size_t)off_v : tab.n;
+            for (size_t ri = 0U; ri < start; ++ri) { mnai_crec_free(&tab.recs[ri]); }
+            size_t keep = tab.n - start;
+            if (start > 0U && keep > 0U) { memmove(tab.recs, tab.recs + start, keep * sizeof(mnai_crec_t)); }
+            tab.n = keep;
+        } else {
+            /* Terminal scalar aggregation: count, sum, avg/mean, min, max, median, pNN, percentile, stats */
+            const char *k = st->keys[0];
+            const mnai_jval_t *av = st->items[0];
+            mnai_qagg_spec_t sp; memset(&sp, 0, sizeof(sp));
+            bool is_stats = (strcmp(k, "stats") == 0);
+            uint8_t pnn = 0U;
+            const char *expr_s = NULL; size_t expr_n = 0U;
+            if (st->n != 1U) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_ARGUMENTS: unknown or multi-key calc step"); }
+                ret = -32602; goto done;
+            }
+            if (strcmp(k, "count") == 0) {
+                if (av->type == MNAI_JBOOL && av->b) { sp.op = MNAI_QAGG_COUNT_ALL; }
+                else if (av->type == MNAI_JSTR) { sp.op = MNAI_QAGG_COUNT_NN; expr_s = av->s; expr_n = av->n; }
+                else { ret = -32602; goto done; }
+            } else if (strcmp(k, "sum") == 0) { sp.op = MNAI_QAGG_SUM; }
+            else if (strcmp(k, "avg") == 0 || strcmp(k, "mean") == 0) { sp.op = MNAI_QAGG_AVG; }
+            else if (strcmp(k, "min") == 0) { sp.op = MNAI_QAGG_MIN; }
+            else if (strcmp(k, "max") == 0) { sp.op = MNAI_QAGG_MAX; }
+            else if (strcmp(k, "median") == 0) { sp.op = MNAI_QAGG_PERCENTILE; sp.pct = 50U; sp.is_median = true; }
+            else if (mnai_calc_parse_pnn_key(k, &pnn)) { sp.op = MNAI_QAGG_PERCENTILE; sp.pct = pnn; }
+            else if (strcmp(k, "percentile") == 0 && av->type == MNAI_JOBJ) {
+                const mnai_jval_t *ve = mnai_jobj_get(av, "expr");
+                if (ve == NULL) { ve = mnai_jobj_get(av, "field"); }
+                const mnai_jval_t *vp = mnai_jobj_get(av, "p");
+                uint64_t pv = 0ULL;
+                if (vp == NULL || !mnai_jval_to_u64(vp, &pv) || pv < 1ULL || pv > 99ULL) { ret = -32602; goto done; }
+                sp.op = MNAI_QAGG_PERCENTILE; sp.pct = (uint8_t)pv;
+                if (ve != NULL && ve->type == MNAI_JSTR) { expr_s = ve->s; expr_n = ve->n; }
+                else if (ve == NULL && tab.is_scalar) { expr_s = "value"; expr_n = 5U; }
+                else { ret = -32602; goto done; }
+            } else if (!is_stats) {
+                if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "UNKNOWN_STEP: valid steps: grep, extract, parse_json, split, where, map, set, derive, distinct, group, sort, top, limit, offset, count, sum, avg, min, max, median, pNN, percentile, stats"); }
+                ret = -32602; goto done;
+            }
+            if ((sp.op != MNAI_QAGG_COUNT_ALL || is_stats) && expr_s == NULL) {
+                if (av->type == MNAI_JSTR && av->n > 0U) { expr_s = av->s; expr_n = av->n; }
+                else if (av->type == MNAI_JBOOL && av->b) { expr_s = "value"; expr_n = 5U; }
+                else { ret = -32602; goto done; }
+            }
+            if (sp.op == MNAI_QAGG_COUNT_ALL && !is_stats) {
+                has_scalar_result = true;
+                scalar_result.kind = MNAI_CV_INT;
+                scalar_result.i = (int64_t)tab.n;
+            } else {
+                mnai_cexpr_t *ex = mnai_cexpr_compile(expr_s, expr_n);
+                if (ex == NULL) {
+                    if (err_msg != NULL) { (void)snprintf(err_msg, 256U, "INVALID_EXPRESSION: invalid aggregation expression"); }
+                    ret = -32602; goto done;
+                }
+                if (is_stats) {
+                    mnai_qagg_acc_t acc_s, acc_p;
+                    memset(&acc_s, 0, sizeof(acc_s)); memset(&acc_p, 0, sizeof(acc_p));
+                    mnai_qagg_spec_t sp_sum; memset(&sp_sum, 0, sizeof(sp_sum)); sp_sum.op = MNAI_QAGG_SUM;
+                    mnai_qagg_spec_t sp_avg; memset(&sp_avg, 0, sizeof(sp_avg)); sp_avg.op = MNAI_QAGG_AVG;
+                    mnai_qagg_spec_t sp_min; memset(&sp_min, 0, sizeof(sp_min)); sp_min.op = MNAI_QAGG_MIN;
+                    mnai_qagg_spec_t sp_max; memset(&sp_max, 0, sizeof(sp_max)); sp_max.op = MNAI_QAGG_MAX;
+                    mnai_qagg_spec_t sp_med; memset(&sp_med, 0, sizeof(sp_med)); sp_med.op = MNAI_QAGG_PERCENTILE; sp_med.pct = 50U; sp_med.is_median = true;
+                    mnai_qagg_spec_t sp_p95; memset(&sp_p95, 0, sizeof(sp_p95)); sp_p95.op = MNAI_QAGG_PERCENTILE; sp_p95.pct = 95U;
+                    mnai_qagg_spec_t sp_p99; memset(&sp_p99, 0, sizeof(sp_p99)); sp_p99.op = MNAI_QAGG_PERCENTILE; sp_p99.pct = 99U;
+                    bool bhit = false, cap_hit = false, eval_err = false;
+                    for (size_t ri = 0U; ri < tab.n; ++ri) {
+                        mnai_cval_t rv;
+                        if (!mnai_ce_eval_node(ex, ex->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &rv)) {
+                            mnai_cval_free(&rv);
+                            if (!bhit && !cap_hit) { eval_err = true; }
+                            break;
+                        }
+                        mnai_qcell_t cell; mnai_cval_to_qcell(&rv, &cell);
+                        mnai_qagg_acc_step(&acc_s, &sp_sum, &cell, NULL);
+                        mnai_qagg_acc_step(&acc_p, &sp_med, &cell, NULL);
+                        mnai_cval_free(&rv);
+                        if (acc_s.oom || acc_p.oom || acc_p.pct_capped) { break; }
+                    }
+                    mnai_cexpr_free(ex);
+                    if (bhit || cap_hit || acc_p.pct_capped || acc_s.oom || acc_p.oom || eval_err) {
+                        mnai_qagg_acc_free(&acc_s); mnai_qagg_acc_free(&acc_p);
+                        if (bhit) { mnai_qabstain(jb, "calc operation budget exceeded"); }
+                        else if (cap_hit) { mnai_qabstain(jb, "calc_cap_exceeded"); }
+                        else if (acc_p.pct_capped) { mnai_qabstain(jb, "calc percentile sample cap exceeded"); }
+                        else { mnai_qabstain(jb, "calc memory or evaluation error"); }
+                        goto done;
+                    }
+                    mnai_qagg_finalize_pct(&acc_p, &sp_med);
+                    mnai_buf_puts(&stats_json, "{\"status\":\"ok\",\"count\":"); mnai_buf_u64(&stats_json, acc_s.cnt);
+                    mnai_buf_puts(&stats_json, ",\"sum\":"); mnai_qagg_emit_val(&stats_json, &acc_s, &sp_sum);
+                    mnai_buf_puts(&stats_json, ",\"avg\":"); mnai_qagg_emit_val(&stats_json, &acc_s, &sp_avg);
+                    mnai_buf_puts(&stats_json, ",\"min\":"); mnai_qagg_emit_val(&stats_json, &acc_s, &sp_min);
+                    mnai_buf_puts(&stats_json, ",\"max\":"); mnai_qagg_emit_val(&stats_json, &acc_s, &sp_max);
+                    mnai_buf_puts(&stats_json, ",\"median\":"); mnai_qagg_emit_val(&stats_json, &acc_p, &sp_med);
+                    mnai_buf_puts(&stats_json, ",\"p95\":"); mnai_qagg_emit_val(&stats_json, &acc_p, &sp_p95);
+                    mnai_buf_puts(&stats_json, ",\"p99\":"); mnai_qagg_emit_val(&stats_json, &acc_p, &sp_p99);
+                    if (redacted) { mnai_buf_puts(&stats_json, ",\"redacted\":true"); }
+                    mnai_buf_putc(&stats_json, '}');
+                    mnai_qagg_acc_free(&acc_s); mnai_qagg_acc_free(&acc_p);
+                    has_stats_result = true;
+                } else {
+                    mnai_qagg_acc_t acc; memset(&acc, 0, sizeof(acc));
+                    bool bhit = false, cap_hit = false, eval_err = false;
+                    bool track_any = (sp.op == MNAI_QAGG_MIN || sp.op == MNAI_QAGG_MAX);
+                    bool have_best = false;
+                    mnai_cval_t best_val; memset(&best_val, 0, sizeof(best_val));
+                    for (size_t ri = 0U; ri < tab.n; ++ri) {
+                        mnai_cval_t rv;
+                        if (!mnai_ce_eval_node(ex, ex->root, &tab.recs[ri], tab.is_scalar, &vm, &ops_left, &regex_steps_left, &bhit, &cap_hit, &rv)) {
+                            mnai_cval_free(&rv);
+                            if (!bhit && !cap_hit) { eval_err = true; }
+                            break;
+                        }
+                        if (track_any && rv.kind != MNAI_CV_NULL) {
+                            if (!have_best) {
+                                if (mnai_cval_clone(&best_val, &rv)) { have_best = true; }
+                                else { eval_err = true; mnai_cval_free(&rv); break; }
+                            } else {
+                                int cmp = mnai_cval_cmp(&rv, &best_val);
+                                if ((sp.op == MNAI_QAGG_MIN && cmp < 0) || (sp.op == MNAI_QAGG_MAX && cmp > 0)) {
+                                    mnai_cval_free(&best_val);
+                                    if (!mnai_cval_clone(&best_val, &rv)) { eval_err = true; mnai_cval_free(&rv); break; }
+                                }
+                            }
+                        }
+                        mnai_qcell_t cell; mnai_cval_to_qcell(&rv, &cell);
+                        mnai_qagg_acc_step(&acc, &sp, &cell, NULL);
+                        mnai_cval_free(&rv);
+                        if (acc.oom || acc.pct_capped || acc.distinct_capped) { break; }
+                    }
+                    mnai_cexpr_free(ex);
+                    if (bhit || cap_hit || acc.pct_capped || acc.distinct_capped) {
+                        mnai_cval_free(&best_val);
+                        mnai_qagg_acc_free(&acc);
+                        mnai_qabstain(jb, bhit ? "calc operation budget exceeded"
+                                        : (cap_hit ? "calc_cap_exceeded" : "calc aggregation cap exceeded"));
+                        goto done;
+                    }
+                    if (acc.oom || eval_err) { mnai_cval_free(&best_val); mnai_qagg_acc_free(&acc); ret = -1; goto done; }
+                    if (sp.op == MNAI_QAGG_PERCENTILE) { mnai_qagg_finalize_pct(&acc, &sp); }
+                    mnai_buf_puts(&stats_json, "{\"status\":\"ok\",\"value\":");
+                    if (track_any && !acc.has_num && have_best) {
+                        mnai_cval_write_json(&best_val, &stats_json);
+                    } else {
+                        mnai_qagg_emit_val(&stats_json, &acc, &sp);
+                    }
+                    mnai_cval_free(&best_val);
+                    if (redacted) { mnai_buf_puts(&stats_json, ",\"redacted\":true"); }
+                    mnai_buf_putc(&stats_json, '}');
+                    mnai_qagg_acc_free(&acc);
+                    has_stats_result = true;
+                }
+            }
+        }
+    }
+
+    if (has_stats_result) {
+        if (stats_json.bad) { ret = -1; goto done; }
+        if (stats_json.n > eff_cap) {
+            mnai_calc_emit_cap_abstain(jb, "result_exceeds_max_bytes", stats_json.n, eff_cap);
+        } else {
+            mnai_buf_put(jb, stats_json.d, stats_json.n);
+        }
+    } else if (has_scalar_result) {
+        mnai_buf_t sbuf; mnai_buf_init(&sbuf);
+        mnai_buf_puts(&sbuf, "{\"status\":\"ok\",\"value\":");
+        mnai_cval_write_json(&scalar_result, &sbuf);
+        if (redacted) { mnai_buf_puts(&sbuf, ",\"redacted\":true"); }
+        mnai_buf_putc(&sbuf, '}');
+        if (sbuf.bad) { mnai_buf_free(&sbuf); ret = -1; goto done; }
+        if (sbuf.n > eff_cap) {
+            mnai_calc_emit_cap_abstain(jb, "result_exceeds_max_bytes", sbuf.n, eff_cap);
+        } else {
+            mnai_buf_put(jb, sbuf.d, sbuf.n);
+        }
+        mnai_buf_free(&sbuf);
+    } else {
+        static const char k_trunc_suffix[] = ",\"truncated\":true,\"hint\":\"Output capped; add limit/group/count step or pass max_bytes.\"";
+        static const char k_redacted_suffix[] = ",\"redacted\":true";
+        mnai_buf_t body; mnai_buf_init(&body);
+        size_t shown = 0U;
+        size_t prefix_len = (sizeof("{\"status\":\"ok\",\"count\":") - 1U) +
+                            mnai_u64_dec_len((uint64_t)tab.n) +
+                            (tab.is_scalar ? (sizeof(",\"values\":[") - 1U) : (sizeof(",\"rows\":[") - 1U));
+        size_t tail_untrunc = 2U + (redacted ? (sizeof(k_redacted_suffix) - 1U) : 0U);
+        bool trunc = false;
+        size_t oversized_row_len = 0U;
+        for (size_t ri = 0U; ri < tab.n; ++ri) {
+            mnai_buf_t item; mnai_buf_init(&item);
+            if (tab.is_scalar && tab.recs[ri].n > 0U) {
+                mnai_cval_write_json(&tab.recs[ri].f[0].val, &item);
+            } else {
+                mnai_buf_putc(&item, '{');
+                for (size_t fi = 0U; fi < tab.recs[ri].n; ++fi) {
+                    if (fi > 0U) { mnai_buf_putc(&item, ','); }
+                    mnai_buf_putc(&item, '"');
+                    mnai_buf_json_esc(&item, tab.recs[ri].f[fi].name, strlen(tab.recs[ri].f[fi].name));
+                    mnai_buf_puts(&item, "\":");
+                    mnai_cval_write_json(&tab.recs[ri].f[fi].val, &item);
+                }
+                mnai_buf_putc(&item, '}');
+            }
+            if (item.bad) {
+                mnai_buf_free(&item);
+                mnai_buf_free(&body);
+                ret = -1;
+                goto done;
+            }
+            size_t tail_len = tail_untrunc;
+            if (ri + 1U < tab.n) {
+                tail_len += (sizeof(",\"shown\":") - 1U) +
+                            mnai_u64_dec_len((uint64_t)(shown + 1U)) +
+                            (sizeof(k_trunc_suffix) - 1U);
+            }
+            size_t total_len = prefix_len + body.n + item.n + (shown > 0U ? 1U : 0U) + tail_len;
+            if (total_len <= eff_cap) {
+                if (shown++) { mnai_buf_putc(&body, ','); }
+                mnai_buf_put(&body, item.d, item.n);
+                mnai_buf_free(&item);
+            } else {
+                trunc = true;
+                oversized_row_len = total_len;
+                mnai_buf_free(&item);
+                break;
+            }
+        }
+        if (shown == 0U && tab.n > 0U) {
+            mnai_buf_free(&body);
+            mnai_calc_emit_cap_abstain(jb, "row_exceeds_max_bytes", oversized_row_len, eff_cap);
+        } else {
+            mnai_buf_puts(jb, "{\"status\":\"ok\",\"count\":");
+            mnai_buf_u64(jb, (uint64_t)tab.n);
+            if (tab.is_scalar) { mnai_buf_puts(jb, ",\"values\":["); }
+            else { mnai_buf_puts(jb, ",\"rows\":["); }
+            mnai_buf_put(jb, body.d, body.n);
+            mnai_buf_putc(jb, ']');
+            if (trunc) {
+                mnai_buf_puts(jb, ",\"shown\":"); mnai_buf_u64(jb, (uint64_t)shown);
+                mnai_buf_puts(jb, k_trunc_suffix);
+            }
+            if (redacted) { mnai_buf_puts(jb, k_redacted_suffix); }
+            mnai_buf_putc(jb, '}');
+            mnai_buf_free(&body);
+        }
+    }
+
+done:
+    free(vm);
+    mnai_cval_free(&scalar_result);
+    mnai_buf_free(&stats_json);
+    mnai_ctab_free(&tab);
+    if (ret == 0 && jb->bad) { ret = -1; }
+    return ret;
 }
 
 typedef enum {
@@ -22104,7 +28325,8 @@ typedef enum {
     BOP_DIAG,
     BOP_SAN,
     BOP_DIFF,
-    BOP_GUARD
+    BOP_GUARD,
+    BOP_CALC
 } mnai_bop_kind_t;
 
 typedef enum {
@@ -22149,6 +28371,8 @@ typedef struct {
     const char *list_exts[MNAI_MAX_BATCH_ITEMS];
     size_t n_list_exts;
     bool list_summary_only;
+    size_t list_max_bytes;
+    bool list_verbose;
     /* search */
     mnai_search_req_t single_s;
     const char *ss_pats[MNAI_MAX_BATCH_ITEMS];
@@ -22422,8 +28646,9 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
         else if (strcmp(op_s, "sanitizer") == 0) { bop->kind = BOP_SAN; }
         else if (strcmp(op_s, "diff") == 0) { bop->kind = BOP_DIFF; }
         else if (strcmp(op_s, "guard_scan") == 0) { bop->kind = BOP_GUARD; }
+        else if (strcmp(op_s, "calc") == 0) { bop->kind = BOP_CALC; }
         else {
-            mnai_batch_set_err(err_msg, "UNKNOWN_OP: valid: list, search, read, query, diagnostics, sanitizer, diff, guard_scan");
+            mnai_batch_set_err(err_msg, "UNKNOWN_OP: valid: list, search, read, query, calc, diagnostics, sanitizer, diff, guard_scan");
             ret = -32602; goto cleanup;
         }
 
@@ -22476,7 +28701,8 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
         const mnai_jval_t *vrf = mnai_jobj_get(op_args, "reads_from");
         const mnai_jval_t *vpf = mnai_jobj_get(op_args, "paths_from");
         bool can_ref = (bop->kind == BOP_READ || bop->kind == BOP_DIFF ||
-                        bop->kind == BOP_GUARD || bop->kind == BOP_QUERY);
+                        bop->kind == BOP_GUARD || bop->kind == BOP_QUERY ||
+                        bop->kind == BOP_CALC);
         const mnai_jval_t *ref_slot = NULL;
         if (vrf != NULL || vpf != NULL) {
             if (!can_ref) {
@@ -22497,6 +28723,7 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
         if (ref_slot != NULL) {
             if (mnai_jobj_get(op_args, "path") != NULL || mnai_jobj_get(op_args, "reads") != NULL ||
                 mnai_jobj_get(op_args, "paths") != NULL || mnai_jobj_get(op_args, "queries") != NULL ||
+                mnai_jobj_get(op_args, "lines") != NULL || mnai_jobj_get(op_args, "rows") != NULL ||
                 mnai_jobj_get(op_args, "base") != NULL || mnai_jobj_get(op_args, "target") != NULL ||
                 mnai_jobj_get(op_args, "target_path") != NULL) {
                 mnai_batch_set_err(err_msg, "BAD_REF: ref slot is mutually exclusive with explicit path args");
@@ -22703,8 +28930,8 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
                 }
             }
         } else if (bop->kind == BOP_LIST) {
-            static const char *const lk[] = {"path", "cursor", "glob", "extensions", "summary_only"};
-            if (!mnai_obj_keys_allowed(op_args, lk, 5U)) {
+            static const char *const lk[] = {"path", "cursor", "glob", "extensions", "summary_only", "max_bytes", "verbose"};
+            if (!mnai_obj_keys_allowed(op_args, lk, 7U)) {
                 mnai_batch_set_err(err_msg, "UNKNOWN_ARG: invalid list argument");
                 ret = -32602; goto cleanup;
             }
@@ -22713,6 +28940,8 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
             const mnai_jval_t *vgl = mnai_jobj_get(op_args, "glob");
             const mnai_jval_t *vex = mnai_jobj_get(op_args, "extensions");
             const mnai_jval_t *vso = mnai_jobj_get(op_args, "summary_only");
+            const mnai_jval_t *vlmb = mnai_jobj_get(op_args, "max_bytes");
+            const mnai_jval_t *vvb = mnai_jobj_get(op_args, "verbose");
             if (vp != NULL) {
                 if (vp->type != MNAI_JSTR) { mnai_batch_set_err(err_msg, "INVALID_ARGUMENTS: invalid list path"); ret = -32602; goto cleanup; }
                 bop->path = vp->s;
@@ -22728,6 +28957,18 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
             if (vso != NULL) {
                 if (vso->type != MNAI_JBOOL) { mnai_batch_set_err(err_msg, "INVALID_ARGUMENTS: invalid summary_only"); ret = -32602; goto cleanup; }
                 bop->list_summary_only = vso->b;
+            }
+            if (vlmb != NULL) {
+                uint64_t mbv = 0ULL;
+                if (!mnai_jval_to_u64(vlmb, &mbv) || mbv < (uint64_t)MNAI_MIN_MAX_BYTES) {
+                    mnai_batch_set_err(err_msg, "INVALID_MAX_BYTES: max_bytes must be >= 256");
+                    ret = -32602; goto cleanup;
+                }
+                bop->list_max_bytes = (mbv > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)mbv;
+            }
+            if (vvb != NULL) {
+                if (vvb->type != MNAI_JBOOL) { mnai_batch_set_err(err_msg, "INVALID_ARGUMENTS: invalid verbose"); ret = -32602; goto cleanup; }
+                bop->list_verbose = vvb->b;
             }
             if (vex != NULL) {
                 if (vex->type != MNAI_JARR || vex->n > MNAI_MAX_BATCH_ITEMS) {
@@ -22917,6 +29158,47 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
             }
             if (vp != NULL) { bop->path = vp->s; }
             if (vs != NULL) { bop->source = vs->s; bop->source_len = vs->n; }
+        } else if (bop->kind == BOP_CALC) {
+            static const char *const ckk[] = {
+                "lines", "rows", "path", "mode", "format", "delimiter", "has_header", "array_path",
+                "steps", "max_bytes", "paths_from", "reads_from"
+            };
+            if (!mnai_obj_keys_allowed(op_args, ckk, sizeof(ckk) / sizeof(ckk[0]))) {
+                mnai_batch_set_err(err_msg, "UNKNOWN_ARG: invalid calc argument");
+                ret = -32602; goto cleanup;
+            }
+            const mnai_jval_t *vl = mnai_jobj_get(op_args, "lines");
+            const mnai_jval_t *vr = mnai_jobj_get(op_args, "rows");
+            const mnai_jval_t *vp = mnai_jobj_get(op_args, "path");
+            const mnai_jval_t *vst = mnai_jobj_get(op_args, "steps");
+            int scnt = (vl != NULL) + (vr != NULL) + (vp != NULL) + (bop->has_ref ? 1 : 0);
+            if (scnt != 1 || vst == NULL || vst->type != MNAI_JARR || vst->n == 0U || vst->n > MNAI_CALC_MAX_STEPS) {
+                mnai_batch_set_err(err_msg, "INVALID_ARGUMENTS: calc requires lines/rows/path and steps[]");
+                ret = -32602; goto cleanup;
+            }
+            if (vp != NULL) {
+                if (vp->type != MNAI_JSTR || vp->n == 0U) { mnai_batch_set_err(err_msg, "INVALID_ARGUMENTS: invalid calc path"); ret = -32602; goto cleanup; }
+                bop->path = vp->s;
+            } else if (vr != NULL) {
+                if (vr->type != MNAI_JSTR || vr->n == 0U) { mnai_batch_set_err(err_msg, "INVALID_ARGUMENTS: invalid calc rows path"); ret = -32602; goto cleanup; }
+                bop->path = vr->s;
+            } else if (vl != NULL) {
+                if (vl->type == MNAI_JSTR && vl->n > 0U) {
+                    bop->path = vl->s;
+                } else if (vl->type == MNAI_JARR && vl->n > 0U && vl->n <= MNAI_MAX_BATCH_ITEMS) {
+                    for (size_t k = 0U; k < vl->n; ++k) {
+                        if (vl->items[k]->type != MNAI_JSTR || vl->items[k]->n == 0U) {
+                            mnai_batch_set_err(err_msg, "INVALID_ARGUMENTS: invalid calc lines item");
+                            ret = -32602; goto cleanup;
+                        }
+                        bop->paths[k] = vl->items[k]->s;
+                    }
+                    bop->n_paths = vl->n;
+                } else {
+                    mnai_batch_set_err(err_msg, "INVALID_ARGUMENTS: invalid calc lines");
+                    ret = -32602; goto cleanup;
+                }
+            }
         }
     }
 
@@ -23030,6 +29312,16 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
             }
         } else if (bop->kind == BOP_DIAG || bop->kind == BOP_SAN) {
             if (bop->path != NULL) { denied = mnai_batch_path_is_denied(bop->path); }
+        } else if (bop->kind == BOP_CALC) {
+            if (!bop->has_ref) {
+                if (bop->n_paths > 0U) {
+                    for (size_t k = 0U; k < bop->n_paths; ++k) {
+                        if (mnai_batch_path_is_denied(bop->paths[k])) { denied = true; break; }
+                    }
+                } else {
+                    denied = mnai_batch_path_is_denied(bop->path);
+                }
+            }
         }
         bop->static_denied = denied;
         if (bop->has_ref) {
@@ -23275,8 +29567,11 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
                 orc = mnai_search_v2_ex(&bop->single_s, &nfa_steps_left, rem, &caps[i], &one);
             }
         } else if (bop->kind == BOP_LIST) {
+            size_t eff_lmb = (bop->list_max_bytes > 0U) ? bop->list_max_bytes : 0U;
+            if (eff_lmb > rem) { eff_lmb = rem; }
             orc = mnai_op_list_core(bop->path != NULL ? bop->path : "", bop->cursor, bop->list_glob,
-                                    bop->list_exts, bop->n_list_exts, bop->list_summary_only, &caps[i], &one);
+                                    bop->list_exts, bop->n_list_exts, bop->list_summary_only,
+                                    eff_lmb, bop->list_verbose, &caps[i], &one);
         } else if (bop->kind == BOP_QUERY) {
             if (bop->has_ref) {
                 mnai_qreq_t qreqs[MNAI_MAX_REF_ITEMS];
@@ -23371,6 +29666,17 @@ static int mnai_op_batch_jval(const mnai_jval_t *args, mnai_buf_t *jb, char err_
                 orc = mnai_op_sanitizer_summarize(data_p, data_n, &one);
             }
             free(loaded);
+        } else if (bop->kind == BOP_CALC) {
+            char cerr[256] = {0};
+            int crc = mnai_op_calc_jval(bop->args, bop->has_ref ? taken_paths : NULL, bop->has_ref ? n_taken : 0U, rem, &one, cerr);
+            if (crc == 0) { orc = 0; }
+            else if (crc == -32001) { orc = -2; }
+            else if (crc == -32602) {
+                mnai_buf_puts(&one, "{\"status\":\"ERROR\",\"reason\":\"");
+                mnai_buf_json_esc(&one, cerr[0] ? cerr : "INVALID_ARGUMENTS", strlen(cerr[0] ? cerr : "INVALID_ARGUMENTS"));
+                mnai_buf_puts(&one, "\"}");
+                orc = 0;
+            } else { orc = -1; }
         }
 
         if (orc != 0) {
@@ -23493,19 +29799,20 @@ cleanup:
 static void mnai_emit_tools_list(const char *id_s, bool read_only, bool compact_mcp) {
     const char *ro = "{\"readOnlyHint\":true,\"openWorldHint\":false}";
     const char *rw = "{\"destructiveHint\":false,\"openWorldHint\":false}";
-    const char *batch_schema = ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"ops\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"op\":{\"type\":\"string\",\"enum\":[\"list\",\"search\",\"read\",\"query\",\"diagnostics\",\"sanitizer\",\"diff\",\"guard_scan\"]},\"args\":{\"type\":\"object\"}},\"required\":[\"op\"]}},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256},\"stop_on_error\":{\"type\":\"boolean\"}},\"required\":[\"ops\"],\"additionalProperties\":false}}";
+    const char *batch_schema = ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"ops\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"op\":{\"type\":\"string\",\"enum\":[\"list\",\"search\",\"read\",\"query\",\"calc\",\"diagnostics\",\"sanitizer\",\"diff\",\"guard_scan\"]},\"args\":{\"type\":\"object\"}},\"required\":[\"op\"]}},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256},\"stop_on_error\":{\"type\":\"boolean\"}},\"required\":[\"ops\"],\"additionalProperties\":false}}";
+    const char *calc_schema = ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"lines\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"string\"}}]},\"rows\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"lines\",\"rows\"]},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"csv\",\"tsv\",\"dsv\",\"json\",\"jsonl\",\"ndjson\"]},\"delimiter\":{\"type\":\"string\"},\"has_header\":{\"type\":\"boolean\"},\"array_path\":{\"type\":\"string\"},\"steps\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":24,\"items\":{\"type\":\"object\"}},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256}},\"required\":[\"steps\"],\"additionalProperties\":false}}";
     const char *stage_schema = ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"object\",\"properties\":{\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"},\"replacement\":{\"type\":\"string\"},\"old_text\":{\"type\":\"string\"},\"new_text\":{\"type\":\"string\"}}}},\"files\":{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"edits\":{\"type\":\"array\",\"maxItems\":64,\"items\":{\"type\":\"object\"}},\"expected_base_sha256\":{\"type\":\"string\"}},\"required\":[\"path\"]}},\"dry_run\":{\"type\":\"boolean\"},\"include_diff\":{\"type\":\"boolean\"},\"checkpoint\":{\"type\":\"boolean\"},\"expected_base_sha256\":{\"type\":\"string\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256}},\"required\":[\"dry_run\"],\"additionalProperties\":false}}";
     mnai_buf_t b; mnai_buf_init(&b);
     mnai_buf_puts(&b, "{\"jsonrpc\":\"2.0\",\"id\":"); mnai_buf_puts(&b, id_s);
     mnai_buf_puts(&b, ",\"result\":{\"tools\":[");
     if (compact_mcp) {
         /* 1. workspace_batch */
-        mnai_buf_puts(&b, "{\"name\":\"workspace_batch\",\"description\":\"1..16 RO ops ({id?,op,args}): list(path,glob,summary_only,cursor), search(pattern,path,glob,exclude_glob,regex,ignore_case,whole_word,group_by:file|match,count_only,context_lines,searches[]), read(path,start_line,end_line,reads[],reads_from), query(path,format,delimiter,has_header,headers[],array_path,filters:[{field,op:eq|ne|eq_ci|contains|icontains|starts_with|in|gt|gte|lt|lte|num_eq|num_ne|is_null|not_null|array_contains,value}],group_by[],aggregates:[count(*)|sum|avg|min|max|count_distinct|median|pNN],having[],order_by,select[],limit,offset,count_only,schema_only,queries[],paths_from), diagnostics(path,source,format,severity,code,glob,limit,summary_only,group_by:code|file|location,min_count,action:summarize|expand,expected_sha256), sanitizer(path,source), diff(path,target_path,base,target,paths[],paths_from,max_bytes,compact), guard_scan(path,paths[],paths_from). Pipe: reads_from/paths_from='<id>.files|match_paths|match_ranges|diag_files'|{ref,max_items<=32,context_lines}. Rel paths.\",\"annotations\":");
+        mnai_buf_puts(&b, "{\"name\":\"workspace_batch\",\"description\":\"1..16 RO ops ({id?,op,args}; per-op args.max_bytes:3584[256..65536]; list/search next_cursor->args.cursor). calc(lines:p|p[]|rows:p,steps:[grep|extract|parse_json|split|where|derive|set|map|select|distinct|group|sort|top|limit|offset|count|sum|avg|min|max|median|pNN|stats]). list(path,glob,summary_only,cursor,verbose), search(pattern,path,glob,regex,ignore_case,whole_word,group_by:file|match,count_only,context_lines,verbose), read(path,start_line,end_line,reads[]), query(path,filters:[{field,op:eq|ne|contains|in|gt|lt,value}],group_by[],aggregates:[count|sum|avg|min|max|count_distinct|median|pNN],having[],order_by,select[],limit,count_only,schema_only), diagnostics(path,source,severity:fatal_error|non_fatal_error|error|warning|note,code,message_contains,glob,limit,summary_only,include_breakdowns,group_by:code|file|file_line|location,min_count,action:summarize|expand,expected_sha256), sanitizer(path,source), diff(path,paths[],target_path,base,target,compact), guard_scan(path,paths[]). Pipe: reads_from|paths_from='<id>.files|match_paths|match_ranges|diag_files'.\",\"annotations\":");
         mnai_buf_puts(&b, ro);
         mnai_buf_puts(&b, batch_schema);
         if (!read_only) {
             /* 2. workspace_stage_edit */
-            mnai_buf_puts(&b, ",{\"name\":\"workspace_stage_edit\",\"description\":\"Stage edits in .mnai-stage/: path/files[]<=16, edits[]/content, include_diff, checkpoint, expected_base_sha256.\",\"annotations\":");
+            mnai_buf_puts(&b, ",{\"name\":\"workspace_stage_edit\",\"description\":\"Stage .mnai-stage/: path/files[]<=16, edits[]/content, include_diff, checkpoint, expected_base_sha256.\",\"annotations\":");
             mnai_buf_puts(&b, rw);
             mnai_buf_puts(&b, stage_schema);
         }
@@ -23515,43 +29822,48 @@ static void mnai_emit_tools_list(const char *id_s, bool read_only, bool compact_
         mnai_buf_puts(&b, ro);
         mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"},\"reads\":{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"start_line\":{\"type\":\"integer\"},\"end_line\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}},\"additionalProperties\":false}},");
         /* 2. workspace_search */
-        mnai_buf_puts(&b, "{\"name\":\"workspace_search\",\"description\":\"Search UTF-8/searches[]<=8.\",\"annotations\":");
+        mnai_buf_puts(&b, "{\"name\":\"workspace_search\",\"description\":\"Search UTF-8/searches[]<=8 (3.5KB default soft cap).\",\"annotations\":");
         mnai_buf_puts(&b, ro);
-        mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"glob\":{\"type\":\"string\"},\"exclude_glob\":{\"type\":\"string\"},\"regex\":{\"type\":\"boolean\"},\"ignore_case\":{\"type\":\"boolean\"},\"whole_word\":{\"type\":\"boolean\"},\"group_by\":{\"type\":\"string\",\"enum\":[\"file\",\"match\"]},\"count_only\":{\"type\":\"boolean\"},\"context_lines\":{\"type\":\"integer\",\"maximum\":20},\"cursor\":{\"type\":\"string\"},\"searches\":{\"type\":\"array\",\"maxItems\":8,\"items\":{\"type\":\"object\"}}},\"additionalProperties\":false}},");
+        mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"},\"glob\":{\"type\":\"string\"},\"exclude_glob\":{\"type\":\"string\"},\"regex\":{\"type\":\"boolean\"},\"ignore_case\":{\"type\":\"boolean\"},\"whole_word\":{\"type\":\"boolean\"},\"group_by\":{\"type\":\"string\",\"enum\":[\"file\",\"match\"]},\"count_only\":{\"type\":\"boolean\"},\"context_lines\":{\"type\":\"integer\",\"maximum\":20},\"cursor\":{\"type\":\"string\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256},\"verbose\":{\"type\":\"boolean\"},\"searches\":{\"type\":\"array\",\"maxItems\":8,\"items\":{\"type\":\"object\"}}},\"additionalProperties\":false}},");
         /* 3. workspace_list */
-        mnai_buf_puts(&b, "{\"name\":\"workspace_list\",\"description\":\"List files.\",\"annotations\":");
+        mnai_buf_puts(&b, "{\"name\":\"workspace_list\",\"description\":\"List files (3.5KB default soft cap).\",\"annotations\":");
         mnai_buf_puts(&b, ro);
-        mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"glob\":{\"type\":\"string\"},\"summary_only\":{\"type\":\"boolean\"},\"cursor\":{\"type\":\"string\"}},\"additionalProperties\":false}},");
+        mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"glob\":{\"type\":\"string\"},\"summary_only\":{\"type\":\"boolean\"},\"cursor\":{\"type\":\"string\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256},\"verbose\":{\"type\":\"boolean\"}},\"additionalProperties\":false}},");
         /* 4. workspace_query */
         mnai_buf_puts(&b, "{\"name\":\"workspace_query\",\"description\":\"Query CSV/TSV/DSV/JSON/JSONL/queries[]<=16: count/sum/avg/min/max/count_distinct/median/pNN.\",\"annotations\":");
         mnai_buf_puts(&b, ro);
-        mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"csv\",\"tsv\",\"dsv\",\"json\",\"jsonl\",\"ndjson\"]},\"delimiter\":{\"type\":\"string\"},\"has_header\":{\"type\":\"boolean\"},\"headers\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"array_path\":{\"type\":\"string\"},\"filters\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\"},\"op\":{\"type\":\"string\",\"enum\":[\"eq\",\"ne\",\"eq_ci\",\"contains\",\"icontains\",\"starts_with\",\"in\",\"gt\",\"gte\",\"lt\",\"lte\",\"num_eq\",\"num_ne\",\"is_null\",\"not_null\",\"array_contains\"]},\"value\":{}},\"required\":[\"field\"]}},\"group_by\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"aggregates\":{\"type\":\"array\",\"items\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"object\"}]}},\"having\":{\"type\":\"array\",\"maxItems\":4,\"items\":{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\"},\"op\":{\"type\":\"string\"},\"value\":{}},\"required\":[\"field\"]}},\"order_by\":{\"type\":\"string\"},\"select\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"limit\":{\"type\":\"integer\",\"maximum\":200},\"offset\":{\"type\":\"integer\"},\"count_only\":{\"type\":\"boolean\"},\"schema_only\":{\"type\":\"boolean\"},\"queries\":{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"object\"}}},\"additionalProperties\":false}},");
-        /* 5. workspace_diff */
+        mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"csv\",\"tsv\",\"dsv\",\"json\",\"jsonl\",\"ndjson\"]},\"delimiter\":{\"type\":\"string\"},\"has_header\":{\"type\":\"boolean\"},\"headers\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"array_path\":{\"type\":\"string\"},\"filters\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\"},\"op\":{\"type\":\"string\",\"enum\":[\"eq\",\"ne\",\"eq_ci\",\"contains\",\"icontains\",\"starts_with\",\"in\",\"gt\",\"gte\",\"lt\",\"lte\",\"num_eq\",\"num_ne\",\"is_null\",\"not_null\",\"array_contains\"]},\"value\":{}},\"required\":[\"field\"]}},\"group_by\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"aggregates\":{\"type\":\"array\",\"items\":{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"object\"}]}},\"having\":{\"type\":\"array\",\"maxItems\":4,\"items\":{\"type\":\"object\",\"properties\":{\"field\":{\"type\":\"string\"},\"op\":{\"type\":\"string\"},\"value\":{}},\"required\":[\"field\"]}},\"order_by\":{\"type\":\"string\"},\"select\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"limit\":{\"type\":\"integer\",\"maximum\":200},\"offset\":{\"type\":\"integer\"},\"count_only\":{\"type\":\"boolean\"},\"schema_only\":{\"type\":\"boolean\"},\"include_rows\":{\"type\":\"boolean\"},\"include_meta\":{\"type\":\"boolean\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256},\"queries\":{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"object\"}}},\"additionalProperties\":false}},");
+        /* 5. workspace_calc */
+        mnai_buf_puts(&b, "{\"name\":\"workspace_calc\",\"description\":\"Post-redaction pipeline on lines (path|paths[]) or rows (CSV/TSV/JSON/JSONL): grep, extract(?P<k>...), where, map, set, distinct, group(composite), sort, limit, count/sum/avg/min/max/median/pNN/stats.\",\"annotations\":");
+        mnai_buf_puts(&b, ro);
+        mnai_buf_puts(&b, calc_schema);
+        mnai_buf_putc(&b, ',');
+        /* 6. workspace_diff */
         mnai_buf_puts(&b, "{\"name\":\"workspace_diff\",\"description\":\"Diff staged/paths[]<=16/base+target.\",\"annotations\":");
         mnai_buf_puts(&b, ro);
         mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"paths\":{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"string\"}},\"target_path\":{\"type\":\"string\"},\"base\":{\"type\":\"string\"},\"target\":{\"type\":\"string\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256},\"compact\":{\"type\":\"boolean\"}},\"additionalProperties\":false}},");
-        /* 6. workspace_guard_scan */
+        /* 7. workspace_guard_scan */
         mnai_buf_puts(&b, "{\"name\":\"workspace_guard_scan\",\"description\":\"Scan path/paths[]<=16 secrets.\",\"annotations\":");
         mnai_buf_puts(&b, ro);
         mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"paths\":{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"string\"}}},\"additionalProperties\":false}},");
-        /* 7. workspace_diagnostics */
-        mnai_buf_puts(&b, "{\"name\":\"workspace_diagnostics\",\"description\":\"Logs->by_code,by_file,groups/JSONL.\",\"annotations\":");
+        /* 8. workspace_diagnostics */
+        mnai_buf_puts(&b, "{\"name\":\"workspace_diagnostics\",\"description\":\"Logs->counts,groups(code|file|file_line|location)/JSONL.\",\"annotations\":");
         mnai_buf_puts(&b, ro);
-        mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"jsonl\",\"compiler_text\"]},\"severity\":{\"type\":\"string\",\"enum\":[\"all\",\"error\",\"warning\",\"note\"]},\"code\":{\"type\":\"string\"},\"glob\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"maximum\":200},\"summary_only\":{\"type\":\"boolean\"},\"group_by\":{\"type\":\"string\",\"enum\":[\"code\",\"file\",\"location\"]},\"min_count\":{\"type\":\"integer\",\"minimum\":1},\"action\":{\"type\":\"string\",\"enum\":[\"summarize\",\"expand\"]},\"expected_sha256\":{\"type\":\"string\"}},\"additionalProperties\":false}},");
-        /* 8. workspace_sanitizer */
+        mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"auto\",\"jsonl\",\"compiler_text\"]},\"severity\":{\"type\":\"string\",\"enum\":[\"all\",\"error\",\"fatal_error\",\"non_fatal_error\",\"warning\",\"note\"]},\"code\":{\"type\":\"string\"},\"message_contains\":{\"type\":\"string\"},\"glob\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"maximum\":200},\"summary_only\":{\"type\":\"boolean\"},\"group_by\":{\"type\":\"string\",\"enum\":[\"code\",\"file\",\"file_line\",\"location\"]},\"min_count\":{\"type\":\"integer\",\"minimum\":1},\"include_breakdowns\":{\"type\":\"boolean\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":256},\"action\":{\"type\":\"string\",\"enum\":[\"summarize\",\"expand\"]},\"expected_sha256\":{\"type\":\"string\"}},\"additionalProperties\":false}},");
+        /* 9. workspace_sanitizer */
         mnai_buf_puts(&b, "{\"name\":\"workspace_sanitizer\",\"description\":\"Reduce sanitizer traces.\",\"annotations\":");
         mnai_buf_puts(&b, ro);
         mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"}},\"additionalProperties\":false}},");
-        /* 9. workspace_batch */
-        mnai_buf_puts(&b, "{\"name\":\"workspace_batch\",\"description\":\"1..16 RO ops + reads_from/paths_from (<id>.files|match_paths|match_ranges|diag_files<=32).\",\"annotations\":");
+        /* 10. workspace_batch */
+        mnai_buf_puts(&b, "{\"name\":\"workspace_batch\",\"description\":\"1..16 RO ops (incl. calc) + reads_from/paths_from (<id>.files|match_paths|match_ranges|diag_files<=32).\",\"annotations\":");
         mnai_buf_puts(&b, ro);
         mnai_buf_puts(&b, batch_schema);
         if (!read_only) {
-            /* 10. workspace_stage_edit */
+            /* 11. workspace_stage_edit */
             mnai_buf_puts(&b, ",{\"name\":\"workspace_stage_edit\",\"description\":\"Stage edits in .mnai-stage/.\",\"annotations\":");
             mnai_buf_puts(&b, rw);
             mnai_buf_puts(&b, stage_schema);
-            /* 11. workspace_checkpoint */
+            /* 12. workspace_checkpoint */
             mnai_buf_puts(&b, ",{\"name\":\"workspace_checkpoint\",\"description\":\"Snapshot .mnai-stage/checkpoint.json.\",\"annotations\":");
             mnai_buf_puts(&b, rw);
             mnai_buf_puts(&b, ",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}");
@@ -23587,6 +29899,7 @@ static bool mnai_mcp_is_path_key(const char *k) {
            strcmp(k, "scope") == 0 || strcmp(k, "file_path") == 0 ||
            strcmp(k, "filepath") == 0 || strcmp(k, "file") == 0 ||
            strcmp(k, "dir") == 0 || strcmp(k, "directory") == 0 ||
+           strcmp(k, "lines") == 0 || strcmp(k, "rows") == 0 ||
            strcmp(k, "glob") == 0 || strcmp(k, "include_glob") == 0 ||
            strcmp(k, "file_glob") == 0 || strcmp(k, "exclude_glob") == 0;
 }
@@ -23605,7 +29918,7 @@ static bool mnai_mcp_item_obj_has_secret(const mnai_jval_t *obj) {
             mnai_has_secret_prefix_ex(k, strlen(k), true, true)) { return true; }
         if (mnai_mcp_is_path_key(k) && v != NULL && v->type == MNAI_JSTR) {
             if (v->pem_masked || mnai_mcp_path_str_has_secret(v->s, v->n)) { return true; }
-        } else if (strcmp(k, "paths") == 0 && v != NULL && v->type == MNAI_JARR) {
+        } else if ((strcmp(k, "paths") == 0 || strcmp(k, "lines") == 0 || strcmp(k, "rows") == 0) && v != NULL && v->type == MNAI_JARR) {
             if (v->pem_masked) { return true; }
             for (size_t j = 0U; j < v->n; ++j) {
                 const mnai_jval_t *el = v->items[j];
@@ -23643,7 +29956,7 @@ static bool mnai_mcp_args_has_secret(const mnai_jval_t *args) {
             mnai_has_secret_prefix_ex(k, strlen(k), true, true)) { return true; }
         if (mnai_mcp_is_path_key(k) && v != NULL && v->type == MNAI_JSTR) {
             if (v->pem_masked || mnai_mcp_path_str_has_secret(v->s, v->n)) { return true; }
-        } else if (strcmp(k, "paths") == 0 && v != NULL && v->type == MNAI_JARR) {
+        } else if ((strcmp(k, "paths") == 0 || strcmp(k, "lines") == 0 || strcmp(k, "rows") == 0) && v != NULL && v->type == MNAI_JARR) {
             if (v->pem_masked) { return true; }
             for (size_t j = 0U; j < v->n; ++j) {
                 const mnai_jval_t *el = v->items[j];
@@ -23737,11 +30050,11 @@ static int mnai_mcp_serve(bool allow_stage, bool read_only, bool raw_parity, boo
             if (strcmp(mth, "initialize") == 0) {
                 const char *instr = compact_mcp
                     ? (read_only
-                        ? "Use workspace_batch(ops[],max_bytes>=256,stop_on_error) to run 1..16 read-only ops (list,search,read,query,diagnostics,sanitizer,diff,guard_scan) with DAG reads_from/paths_from piping. Relative paths only."
-                        : "Use workspace_batch(ops[],max_bytes>=256) for 1..16 RO ops+piping, and workspace_stage_edit(path/files[],edits[]/content,dry_run,include_diff,checkpoint,max_bytes>=256). Relative paths only.")
+                        ? "Use workspace_batch(ops[]) for 1..16 RO ops+piping. Prefer op:calc for logs/CSV/JSON counts, captures, distinct, group-by & stats; ranged op:read for code. Rel paths."
+                        : "Use workspace_batch(ops[]) for 1..16 RO ops+piping (prefer op:calc for logs/data; ranged op:read for code) & workspace_stage_edit(path/files[],edits[]/content,dry_run,include_diff,checkpoint). Rel paths.")
                     : (read_only
-                        ? "Prefer workspace_batch(ops[],reads_from/paths_from) for multi-step reads. Single tools: workspace_query(filters,group_by,aggregates), workspace_search(pattern,regex,glob). Relative paths only."
-                        : "Prefer workspace_batch(ops[],reads_from/paths_from) for multi-step reads. Single tools: workspace_query(filters,group_by,aggregates), workspace_search(pattern,regex,glob), workspace_stage_edit(files[],include_diff,checkpoint). Relative paths only.");
+                        ? "Prefer workspace_batch(ops[],reads_from/paths_from) for multi-step reads and workspace_calc for log/CSV/JSON counts, captures, distinct, group-by & percentiles. Rel paths."
+                        : "Prefer workspace_batch(ops[],reads_from/paths_from) for multi-step reads, workspace_calc for log/CSV/JSON analysis, and workspace_stage_edit(files[],include_diff,checkpoint). Rel paths.");
                 printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2025-11-25\",\"supportedVersions\":[\"2025-11-25\"],\"serverInfo\":{\"name\":\"mnai\",\"version\":\"%s\"},\"capabilities\":{\"tools\":{}},\"instructions\":\"%s\"}}\n", id_s, MNAI_VERSION, instr);
             } else if (strcmp(mth, "ping") == 0) {
                 printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\n", id_s);
@@ -23824,6 +30137,45 @@ static int mnai_mcp_serve(bool allow_stage, bool read_only, bool raw_parity, boo
                 fflush(stdout);
                 continue;
             }
+            if (strcmp(tn, "workspace_calc") == 0) {
+                bool frame_clean = !mnai_mcp_req_has_secret(req);
+                bool under_cap = (max_calls == 0ULL) ? true : (calls <= max_calls);
+                if (!mnai_eval_tool_gate(mnai_is_allowed_mcp_tool(tn), true, true, frame_clean, under_cap, true)) {
+                    mnai_jval_free(req); mnai_mcp_err(id_s, -32001, "DENY"); fflush(stdout); continue;
+                }
+                if (vargs == NULL) {
+                    mnai_jval_free(req); mnai_mcp_err(id_s, -32602, "INVALID_ARGUMENTS"); fflush(stdout); continue;
+                }
+                mnai_buf_t cres; mnai_buf_init(&cres);
+                char cerr[256] = {0};
+                int crc = mnai_op_calc_jval(args, NULL, 0U, 0U, &cres, cerr);
+                if (crc == 0 && cres.d != NULL && !cres.bad) {
+                    if (raw_parity) {
+                        printf("{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\n", id_s, cres.d);
+                    } else {
+                        mnai_buf_t wrap; mnai_buf_init(&wrap);
+                        mnai_buf_puts(&wrap, "{\"jsonrpc\":\"2.0\",\"id\":"); mnai_buf_puts(&wrap, id_s);
+                        mnai_buf_puts(&wrap, ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"");
+                        mnai_buf_json_esc(&wrap, cres.d, cres.n);
+                        mnai_buf_puts(&wrap, "\"}],\"structuredContent\":");
+                        mnai_buf_put(&wrap, cres.d, cres.n);
+                        mnai_buf_puts(&wrap, ",\"isError\":false}}\n");
+                        if (!wrap.bad && wrap.d != NULL) { (void)fwrite(wrap.d, 1U, wrap.n, stdout); }
+                        else { mnai_mcp_err(id_s, -32001, "INTERNAL_ERROR"); }
+                        mnai_buf_free(&wrap);
+                    }
+                } else if (crc == -32001) {
+                    mnai_mcp_err(id_s, -32001, "DENY");
+                } else if (crc == -32602) {
+                    mnai_mcp_err(id_s, -32602, cerr[0] ? cerr : "INVALID_ARGUMENTS");
+                } else {
+                    mnai_mcp_err(id_s, -32002, "IO_OR_NOT_FOUND");
+                }
+                mnai_buf_free(&cres);
+                mnai_jval_free(req);
+                fflush(stdout);
+                continue;
+            }
             bool is_read = (strcmp(tn, "workspace_read") == 0);
             bool is_search = (strcmp(tn, "workspace_search") == 0);
             bool is_list = (strcmp(tn, "workspace_list") == 0);
@@ -23853,6 +30205,8 @@ static int mnai_mcp_serve(bool allow_stage, bool read_only, bool raw_parity, boo
             const char *list_exts[MNAI_MAX_BATCH_ITEMS] = {NULL};
             size_t n_list_exts = 0U;
             bool list_summary_only = false;
+            size_t list_max_bytes = 0U;
+            bool list_verbose = false;
             const char *cursor_s = NULL;
             const char *guard_paths[MNAI_MAX_BATCH_ITEMS] = {NULL};
             size_t n_guard_paths = 0U;
@@ -23959,7 +30313,7 @@ static int mnai_mcp_serve(bool allow_stage, bool read_only, bool raw_parity, boo
                         }
                     }
                 } else {
-                    static const char *const sadv[] = {"pattern", "path", "glob", "exclude_glob", "regex", "ignore_case", "whole_word", "group_by", "count_only", "context_lines", "cursor", "searches"};
+                    static const char *const sadv[] = {"pattern", "path", "glob", "exclude_glob", "regex", "ignore_case", "whole_word", "group_by", "count_only", "context_lines", "cursor", "max_bytes", "verbose", "searches"};
                     bad_arg_key = mnai_find_unknown_key(args, sadv, sizeof(sadv) / sizeof(sadv[0]));
                     schema_ok = (vargs != NULL) && mnai_parse_search_req_jval(args, &single_s, ss_pats, ss_exts, false);
                     if (schema_ok) { bad_arg_key = NULL; }
@@ -23970,20 +30324,28 @@ static int mnai_mcp_serve(bool allow_stage, bool read_only, bool raw_parity, boo
                     }
                 }
             } else if (is_list) {
-                static const char *const lk[] = {"path", "cursor", "glob", "extensions", "summary_only"};
-                static const char *const ladv[] = {"path", "glob", "summary_only", "cursor"};
-                bad_arg_key = mnai_find_unknown_key(args, lk, 5U);
-                if (bad_arg_key != NULL) { valid_arg_keys = ladv; n_valid_arg_keys = 4U; }
+                static const char *const lk[] = {"path", "cursor", "glob", "extensions", "summary_only", "max_bytes", "verbose"};
+                static const char *const ladv[] = {"path", "glob", "summary_only", "cursor", "max_bytes", "verbose"};
+                bad_arg_key = mnai_find_unknown_key(args, lk, 7U);
+                if (bad_arg_key != NULL) { valid_arg_keys = ladv; n_valid_arg_keys = 6U; }
                 schema_ok = (bad_arg_key == NULL);
                 const mnai_jval_t *vp = mnai_jobj_get(args, "path");
                 const mnai_jval_t *vcur = mnai_jobj_get(args, "cursor");
                 const mnai_jval_t *vgl = mnai_jobj_get(args, "glob");
                 const mnai_jval_t *vex = mnai_jobj_get(args, "extensions");
                 const mnai_jval_t *vso = mnai_jobj_get(args, "summary_only");
+                const mnai_jval_t *vlmb = mnai_jobj_get(args, "max_bytes");
+                const mnai_jval_t *vvb = mnai_jobj_get(args, "verbose");
                 if (vp != NULL) { if (vp->type != MNAI_JSTR) { schema_ok = false; } else { tp = vp->s; } }
                 if (vcur != NULL) { if (vcur->type != MNAI_JSTR) { schema_ok = false; } else { cursor_s = vcur->s; } }
                 if (vgl != NULL) { if (vgl->type != MNAI_JSTR || vgl->n > 256U) { schema_ok = false; } else { list_glob = vgl->s; } }
                 if (vso != NULL) { if (vso->type != MNAI_JBOOL) { schema_ok = false; } else { list_summary_only = vso->b; } }
+                if (vlmb != NULL) {
+                    uint64_t mbv = 0ULL;
+                    if (!mnai_jval_to_u64(vlmb, &mbv) || mbv < (uint64_t)MNAI_MIN_MAX_BYTES) { schema_ok = false; }
+                    else { list_max_bytes = (mbv > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)mbv; }
+                }
+                if (vvb != NULL) { if (vvb->type != MNAI_JBOOL) { schema_ok = false; } else { list_verbose = vvb->b; } }
                 if (vex != NULL) {
                     if (vex->type != MNAI_JARR || vex->n > MNAI_MAX_BATCH_ITEMS) { schema_ok = false; }
                     else {
@@ -24045,7 +30407,7 @@ static int mnai_mcp_serve(bool allow_stage, bool read_only, bool raw_parity, boo
                         n_batch_qs = vqs->n;
                     }
                 } else {
-                    static const char *const qadv[] = {"path", "format", "delimiter", "has_header", "headers", "array_path", "filters", "group_by", "aggregates", "having", "order_by", "select", "limit", "offset", "count_only", "schema_only", "queries"};
+                    static const char *const qadv[] = {"path", "format", "delimiter", "has_header", "headers", "array_path", "filters", "group_by", "aggregates", "having", "order_by", "select", "limit", "offset", "count_only", "schema_only", "include_rows", "include_meta", "max_bytes", "queries"};
                     bad_arg_key = mnai_find_unknown_key(args, qadv, sizeof(qadv) / sizeof(qadv[0]));
                     schema_ok = (vargs != NULL) && mnai_parse_qreq_from_jval(args, &single_q, sq_flts, sq_gb, sq_sel, sq_hdr, sq_aggs, sq_hav, sq_in, false);
                     if (schema_ok) { bad_arg_key = NULL; }
@@ -24279,7 +30641,7 @@ static int mnai_mcp_serve(bool allow_stage, bool read_only, bool raw_parity, boo
                 if (n_batch_ss > 0U) { orc = mnai_op_search_batch(batch_ss, n_batch_ss, &res); }
                 else { orc = mnai_search_v2(&single_s, &res); }
             } else if (is_list) {
-                orc = mnai_op_list_ex(tp != NULL ? tp : "", cursor_s, list_glob, list_exts, n_list_exts, list_summary_only, &res);
+                orc = mnai_op_list_ex(tp != NULL ? tp : "", cursor_s, list_glob, list_exts, n_list_exts, list_summary_only, list_max_bytes, list_verbose, &res);
             } else if (is_query) {
                 if (query_is_batch) {
                     orc = mnai_op_query_batch(tp, batch_qs, n_batch_qs, &res);
@@ -24435,7 +30797,8 @@ static bool mnai_is_workspace_cli_cmd(const char *c) {
            strcmp(c, "code_slice") == 0 || strcmp(c, "code-slice") == 0 ||
            strcmp(c, "transcript_slice") == 0 || strcmp(c, "transcript-slice") == 0 ||
            strcmp(c, "clean") == 0 || strcmp(c, "diff_slice") == 0 ||
-           strcmp(c, "diff-slice") == 0 || strcmp(c, "batch") == 0;
+           strcmp(c, "diff-slice") == 0 || strcmp(c, "batch") == 0 ||
+           strcmp(c, "calc") == 0;
 }
 
 int main(int argc, char **argv) {
@@ -24446,7 +30809,7 @@ int main(int argc, char **argv) {
     if (argc > 0 && argv[0] != NULL && argv[0][0] == '.' && (argv[0][1] == '/' || argv[0][1] == '\\') && argv[0][2] != '\0' && strchr(argv[0] + 2, '/') == NULL && strchr(argv[0] + 2, '\\') == NULL) { g_mnai_self_leaf = argv[0] + 2; }
     const char *c = (argc > 1) ? argv[1] : "help";
     if (strcmp(c, "help") == 0 || strcmp(c, "--help") == 0 || strcmp(c, "-h") == 0) {
-        printf("mnai %s (Machine-Native AI Toolkit, Apache-2.0)\ncode-slice FILE FIRST LAST | transcript-slice FILE FIRST LAST (1-based, inclusive)\nread | search | list | query | batch | stage | stage-status | apply | discard | diff | guard | diagnostics | sanitizer | hook | fold | unfold | ctx-meter | mcp-serve | selftest\n", MNAI_VERSION);
+        printf("mnai %s (Machine-Native AI Toolkit, Apache-2.0)\ncode-slice FILE FIRST LAST | transcript-slice FILE FIRST LAST (1-based, inclusive)\nread | search | list | query | calc | batch | stage | stage-status | apply | discard | diff | guard | diagnostics | sanitizer | hook | fold | unfold | ctx-meter | mcp-serve | selftest\n", MNAI_VERSION);
         return 0;
     }
     if (mnai_is_workspace_cli_cmd(c) && mnai_cwd_is_secret()) {
@@ -24458,24 +30821,26 @@ int main(int argc, char **argv) {
         for (int k = 2; k < argc; ++k) {
             if (argv[k] != NULL && strcmp(argv[k], "--agy") == 0) { saw_agy = true; break; }
         }
-        bool is_agy = false, is_claude = false, reroute = false, guard_only = false, compact_mcp = false, bad_args = false;
+        bool is_agy = false, is_claude = false, reroute = false, guard_only = false, seen_compact = false, seen_full = false, bad_args = false;
         for (int k = 2; k < argc; ++k) {
             if (strcmp(argv[k], "--agy") == 0 && !is_agy) { is_agy = true; }
             else if (strcmp(argv[k], "--claude") == 0 && !is_claude) { is_claude = true; }
             else if (strcmp(argv[k], "--reroute") == 0 && !reroute) { reroute = true; }
             else if (strcmp(argv[k], "--guard-only") == 0 && !guard_only) { guard_only = true; }
-            else if (strcmp(argv[k], "--compact-mcp") == 0 && !compact_mcp) { compact_mcp = true; }
+            else if (strcmp(argv[k], "--compact-mcp") == 0 && !seen_compact) { seen_compact = true; }
+            else if (strcmp(argv[k], "--full-mcp") == 0 && !seen_full) { seen_full = true; }
             else { bad_args = true; }
         }
-        if (!bad_args && compact_mcp && !reroute) {
+        if (!bad_args && (seen_compact || seen_full) && !reroute) {
+            const char *fl = seen_full ? "--full-mcp" : "--compact-mcp";
             if (is_agy) {
-                printf("{\"decision\":\"deny\",\"reason\":\"--compact-mcp requires --reroute\"}\n");
+                printf("{\"decision\":\"deny\",\"reason\":\"%s requires --reroute\"}\n", fl);
                 return 0;
             }
-            fprintf(stderr, "ERR_ARGS: --compact-mcp requires --reroute\n");
+            fprintf(stderr, "ERR_ARGS: %s requires --reroute\n", fl);
             return 2;
         }
-        if (bad_args || (is_agy == is_claude) || (reroute && guard_only)) {
+        if (bad_args || (is_agy == is_claude) || (reroute && guard_only) || (seen_compact && seen_full)) {
             if (saw_agy) {
                 printf("{\"decision\":\"deny\",\"reason\":\"mnai hook: invalid CLI arguments\"}\n");
                 return 0;
@@ -24483,6 +30848,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "ERR_ARGS\n");
             return 2;
         }
+        bool compact_mcp = reroute ? !seen_full : false;
         mnai_set_binary_stdio(true, false);
         size_t pn = 0U;
         uint8_t *raw = mnai_read_stdin_bounded(MNAI_MAX_FRAME_LEN, &pn);
@@ -24559,38 +30925,44 @@ int main(int argc, char **argv) {
     if (strcmp(c, "selftest") == 0) { return mnai_selftest(); }
     if (strcmp(c, "jail-shim") == 0 || strcmp(c, "jail_shim") == 0) { fprintf(stderr, "DENY_EMPTY_CWD_JAIL\n"); return 126; }
     if (strcmp(c, "mcp-tools") == 0 || strcmp(c, "mcp_tools") == 0) {
-        bool ro = false, compact = false;
+        bool ro = false, seen_compact = false, seen_full = false;
         for (int k = 2; k < argc; ++k) {
             if (strcmp(argv[k], "--read-only") == 0 && !ro) { ro = true; }
-            else if (strcmp(argv[k], "--compact-mcp") == 0 && !compact) { compact = true; }
+            else if (strcmp(argv[k], "--compact-mcp") == 0 && !seen_compact) { seen_compact = true; }
+            else if (strcmp(argv[k], "--full-mcp") == 0 && !seen_full) { seen_full = true; }
             else { fprintf(stderr, "ERR_ARGS\n"); return 2; }
         }
+        if (seen_compact && seen_full) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
+        bool compact = !seen_full;
         if (compact && ro) {
             printf("{\"jsonrpc\":\"2.0\",\"tools\":[\"workspace_batch\"]}\n");
         } else if (compact) {
             printf("{\"jsonrpc\":\"2.0\",\"tools\":[\"workspace_batch\",\"workspace_stage_edit\"]}\n");
         } else if (ro) {
-            printf("{\"jsonrpc\":\"2.0\",\"tools\":[\"workspace_read\",\"workspace_search\",\"workspace_list\",\"workspace_query\",\"workspace_diff\",\"workspace_guard_scan\",\"workspace_diagnostics\",\"workspace_sanitizer\",\"workspace_batch\"]}\n");
+            printf("{\"jsonrpc\":\"2.0\",\"tools\":[\"workspace_read\",\"workspace_search\",\"workspace_list\",\"workspace_query\",\"workspace_calc\",\"workspace_diff\",\"workspace_guard_scan\",\"workspace_diagnostics\",\"workspace_sanitizer\",\"workspace_batch\"]}\n");
         } else {
-            printf("{\"jsonrpc\":\"2.0\",\"tools\":[\"workspace_read\",\"workspace_search\",\"workspace_list\",\"workspace_query\",\"workspace_diff\",\"workspace_guard_scan\",\"workspace_diagnostics\",\"workspace_sanitizer\",\"workspace_batch\",\"workspace_stage_edit\",\"workspace_checkpoint\"]}\n");
+            printf("{\"jsonrpc\":\"2.0\",\"tools\":[\"workspace_read\",\"workspace_search\",\"workspace_list\",\"workspace_query\",\"workspace_calc\",\"workspace_diff\",\"workspace_guard_scan\",\"workspace_diagnostics\",\"workspace_sanitizer\",\"workspace_batch\",\"workspace_stage_edit\",\"workspace_checkpoint\"]}\n");
         }
         return 0;
     }
     if (strcmp(c, "mcp-serve") == 0 || strcmp(c, "mcp_serve") == 0) {
-        bool allow_stage = false, read_only = false, raw_parity = false, compact_mcp = false, has_max_calls = false;
+        bool allow_stage = false, read_only = false, raw_parity = false, seen_compact = false, seen_full = false, has_max_calls = false;
         uint64_t max_calls = 0ULL;
         const char *ws_dir = NULL;
         for (int k = 2; k < argc; ++k) {
             if (strcmp(argv[k], "--allow-stage") == 0 && !allow_stage && !read_only) { allow_stage = true; }
             else if (strcmp(argv[k], "--read-only") == 0 && !read_only && !allow_stage) { read_only = true; }
             else if (strcmp(argv[k], "--raw-parity") == 0 && !raw_parity) { raw_parity = true; }
-            else if (strcmp(argv[k], "--compact-mcp") == 0 && !compact_mcp) { compact_mcp = true; }
+            else if (strcmp(argv[k], "--compact-mcp") == 0 && !seen_compact) { seen_compact = true; }
+            else if (strcmp(argv[k], "--full-mcp") == 0 && !seen_full) { seen_full = true; }
             else if (strcmp(argv[k], "--max-calls") == 0 && !has_max_calls && k + 1 < argc) {
                 if (!mnai_parse_u64(argv[++k], &max_calls) || max_calls == 0ULL) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
                 has_max_calls = true;
             } else if (strcmp(argv[k], "--workspace") == 0 && ws_dir == NULL && k + 1 < argc) { ws_dir = argv[++k]; }
             else { return 2; }
         }
+        if (seen_compact && seen_full) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
+        bool compact_mcp = !seen_full;
         if (ws_dir != NULL) {
             size_t wn = strlen(ws_dir);
             if (wn == 0U || wn >= 1024U || !mnai_utf8_ok((const uint8_t *)ws_dir, wn) ||
@@ -24645,6 +31017,11 @@ int main(int argc, char **argv) {
             } else if (strcmp(argv[k], "--pattern") == 0 && n_pats < MNAI_MAX_BATCH_ITEMS && k + 1 < argc) {
                 pats[n_pats++] = argv[++k];
             } else if (strcmp(argv[k], "--cursor") == 0 && sr.cursor == NULL && k + 1 < argc) { sr.cursor = argv[++k]; }
+            else if (strcmp(argv[k], "--max-bytes") == 0 && sr.max_bytes == 0U && k + 1 < argc) {
+                uint64_t mbv = 0ULL;
+                if (!mnai_parse_u64(argv[++k], &mbv) || mbv < (uint64_t)MNAI_MIN_MAX_BYTES) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
+                sr.max_bytes = (mbv > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)mbv;
+            } else if (strcmp(argv[k], "--verbose") == 0 && !sr.verbose) { sr.verbose = true; }
             else if (argv[k][0] == '-') { return 2; }
             else if (n_pats == 0U) { pats[n_pats++] = argv[k]; }
             else if (sr.rel_dir == NULL) { sr.rel_dir = argv[k]; }
@@ -24662,17 +31039,24 @@ int main(int argc, char **argv) {
     if (strcmp(c, "list") == 0) {
         const char *dir = NULL, *cursor = NULL, *glob_pat = NULL;
         const char *exts[MNAI_MAX_BATCH_ITEMS]; size_t n_exts = 0U;
-        bool summary_only = false;
+        bool summary_only = false, verbose = false;
+        size_t max_bytes = 0U;
         for (int k = 2; k < argc; ++k) {
             if (strcmp(argv[k], "--cursor") == 0 && cursor == NULL && k + 1 < argc) { cursor = argv[++k]; }
             else if (strcmp(argv[k], "--glob") == 0 && glob_pat == NULL && k + 1 < argc) { glob_pat = argv[++k]; }
             else if (strcmp(argv[k], "--ext") == 0 && n_exts < MNAI_MAX_BATCH_ITEMS && k + 1 < argc) { exts[n_exts++] = argv[++k]; }
             else if (strcmp(argv[k], "--summary-only") == 0 && !summary_only) { summary_only = true; }
+            else if (strcmp(argv[k], "--verbose") == 0 && !verbose) { verbose = true; }
+            else if (strcmp(argv[k], "--max-bytes") == 0 && max_bytes == 0U && k + 1 < argc) {
+                uint64_t mbv = 0ULL;
+                if (!mnai_parse_u64(argv[++k], &mbv) || mbv < (uint64_t)MNAI_MIN_MAX_BYTES) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
+                max_bytes = (mbv > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)mbv;
+            }
             else if (argv[k][0] == '-' || dir != NULL) { return 2; }
             else { dir = argv[k]; }
         }
         mnai_buf_t b; mnai_buf_init(&b);
-        int rc = mnai_op_list_ex(dir ? dir : "", cursor, glob_pat, exts, n_exts, summary_only, &b);
+        int rc = mnai_op_list_ex(dir ? dir : "", cursor, glob_pat, exts, n_exts, summary_only, max_bytes, verbose, &b);
         if (rc == 0 && b.d != NULL) { printf("%s\n", b.d); mnai_buf_free(&b); return 0; }
         mnai_buf_free(&b); fprintf(stderr, "DENY\n"); return 2;
     }
@@ -24744,6 +31128,13 @@ int main(int argc, char **argv) {
                 if (!mnai_parse_u64(argv[++k], &qr.offset)) { rc = 2; break; }
             } else if (strcmp(argv[k], "--count-only") == 0) { qr.count_only = true; }
             else if (strcmp(argv[k], "--schema-only") == 0) { qr.schema_only = true; }
+            else if (strcmp(argv[k], "--include-rows") == 0) { qr.include_rows = true; }
+            else if (strcmp(argv[k], "--include-meta") == 0) { qr.include_meta = true; }
+            else if (strcmp(argv[k], "--max-bytes") == 0 && k + 1 < argc) {
+                uint64_t mbv = 0ULL;
+                if (!mnai_parse_u64(argv[++k], &mbv) || mbv < (uint64_t)MNAI_MIN_MAX_BYTES) { rc = 2; break; }
+                qr.max_bytes = (mbv > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)mbv;
+            }
             else if (argv[k][0] == '-' || qr.path != NULL) { rc = 2; break; }
             else { qr.path = argv[k]; }
         }
@@ -24873,6 +31264,17 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[k], "--limit") == 0 && dlim == 0ULL && k + 1 < argc) {
                 if (!mnai_parse_u64(argv[++k], &dlim) || dlim == 0ULL || dlim > 200ULL) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
             }
+            else if (strcmp(argv[k], "--message-contains") == 0 && dopts.message_contains == NULL && k + 1 < argc) {
+                dopts.message_contains = argv[++k];
+            }
+            else if (strcmp(argv[k], "--include-breakdowns") == 0 && !dopts.include_breakdowns) {
+                dopts.include_breakdowns = true;
+            }
+            else if (strcmp(argv[k], "--max-bytes") == 0 && dopts.max_bytes == 0U && k + 1 < argc) {
+                uint64_t mbv = 0ULL;
+                if (!mnai_parse_u64(argv[++k], &mbv) || mbv < (uint64_t)MNAI_MIN_MAX_BYTES) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
+                dopts.max_bytes = (mbv > (uint64_t)MNAI_MAX_READ_BYTES) ? MNAI_MAX_READ_BYTES : (size_t)mbv;
+            }
             else if (argv[k][0] == '-' || path != NULL) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
             else { path = argv[k]; }
         }
@@ -24882,6 +31284,8 @@ int main(int argc, char **argv) {
             size_t dsev_n = strlen(dsev);
             diag_sev_ok = (mnai_seg_eq_ci(dsev, dsev_n, "all") ||
                            mnai_seg_eq_ci(dsev, dsev_n, "error") || mnai_seg_eq_ci(dsev, dsev_n, "errors") ||
+                           mnai_seg_eq_ci(dsev, dsev_n, "fatal_error") || mnai_seg_eq_ci(dsev, dsev_n, "fatal") ||
+                           mnai_seg_eq_ci(dsev, dsev_n, "non_fatal_error") ||
                            mnai_seg_eq_ci(dsev, dsev_n, "warning") || mnai_seg_eq_ci(dsev, dsev_n, "warnings") ||
                            mnai_seg_eq_ci(dsev, dsev_n, "note") || mnai_seg_eq_ci(dsev, dsev_n, "notes"));
         }
@@ -24889,6 +31293,7 @@ int main(int argc, char **argv) {
             !diag_fmt_ok || !diag_sev_ok ||
             (do_expand && (exp_sha == NULL || !mnai_is_valid_sha256_hex(exp_sha) ||
                            dopts.summary_only || seen_group_by || seen_min_count ||
+                           dopts.message_contains != NULL || dopts.include_breakdowns || dopts.max_bytes != 0U ||
                            seen_format || dsev != NULL || dcode != NULL || dfglob != NULL || dlim != 0ULL)) ||
             (!do_expand && dfglob != NULL && (strlen(dfglob) > 256U || !mnai_glob_valid(dfglob)))) {
             fprintf(stderr, "ERR_ARGS\n"); return 2;
@@ -25106,6 +31511,65 @@ int main(int argc, char **argv) {
         }
         mnai_buf_free(&res);
         mnai_jval_free(root);
+        free(stdin_buf);
+        return exit_code;
+    }
+    if (strcmp(c, "calc") == 0) {
+        if (mnai_cwd_is_secret()) { fprintf(stderr, "DENY\n"); return 2; }
+        mnai_buf_t json_src; mnai_buf_init(&json_src);
+        uint8_t *stdin_buf = NULL;
+        const char *raw_p = NULL;
+        size_t raw_n = 0U;
+        if (argc == 4 && strcmp(argv[2], "--json") == 0) {
+            raw_p = argv[3]; raw_n = strlen(argv[3]);
+        } else if (argc == 3 && strcmp(argv[2], "--stdin") == 0) {
+            stdin_buf = mnai_read_stdin_bounded(MNAI_MAX_FRAME_LEN, &raw_n);
+            if (stdin_buf == NULL) { fprintf(stderr, "INVALID_JSON\n"); return 2; }
+            raw_p = (const char *)stdin_buf;
+        } else {
+            const char *cpath = NULL, *csteps = NULL, *cmode = NULL, *cfmt = NULL;
+            uint64_t cmb = 0ULL;
+            for (int k = 2; k < argc; ++k) {
+                if (strcmp(argv[k], "--steps") == 0 && csteps == NULL && k + 1 < argc) { csteps = argv[++k]; }
+                else if (strcmp(argv[k], "--mode") == 0 && cmode == NULL && k + 1 < argc) { cmode = argv[++k]; }
+                else if (strcmp(argv[k], "--format") == 0 && cfmt == NULL && k + 1 < argc) { cfmt = argv[++k]; }
+                else if (strcmp(argv[k], "--max-bytes") == 0 && cmb == 0ULL && k + 1 < argc) {
+                    if (!mnai_parse_u64(argv[++k], &cmb) || cmb < (uint64_t)MNAI_MIN_MAX_BYTES) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
+                } else if (argv[k][0] == '-' || cpath != NULL) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
+                else { cpath = argv[k]; }
+            }
+            if (cpath == NULL || csteps == NULL) { fprintf(stderr, "ERR_ARGS\n"); return 2; }
+            mnai_buf_puts(&json_src, "{\"path\":\""); mnai_buf_json_esc(&json_src, cpath, strlen(cpath));
+            if (cmode != NULL) { mnai_buf_puts(&json_src, "\",\"mode\":\""); mnai_buf_json_esc(&json_src, cmode, strlen(cmode)); }
+            if (cfmt != NULL) { mnai_buf_puts(&json_src, "\",\"format\":\""); mnai_buf_json_esc(&json_src, cfmt, strlen(cfmt)); }
+            mnai_buf_puts(&json_src, "\",\"steps\":"); mnai_buf_puts(&json_src, csteps);
+            if (cmb > 0ULL) { mnai_buf_puts(&json_src, ",\"max_bytes\":"); mnai_buf_u64(&json_src, cmb); }
+            mnai_buf_putc(&json_src, '}');
+            raw_p = json_src.d; raw_n = json_src.n;
+        }
+        if (raw_p == NULL || raw_n == 0U || raw_n > MNAI_MAX_FRAME_LEN || memchr(raw_p, 0, raw_n) != NULL || !mnai_utf8_ok((const uint8_t *)raw_p, raw_n)) {
+            mnai_buf_free(&json_src); free(stdin_buf); fprintf(stderr, "INVALID_JSON\n"); return 2;
+        }
+        mnai_jval_t *root = mnai_json_parse_ex(raw_p, raw_n, true, true, 32U);
+        if (root == NULL || root->type != MNAI_JOBJ) {
+            mnai_jval_free(root); mnai_buf_free(&json_src); free(stdin_buf); fprintf(stderr, "INVALID_JSON\n"); return 2;
+        }
+        bool cpem = false;
+        mnai_jval_mark_pem(root, &cpem);
+        if (mnai_mcp_args_has_secret(root)) {
+            mnai_jval_free(root); mnai_buf_free(&json_src); free(stdin_buf); fprintf(stderr, "DENY\n"); return 2;
+        }
+        mnai_buf_t res; mnai_buf_init(&res);
+        char err_msg[256]; err_msg[0] = '\0';
+        int rc = mnai_op_calc_jval(root, NULL, 0U, 0U, &res, err_msg);
+        int exit_code = 1;
+        if (rc == 0) { printf("%s\n", (res.d != NULL) ? res.d : ""); exit_code = 0; }
+        else if (rc == -32001) { fprintf(stderr, "DENY\n"); exit_code = 2; }
+        else if (rc == -32602) { fprintf(stderr, "%s\n", err_msg[0] ? err_msg : "INVALID_ARGUMENTS"); exit_code = 2; }
+        else { fprintf(stderr, "IO_OR_NOT_FOUND\n"); exit_code = 1; }
+        mnai_buf_free(&res);
+        mnai_jval_free(root);
+        mnai_buf_free(&json_src);
         free(stdin_buf);
         return exit_code;
     }

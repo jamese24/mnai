@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.8.0] - 2026-12-22
+
+### Added
+
+- **Native In-Process Declarative `calc` Engine (`mnai calc`, MCP `workspace_calc`, `workspace_batch` `op: "calc"`):**
+  - Extended the zero-dependency Thompson NFA to a bounded linear-time PikeVM (`MNAI_MAX_REGEX_STATES = 384`, up to 8 capture groups) supporting named captures (`(?P<name>...)` and `(?<name>...)`) and positional captures with zero exponential backtracking.
+  - Added a pure, non-Turing-complete expression evaluator (29 allowlisted functions, string method sugar, exact 384-bit integer precision including `*`, `//`, and `%`, strict rejection of dunders/`import`/unknown calls, zero `-lm` dependency) and composable pipeline steps: `grep`, `extract`, `parse_json`, `split`, `where`, `derive`, `set`, `map`, `select`, `distinct`, single/composite multi-key `group` (with exact `mnai` aggregates and `expr as alias`), `sort`, `top`, `limit`, `offset`, `count`, and terminal scalar reductions (`sum`, `avg`, `min`, `max`, `median`, `p1`..`p99`, `percentile`, and `stats` emitting `median`, `p95`, and `p99` with exact integral R-7 endpoints).
+  - Enforces strict post-redaction execution (all `lines` and CSV/TSV/DSV/JSON/JSONL `rows` are ANSI-stripped and redacted before any step executes), canonical 19-pattern secret/symlink path denial, zero subprocesses (`proc=none`), zero network (`net=none`), and fail-closed budgets (`100,000` records, `16,384` groups, `2,000,000` expression ops, `8,000,000` regex steps).
+- **`workspace_diagnostics` Precision Upgrades:**
+  - Added `group_by: "file_line"` (groups by `path:line` without column numbers), `fatal_error` / `non_fatal_error` per-group severity classification and counts (plus `severity: "fatal_error"` and `"non_fatal_error"` filters), locationless linker/driver error parsing, `message_contains` (case-insensitive substring filter), opt-in `include_breakdowns`, and `args.max_bytes` soft capping.
+- **Opt-In `--full-mcp` Flag & Tier 1 `B12` Benchmark Group:**
+  - Added `--full-mcp` across `mcp-serve`, `mcp-tools`, and `hook --reroute` to opt into the full individual tool surface (`10` read-only / `12` read-write tools including `workspace_calc`), while keeping `--compact-mcp` accepted as a backwards-compatible explicit flag (mutually exclusive with `--full-mcp`).
+  - Expanded `tests/test_mnai.py` to `26/26` automated checks and Tier 1 deterministic benchmarks to `B1`–`B12` (`B12_v080_calc_diet_compact_mcp`), covering PikeVM capture + exact group-by + R-7 `stats` (`median`/`p95`/`p99`), 100k-row high-cardinality JSONL reduction, ReDoS capture step-cap clean abstain, output-diet byte ratios (including individual linker diagnostic verification), and default no-flag compact MCP wire budgets.
+
+### Changed
+
+- **Compact `1`/`2`-Tool MCP Surface by Default:**
+  - `mcp-serve`, `mcp-tools`, and `hook --reroute` now default to compact mode (`workspace_batch` under `--read-only`, `workspace_batch` + `workspace_stage_edit` under default/`--allow-stage`; wire budgets `<= 2,200 B` RO, `<= 3,000 B` RW, and `<= 8,500 B` `--full-mcp` combined `tools/list` + `instructions`), advertising `calc` first in `initialize.instructions` and `workspace_batch` descriptions.
+- **Operation-Aware `3,584 B` Default Soft Output Caps & Output Diet:**
+  - `search`, `list`, `diagnostics`, `query` (emitted rows), and `calc` now soft-cap default responses at `3,584 B` (overridable via `args.max_bytes` `256..65536`), with `next_cursor` -> `args.cursor` pagination on `list` and `search` (plus steering hints toward `calc` / `count_only`), and narrowing-pipeline or higher-`max_bytes` guidance on `calc` (and `diagnostics`/`query`), while preserving generous `16–64 KiB` defaults and `sha256` on ranged `read`, `diff`, and `stage_edit`.
+  - `workspace_query`: omits raw `rows` whenever `aggregates` or `group_by` are requested (opt-in `include_rows: true`), omits duplicate `histograms` when `groups_sorted` is emitted, omits `sha256`/`columns` outside `schema_only` (opt-in `include_meta: true`), and upgrades internal integer comparisons/accumulations to exact 384-bit precision.
+  - `workspace_diagnostics`: makes `summary_only: true` genuinely compact (~350 bytes) and omits unsolicited `by_code`, `by_file`, `distinct_files_by_extension`, and `sha256` unless `include_breakdowns: true`.
+  - `workspace_search` & `workspace_list`: omit `snapshot_sha256`, per-entry/hit `sha256`, `"utf8":true`, and zero omission counters by default (opt-in `verbose: true`), and support arbitrary byte-capped cursor offsets (`next_cursor` -> `args.cursor`) on `list`.
+
+---
+
 ## [0.7.0] - 2026-12-19
 
 ### Added

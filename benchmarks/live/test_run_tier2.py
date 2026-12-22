@@ -1404,9 +1404,26 @@ class V050Tier2AccountingAndS6Tests(unittest.TestCase):
             self.assertEqual(lit_l3, {k: v for k, v in tr_l3.items() if not k.startswith("_")})
             self.assertTrue(rt.grade_trial("S6_L3", "A_standard_shell", ws_l3, json.dumps(lit_l3), {"stream_complete": True, "shell_calls": 1}, tr_l3, Path("/bin/echo"))["pass"])
             if mnai_bin.is_file():
-                p_md = subprocess.run([str(mnai_bin), "diagnostics", "jq_clang_build.log"], cwd=str(ws_l3), capture_output=True, text=True, check=True)
+                p_ver = subprocess.run([str(mnai_bin), "--version"], cwd=str(ws_l3), capture_output=True, text=True, check=True)
+                ver_m = re.search(r"(\d+)\.(\d+)\.(\d+)", p_ver.stdout or "")
+                ver_t = tuple(int(x) for x in ver_m.groups()) if ver_m else (0, 0, 0)
+                diag_cmd = [str(mnai_bin), "diagnostics", "jq_clang_build.log"]
+                if ver_t >= (0, 8, 0):
+                    diag_cmd.append("--include-breakdowns")
+                p_md = subprocess.run(diag_cmd, cwd=str(ws_l3), capture_output=True, text=True, check=True)
                 md_obj = json.loads(p_md.stdout)
-                self.assertEqual(md_obj["error_count"], lit_l3["error_count"])
+                if ver_t >= (0, 8, 0):
+                    # v0.8.0+ also captures the 1 locationless Clang fatal error
+                    # ("fatal error: too many errors emitted, stopping now") under "(build)".
+                    build_errs = sum(
+                        int(e.get("errors", 0))
+                        for e in (md_obj.get("by_file") or [])
+                        if isinstance(e, dict) and e.get("path") == "(build)"
+                    )
+                    self.assertEqual(build_errs, 1)
+                    self.assertEqual(md_obj["error_count"] - build_errs, lit_l3["error_count"])
+                else:
+                    self.assertEqual(md_obj["error_count"], lit_l3["error_count"])
                 self.assertEqual(md_obj["warning_count"], lit_l3["warning_count"])
                 self.assertEqual(md_obj["note_count"], lit_l3["note_count"])
 

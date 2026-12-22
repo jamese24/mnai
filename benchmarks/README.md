@@ -1,6 +1,6 @@
 # `mnai` Benchmarks
 
-This directory contains the reproducible **Tier 1 deterministic benchmark suite** (`run_bench.py`, groups `B1`–`B11`), privacy-scrubbed host hardware/OS/compiler collector (`host_env.py`), and recorded reference JSON results (**`v0.6.0`** plus the immutable **`v0.5.0`**, **`v0.4.0`**, and **`v0.3.0`** archives).
+This directory contains the reproducible **Tier 1 deterministic benchmark suite** (`run_bench.py`, groups `B1`–`B12`), privacy-scrubbed host hardware/OS/compiler collector (`host_env.py`), and recorded reference JSON results (**`v0.6.0`** plus the immutable **`v0.5.0`**, **`v0.4.0`**, and **`v0.3.0`** archives).
 
 ## Quick Reproduction (Zero Dependencies, Offline)
 
@@ -10,7 +10,7 @@ This directory contains the reproducible **Tier 1 deterministic benchmark suite*
 # 1. Build mnai from the repository root (or use a verified release binary)
 make
 
-# 2. Run all 11 benchmark groups (B1-B11), 50 timed iterations per group
+# 2. Run all 12 benchmark groups (B1-B12), 50 timed iterations per group
 python3 benchmarks/run_bench.py \
   --bin ./mnai \
   --iterations 50 \
@@ -29,7 +29,7 @@ python3 benchmarks/run_bench.py \
 
 ---
 
-## Benchmark Groups (`B1`–`B11`)
+## Benchmark Groups (`B1`–`B12`)
 
 | Group | Focus | What It Measures |
 | :--- | :--- | :--- |
@@ -44,6 +44,7 @@ python3 benchmarks/run_bench.py \
 | **`B9`** | **`v0.6.0` Batch Pipeline, Compound Stage & Compact MCP** | 4-mode MCP schema surface byte budgets (`default_11`, `readonly_9`, `compact_2`, `compact_ro_1`) and compact reduction %; heterogeneous 3-op `workspace_batch` (`1` call vs `3` sequential); 4-op `$ref` pipeline (`reads_from`/`paths_from`) + mixed-secret zero-oracle & all-secret hard-deny checks; cold CLI `mnai batch` (`3` ops); compound 4-file `workspace_stage_edit(files[], include_diff, checkpoint)` staging RPC timing (with CLI `apply --receipt` verified once after timing); and cold `mnai hook --claude`/`--agy --reroute --compact-mcp` latency. |
 | **`B10`** | **`v0.6.1` Precision, Exact `i128` Query, `apply --recover` & MCP Parity** | `B10_v061_precision_recover_i128`: `v0.6.1` precision boundaries, wide-integer exact `SUM`/CSV disambiguation, crash-recoverable `apply --recover` v2 (`inspect`, `--resume`, `--rollback`), and MCP schema budget parity (`default_11`, `compact_2`, `compact_ro_1`). |
 | **`B11`** | **`v0.7.0` Diagnostics v3, Exact R-7 Percentiles & Grouped `HAVING`** | `B11_v070_diag_v3_percentiles_having` (`>= 0.7.0`): `workspace_diagnostics` v3 (`group_by="location"`, `summary_only=true`, `min_count=2`) payload reduction vs. full diagnostics + `workspace_batch` `diag_files` `$ref` -> `read` piping; `workspace_query` exact R-7 percentiles (`median`, `p95`, `p99`) + grouped `having` with exact 128-bit `SUM` comparison and post-`having` histogram/row omission; and `v0.7.0` MCP schema caps (`default_11 <= 6,600 B` incl. 61-char ID, combined `<= 7,000 B`, `compact_2 <= 3,000 B`, `compact_ro_1 <= 2,200 B`). |
+| **`B12`** | **`v0.8.0` `calc`, Output Diet & Default Compact MCP** | `B12_v080_calc_diet_compact_mcp` (`>= 0.8.0`): PikeVM named-capture `extract` + exact grouped aggregates & R-7 `stats` (`median`/`p95`/`p99`), 100k-row / 2,000-key JSONL reduction throughput, ReDoS capture step-cap clean abstain (`status == "abstain"`), default `3,584 B` output-diet byte ratios (`diagnostics` incl. locationless linker diagnostics, `query`, cursor-paginated `list`), and default no-flag compact MCP wire caps (`default_ro_1 <= 2,200 B`, `default_rw_2 <= 3,000 B`, `--full-mcp` `<= 8,500 B` incl. 61-char ID). |
 
 ---
 
